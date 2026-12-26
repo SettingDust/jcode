@@ -265,11 +265,19 @@ pub(super) fn render_message_into(
             let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
                 messages::render_tool_message_with_status(msg, width, mode, &status)
             });
-            if failed && let Some(target) = tool_message_copy_target(msg, cached.len()) {
+            let skip = usize::from(
+                ctx.app.and_then(|app| app.tool_folds()).is_some()
+                    && msg.tool_data.as_ref().is_some_and(|tc| {
+                        !ctx.anchored_images.by_tool.contains_key(&tc.id)
+                            && (failed || tools_ui::is_edit_tool_name(&tc.name))
+                    })
+                    && cached.len() > 1,
+            );
+            if failed && let Some(target) = tool_message_copy_target(msg, cached.len() - skip) {
                 acc.copy_targets
                     .push(offset_copy_target(target, tool_start_line));
             }
-            for line in cached {
+            for line in cached.into_iter().skip(skip) {
                 acc.push_auto(align_if_unset(line, align));
             }
             if let Some(member) = spawned_member_for_tool(msg, &ctx.swarm_members) {
@@ -403,7 +411,7 @@ pub(super) fn render_message_into(
             }
         }
         "swarm" => {
-            let content_width = width.saturating_sub(4);
+            let content_width = width.saturating_sub(6);
             let cached = if super::super::messages::is_collapsed_agent_dm(msg) {
                 let previous_is_dm = msg_global_idx
                     .checked_sub(1)
@@ -426,6 +434,14 @@ pub(super) fn render_message_into(
             } else {
                 get_cached_message_lines(msg, content_width, diff_mode, render_swarm_message)
             };
+            let start = acc.lines.len();
+            let framed = width >= 16
+                && !cached.is_empty()
+                && !messages::is_collapsed_agent_dm(msg)
+                && !msg.content.contains("[image:");
+            if framed {
+                acc.push_blank();
+            }
             for line in cached {
                 let line = align_if_unset(line, align);
                 let plain = ui::line_plain_text(&line);
@@ -440,6 +456,14 @@ pub(super) fn render_message_into(
                     end_col: raw_width,
                 }));
                 acc.line_copy_offsets.push(prefix_width);
+            }
+            if framed {
+                acc.push_blank();
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(accent_color()),
+                    " Agent",
+                ));
             }
         }
         "memory" => {

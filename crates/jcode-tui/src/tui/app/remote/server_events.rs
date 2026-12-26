@@ -3394,13 +3394,33 @@ fn handle_server_event_inner(
                 .map(|prev| now.duration_since(prev).as_secs_f32());
             let mut swarm_message =
                 DisplayMessage::swarm(presentation.title.clone(), presentation.message.clone());
+            if swarm_message
+                .title
+                .as_deref()
+                .is_some_and(|t| t.starts_with("DM from "))
+                && jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content)
+                    .is_none()
+            {
+                swarm_message.content = jcode_tui_messages::encode_collapsible_swarm_content(
+                    "Direct message",
+                    &swarm_message.content,
+                );
+            }
+            if jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content)
+                .is_some_and(|p| !p.expanded)
+                && let Some(expanded) =
+                    jcode_tui_messages::toggle_collapsible_swarm_content(&swarm_message.content)
+            {
+                swarm_message.content = expanded;
+            }
             swarm_message.duration_secs = since_last;
+            let replay_content = swarm_message.content.clone();
             app.push_display_message(swarm_message);
             persist_replay_display_message(
                 app,
                 "swarm",
                 Some(presentation.title.clone()),
-                &presentation.message,
+                &replay_content,
             );
             app.set_status_notice(presentation.status_notice);
             false

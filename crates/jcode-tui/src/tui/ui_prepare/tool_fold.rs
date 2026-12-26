@@ -48,9 +48,8 @@ pub(super) fn candidate(msg: &DisplayMessage) -> bool {
     }
     match msg.effective_role() {
         "assistant" => msg.content.trim().is_empty() || thought(msg),
-        "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" | "todos" => {
-            false
-        }
+        "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" | "todos"
+        | "swarm" | "background_task" => false,
         // A login prompt needs its interactive link before the user can continue.
         _ => !messages::is_oauth_login_progress_card(msg),
     }
@@ -140,7 +139,7 @@ fn tool_row(
     tc: &crate::message::ToolCall,
     prefix: String,
     failed: bool,
-    elapsed: Option<u64>,
+    usage: Line<'static>,
 ) {
     let dim = Style::default().fg(dim_color());
     let tone = if failed { Color::Red } else { accent_color() };
@@ -175,11 +174,9 @@ fn tool_row(
             ));
         }
     }
-    if let Some(ms) = elapsed {
-        spans.push(Span::styled(format!("  · {ms} ms"), dim));
-    }
-    acc.push_auto(jcode_tui_render::truncate_line_with_ellipsis_to_width(
+    acc.push_auto(tools_ui::tool_header(
         &Line::from(spans),
+        &usage,
         width.saturating_sub(1) as usize,
     ));
 }
@@ -433,7 +430,12 @@ pub(super) fn render(
             tc,
             format!("{indent}{arrow} "),
             tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
-            None,
+            messages::folded_usage(
+                calls
+                    .as_ref()
+                    .map_or(msg.content.as_str(), |(body, _)| *body),
+                msg.duration_secs,
+            ),
         );
     }
     if details || single {
@@ -512,7 +514,14 @@ pub(super) fn render(
                         &sub,
                         format!("{prefix}{background}"),
                         failed,
-                        activity.filter(|_| expanded).map(|(_, ms)| *ms),
+                        if expanded || single {
+                            messages::folded_usage(
+                                &preview.output,
+                                activity.map(|(_, ms)| *ms as f32 / 1000.0),
+                            )
+                        } else {
+                            Line::default()
+                        },
                     );
                 }
                 if !expanded {
@@ -597,7 +606,10 @@ pub(super) fn render(
                     ctx.width,
                     ctx.diff_mode,
                     &tools_ui::ToolStatus::new(Some(tc), body),
-                ) {
+                )
+                .into_iter()
+                .skip(1)
+                {
                     acc.push_auto(line);
                 }
                 return true;

@@ -161,14 +161,14 @@ fn tool_fold_frame_opens_group_then_result() {
         restored.contains("Reply visible")
             && restored.contains("change source")
             && restored.contains("afterXYZ")
-            && !restored.contains("reconnected now"),
+            && restored.contains("reconnected now"),
         "{restored}"
     );
     assert!(
         restored.contains('╭') && restored.contains('╰'),
         "{restored}"
     );
-    click(&mut app, &terminal, "Thinking ·");
+    click(&mut app, &terminal, "Thinking");
     let rows = render_and_snap(&app, &mut terminal);
     assert!(
         rows.contains("reconnected now")
@@ -177,7 +177,7 @@ fn tool_fold_frame_opens_group_then_result() {
             && !rows.contains("output-duplicate"),
         "{rows}"
     );
-    click(&mut app, &terminal, "Thinking ·");
+    click(&mut app, &terminal, "Thinking");
     let closed = render_and_snap(&app, &mut terminal);
     assert!(closed.contains("afterXYZ") && closed.contains("Reply visible"));
     let mut nested = result("nested");
@@ -225,7 +225,7 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "inspect second");
     let child = render_and_snap(&app, &mut terminal);
     assert!(
-        child.contains("17 ms")
+        child.contains("17ms")
             && child.contains("missingChildFile")
             && !child.contains("hiddenSibling")
             && !child.contains("returned · 5 ms")
@@ -234,7 +234,7 @@ fn tool_fold_frame_opens_group_then_result() {
     );
     click(&mut app, &terminal, "inspect second");
     let tree = render_and_snap(&app, &mut terminal);
-    assert!(tree.contains("a.txt") && !tree.contains("17 ms"));
+    assert!(tree.contains("a.txt") && !tree.contains("17ms"));
     let mut mixed = result("mixed");
     mixed.tool_data.as_mut().unwrap().name = "codemode".into();
     mixed.content = format!(

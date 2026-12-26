@@ -4360,6 +4360,11 @@ struct ToolOutputTokenBadge {
     color: Color,
 }
 
+pub(super) fn folded_usage(content: &str, seconds: Option<f32>) -> Line<'static> {
+    let badge = tool_output_token_badge(content);
+    tools_ui::tool_usage_suffix(badge.label, badge.color, seconds, content)
+}
+
 fn tool_output_token_badge(content: &str) -> ToolOutputTokenBadge {
     let tokens = crate::util::estimate_tokens(content);
     token_badge_for_count(tokens)

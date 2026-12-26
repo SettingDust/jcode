@@ -212,7 +212,18 @@ fn assert_no_long_rows(app: &crate::tui::app::App) {
                 100,
                 crate::config::DiffDisplayMode::Off,
             );
-            assert_eq!(lines.len(), 1, "swarm row must be one row: {message:?}");
+            if message
+                .title
+                .as_deref()
+                .is_some_and(|t| t.starts_with("DM from "))
+            {
+                assert!(
+                    jcode_tui_messages::parse_collapsible_swarm_content(&message.content)
+                        .is_some_and(|p| p.expanded)
+                );
+            } else {
+                assert_eq!(lines.len(), 1, "swarm row must be one row: {message:?}");
+            }
         } else {
             assert!(
                 !message.content.contains("DM from"),
