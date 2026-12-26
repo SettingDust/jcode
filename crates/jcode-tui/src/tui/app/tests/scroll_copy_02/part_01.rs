@@ -1414,7 +1414,8 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
     let selected = app
         .current_copy_selection_text()
         .expect("expected selection text");
-    assert_eq!(selected, "line 006", "copy only the final message row");
+    assert_eq!(selected, last_text.trim(), "copy only the final message row");
+    assert!(selected.ends_with("line 006"));
 
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),

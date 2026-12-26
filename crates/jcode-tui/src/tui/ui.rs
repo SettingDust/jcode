@@ -2406,7 +2406,7 @@ pub(crate) fn copy_selection_metrics(
     // Fallback for selections that start on unmapped chrome. Rare, so the
     // allocation is acceptable and keeps metrics identical to copied text.
     let text = copy_selection::copy_selection_text_from_wrapped_lines(&snapshot, start, end)?;
-    Some((text.chars().count(), text.split('\n').count().max(1)))
+    Some((text.chars().count(), text.lines().count().max(1)))
 }
 
 pub(crate) fn link_target_from_screen(column: u16, row: u16) -> Option<String> {
