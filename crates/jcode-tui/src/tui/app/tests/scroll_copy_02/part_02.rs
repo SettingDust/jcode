@@ -238,6 +238,8 @@ fn make_edit_badge_test_app(
             },
         ),
     ];
+    // Direct assignment bypasses the edit count used by diff_pane_visible().
+    app.display_edit_tool_message_count = 1;
     prepare_open_process(&mut app, 1);
     app.diff_mode = crate::config::DiffDisplayMode::Inline;
     app.scroll_offset = 0;
