@@ -305,7 +305,7 @@ fn injected_system_reminder_never_shows_raw_tags() {
 }
 
 #[test]
-fn injected_swarm_dm_without_card_renders_one_collapsed_row() {
+fn injected_swarm_dm_without_card_opens_by_default() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

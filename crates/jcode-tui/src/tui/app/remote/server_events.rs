@@ -3064,9 +3064,10 @@ fn handle_server_event_inner(
                 Vec::new()
             };
             if matches!(role.as_str(), "system" | "background_task")
-                && let Some(swarm) =
+                && let Some(mut swarm) =
                     super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
+                expand_agent_notice(&mut swarm);
                 app.push_display_message(swarm);
             } else if role == "background_task" {
                 app.apply_background_task_notification(&content);
@@ -3356,25 +3357,7 @@ fn handle_server_event_inner(
                 .map(|prev| now.duration_since(prev).as_secs_f32());
             let mut swarm_message =
                 DisplayMessage::swarm(presentation.title.clone(), presentation.message.clone());
-            if swarm_message
-                .title
-                .as_deref()
-                .is_some_and(|t| t.starts_with("DM from "))
-                && jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content)
-                    .is_none()
-            {
-                swarm_message.content = jcode_tui_messages::encode_collapsible_swarm_content(
-                    "Direct message",
-                    &swarm_message.content,
-                );
-            }
-            if jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content)
-                .is_some_and(|p| !p.expanded)
-                && let Some(expanded) =
-                    jcode_tui_messages::toggle_collapsible_swarm_content(&swarm_message.content)
-            {
-                swarm_message.content = expanded;
-            }
+            expand_agent_notice(&mut swarm_message);
             swarm_message.duration_secs = since_last;
             let replay_content = swarm_message.content.clone();
             app.push_display_message(swarm_message);
@@ -3594,3 +3577,24 @@ use activity_notice::runtime_activity_status_notice;
 #[cfg(test)]
 #[path = "server_events/runtime_command_tests.rs"]
 mod runtime_command_tests;
+
+fn expand_agent_notice(swarm_message: &mut DisplayMessage) {
+    if swarm_message
+        .title
+        .as_deref()
+        .is_some_and(|t| t.starts_with("DM from "))
+        && jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content).is_none()
+    {
+        swarm_message.content = jcode_tui_messages::encode_collapsible_swarm_content(
+            "Direct message",
+            &swarm_message.content,
+        );
+    }
+    if jcode_tui_messages::parse_collapsible_swarm_content(&swarm_message.content)
+        .is_some_and(|p| !p.expanded)
+        && let Some(expanded) =
+            jcode_tui_messages::toggle_collapsible_swarm_content(&swarm_message.content)
+    {
+        swarm_message.content = expanded;
+    }
+}
