@@ -83,3 +83,36 @@ fn explicit_reasoning_display_is_distinguishable_from_the_legacy_fallback() {
     assert!(display.has_explicit_reasoning_display());
     assert!(!display.show_thinking);
 }
+
+#[test]
+fn compaction_strategy_legacy_defaults() {
+    let c: CompactionConfig = serde_json::from_str(r#"{"reactive_threshold":0.7}"#).unwrap();
+    assert_eq!(c.strategy, "legacy");
+    assert!(c.model.is_none() && c.merge_model.is_none());
+    assert_eq!(c.chunk_tokens, 8192);
+    assert_eq!(c.target_ratio, 0.35);
+    assert_eq!(c.keep_recent_turns, 2);
+    assert_eq!(c.summary_timeout_secs, 120);
+}
+
+#[test]
+fn compaction_strategy_roundtrip() {
+    for strategy in ["legacy", "hierarchical", "shadow"] {
+        let value = serde_json::json!({"strategy":strategy,"model":"p/a","merge_model":"p/b",
+            "chunk_tokens":4096,"target_ratio":0.25,"keep_recent_turns":3,"summary_timeout_secs":60});
+        let c: CompactionConfig = serde_json::from_value(value.clone()).unwrap();
+        let out = serde_json::to_value(c).unwrap();
+        for (key, expected) in value.as_object().unwrap() {
+            assert_eq!(&out[key.as_str()], expected);
+        }
+    }
+}
+
+#[test]
+fn compaction_strategy_invalid_settings() {
+    for input in [r#"{"strategy":"unknown"}"#, r#"{"model":" "}"#, r#"{"merge_model":""}"#,
+        r#"{"chunk_tokens":0}"#, r#"{"target_ratio":0}"#, r#"{"target_ratio":1}"#,
+        r#"{"summary_timeout_secs":0}"#] {
+        assert!(serde_json::from_str::<CompactionConfig>(input).is_err(), "{input}");
+    }
+}

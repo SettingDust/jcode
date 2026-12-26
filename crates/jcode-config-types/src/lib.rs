@@ -296,6 +296,21 @@ pub struct CompactionConfig {
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
+    /// Summary strategy, independent of the trigger mode.
+    #[serde(deserialize_with = "deserialize_compaction_strategy")]
+    pub strategy: String,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
+    pub merge_model: Option<String>,
+    #[serde(deserialize_with = "deserialize_chunk_tokens")]
+    pub chunk_tokens: usize,
+    #[serde(deserialize_with = "deserialize_target_ratio")]
+    pub target_ratio: f32,
+    pub keep_recent_turns: usize,
+    #[serde(deserialize_with = "deserialize_summary_timeout")]
+    pub summary_timeout_secs: u64,
+
     /// [reactive] Context fraction that starts background compaction.
     pub reactive_threshold: f32,
 
@@ -380,6 +395,39 @@ pub struct ProviderCompactionConfig {
     pub max_context_tokens: Option<usize>,
 }
 
+fn deserialize_compaction_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    match value.as_str() {
+        "legacy" | "hierarchical" | "shadow" => Ok(value),
+        _ => Err(serde::de::Error::custom("compaction.strategy must be legacy, hierarchical or shadow")),
+    }
+}
+
+fn deserialize_summary_model<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let model = Option::<String>::deserialize(d)?;
+    if model.as_ref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(serde::de::Error::custom("compaction model must not be blank"));
+    }
+    Ok(model)
+}
+
+fn deserialize_chunk_tokens<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    std::num::NonZeroUsize::deserialize(d).map(std::num::NonZeroUsize::get)
+}
+
+fn deserialize_summary_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    std::num::NonZeroU64::deserialize(d).map(std::num::NonZeroU64::get)
+}
+
+fn deserialize_target_ratio<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let ratio = f32::deserialize(d)?;
+    if ratio > 0.0 && ratio < 1.0 {
+        Ok(ratio)
+    } else {
+        Err(serde::de::Error::custom("compaction.target_ratio must be strictly between 0 and 1"))
+    }
+}
+
 impl CompactionConfig {
     /// Look up a per-provider override by provider name (case-insensitive).
     pub fn provider_override(&self, provider: &str) -> Option<&ProviderCompactionConfig> {
@@ -433,6 +481,13 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             mode: CompactionMode::Reactive,
+            strategy: "legacy".into(),
+            model: None,
+            merge_model: None,
+            chunk_tokens: 8192,
+            target_ratio: 0.35,
+            keep_recent_turns: 2,
+            summary_timeout_secs: 120,
             reactive_threshold: 0.80,
             reactive_threshold_tokens: 400_000,
             lookahead_turns: 15,
