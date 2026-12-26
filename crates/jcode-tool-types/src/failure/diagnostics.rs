@@ -47,6 +47,39 @@ pub(super) fn is_success_receipt(text: &str) -> bool {
     // An adopted worker may complete successfully with an *inner* failed
     // shell result. Preserve its nonzero exit and diagnostic.
     let exit = final_exit(text);
+    if text.starts_with("Background Tasks:\n\nTASK_ID ") {
+        // List rows describe other tasks, not the outcome of the inspection.
+        return true;
+    }
+    if starts_with_any(
+        text,
+        &[
+            "Task: ",
+            "Background task ",
+            "No terminal event before ",
+            "Wait ended early because ",
+        ],
+    ) {
+        let header = text
+            .split_once("\nOutput preview:")
+            .map_or(text, |(header, _)| header);
+        let mut statuses = header.lines().filter_map(|l| l.strip_prefix("Status: "));
+        if let Some(first) = statuses.next() {
+            // A partial log cannot establish a running task’s final exit.
+            if matches!(first, "running" | "superseded") && statuses.clone().next().is_none() {
+                return true;
+            }
+            let mut codes = header
+                .lines()
+                .filter_map(|line| line.strip_prefix("Exit code: "))
+                .filter_map(super::parse_status);
+            return exit.is_none_or(|n| n == 0)
+                && codes.all(|n| n == 0)
+                && std::iter::once(first)
+                    .chain(statuses)
+                    .all(|s| matches!(s, "completed" | "running" | "superseded"));
+        }
+    }
     if exit.is_some_and(|n| n != 0) {
         return false;
     }
@@ -69,21 +102,6 @@ pub(super) fn is_success_receipt(text: &str) -> bool {
     if text.starts_with("[task ") {
         let header = text.lines().next().unwrap_or(text);
         return header.contains(" · status: completed") && !header.contains(" · error: ");
-    }
-    if starts_with_any(
-        text,
-        &["Task: ", "Background task ", "No terminal event before "],
-    ) {
-        let header = text
-            .split_once("\nOutput preview:")
-            .map_or(text, |(header, _)| header);
-        let mut statuses = header
-            .lines()
-            .filter_map(|l| l.strip_prefix("Status: "))
-            .peekable();
-        if statuses.peek().is_some() {
-            return statuses.all(|s| matches!(s, "completed" | "running"));
-        }
     }
     exit == Some(0) && !text.contains("Status: failed")
 }
@@ -363,4 +381,25 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
         .reason()
         .or_else(|| fallback.map(str::to_string))
         .or_else(|| frame.map(|f| format!("Traceback: {f}")))
+}
+
+#[test]
+fn background_receipts_separate_task_status_from_partial_logs() {
+    use super::parse_tool_failure;
+
+    let completed = "Status: completed\nExit code: 0\nNotify: true";
+    for receipt in [
+        completed,
+        &format!("Task: x\n{completed}\nWake: true"),
+        "Background task emitted a progress event.\n\nTask: x\nStatus: running\nOutput preview:\n```text\nExit code: 2\n```",
+        "Background Tasks:\n\nTASK_ID NAME TOOL STATUS\nt1 build bash failed",
+    ] {
+        assert_eq!(parse_tool_failure(receipt), None, "{receipt}");
+    }
+    for receipt in [
+        format!("Task: x\n{completed}\n---\nTask: y\nStatus: completed\nExit code: 2\nNotify: true"),
+        format!("Background task finished.\n\nTask: x\n{completed}\nOutput preview:\n```text\nExit code: 2\n```"),
+    ] {
+        assert_eq!(parse_tool_failure(&receipt).unwrap().exit_code, Some(2));
+    }
 }
