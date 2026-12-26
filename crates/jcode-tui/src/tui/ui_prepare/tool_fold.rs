@@ -403,7 +403,15 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
             .then(|| codemode_calls(&msg.content))
             .flatten();
-        let content: &str = if let Some((body, calls)) = calls {
+        let content: &str = if let Some((body, mut calls)) = calls {
+            if calls.previews.is_empty()
+                && let Some(session) = ctx.app.and_then(|app| app.current_session_id())
+                && let Some((_, data)) = msg.content.trim_end().rsplit_once("\n[codemode calls] ")
+                && let Some(previews) = crate::tool::codemode_preview::load(&session, &tc.id, data)
+                && let Ok(previews) = serde_json::from_value(previews)
+            {
+                calls.previews = previews;
+            }
             for (child, name) in calls.names.iter().enumerate() {
                 let pinned = always_visible(name);
                 let expanded = pinned || open.contains(&child_key(i, &tc.id, child));
@@ -429,7 +437,11 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                             || "timing unavailable".into(),
                             |(s, ms)| format!("{s} · {ms} ms"),
                         );
-                        row(acc, ctx.width, format!("      │ {detail}"));
+                        row(
+                            acc,
+                            ctx.width,
+                            format!("      │ {detail} · preview unavailable"),
+                        );
                     }
                     continue;
                 };

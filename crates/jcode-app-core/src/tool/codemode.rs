@@ -445,9 +445,17 @@ impl Tool for CodemodeTool {
         let with_calls = |mut report: ToolOutput| {
             if !names.is_empty() {
                 let calls = json!({"names": names, "total": started, "activity": activity});
-                // Only the live client gets previews. Never include them in the script result.
-                report.metadata.get_or_insert_with(|| json!({}))["codemode_previews"] =
-                    json!(previews);
+                // The live client receives metadata. Restored TUI rows load a local copy on expansion.
+                let previews = json!(previews);
+                if let Err(err) = super::codemode_preview::save(
+                    &ctx.session_id,
+                    &ctx.tool_call_id,
+                    &calls,
+                    &previews,
+                ) {
+                    crate::logging::debug(&format!("codemode preview cache unavailable: {err}"));
+                }
+                report.metadata.get_or_insert_with(|| json!({}))["codemode_previews"] = previews;
                 report
                     .output
                     .push_str(&format!("\n[codemode calls] {calls}"));

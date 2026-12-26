@@ -350,7 +350,7 @@ fn build_grep_args_includes_scope_flags() {
     assert!(args.paths_only);
     assert!(args.hidden);
     assert!(args.no_ignore);
-    assert_eq!(args.path.as_deref(), Some("/tmp/root/src"));
+    assert_eq!(args.path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/tmp/root/src")));
     assert_eq!(args.glob.as_deref(), Some("src/**/*.rs"));
 }
 
@@ -367,7 +367,7 @@ fn build_grep_args_drops_match_all_glob() {
     let args = build_grep_args(&params, &ctx).unwrap();
     assert_eq!(args.query, "agentgrep");
     assert_eq!(args.file_type.as_deref(), Some("rs"));
-    assert_eq!(args.path.as_deref(), Some("/tmp/root/."));
+    assert_eq!(args.path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/tmp/root/.")));
     assert_eq!(args.glob, None);
 }
 
@@ -444,7 +444,7 @@ fn build_find_args_allows_glob_only_search() {
 
     let args = build_find_args(&params, &ctx).expect("glob-only find should be valid");
     assert!(args.query_parts.is_empty());
-    assert_eq!(args.path.as_deref(), Some("/tmp/root/."));
+    assert_eq!(args.path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/tmp/root/.")));
     assert_eq!(args.glob.as_deref(), Some("**/*release*"));
     assert_eq!(args.max_files, 25);
     assert!(args.paths_only);
@@ -516,7 +516,7 @@ fn build_smart_args_uses_terms() {
     assert!(args.debug_plan);
     assert!(args.debug_score);
     assert_eq!(args.file_type.as_deref(), Some("rs"));
-    assert_eq!(args.path.as_deref(), Some("/workspace/repo"));
+    assert_eq!(args.path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/workspace/repo")));
     assert_eq!(query.subject, "auth_status");
     assert_eq!(query.relation.as_str(), "rendered");
     assert_eq!(query.path_hint.as_deref(), Some("src/tui"));
@@ -675,7 +675,7 @@ fn build_outline_args_accepts_file_field() {
 
     let args = build_outline_args(&params, &ctx, None).unwrap();
     assert_eq!(args.file, "src/tool/agentgrep.rs");
-    assert_eq!(args.path.as_deref(), Some("/workspace/repo"));
+    assert_eq!(args.path.as_deref().map(std::path::Path::new), Some(std::path::Path::new("/workspace/repo")));
 }
 
 #[test]
@@ -776,8 +776,8 @@ async fn execute_runs_linked_grep() {
         .await
         .expect("tool output");
     assert!(output.output.contains("query: auth_status"));
-    assert!(output.output.contains("src/app.rs"));
-    assert!(output.output.contains("@ 1 pub fn auth_status() {}"));
+    assert!(output.output.replace('\\',"/").contains("src/app.rs"),"{}",output.output);
+    assert!(output.output.contains(":1|pub fn auth_status() {}"),"{}",output.output);
 }
 
 #[tokio::test]
@@ -820,7 +820,7 @@ async fn linked_search_captures_effective_state_homes_before_dispatch() {
         spawn_cancellable_search(move || run_agentgrep_blocking(&params, &ctx))
     };
     let output = search.await.unwrap().unwrap().output;
-    assert_eq!(output.replace('\\', "/"), "data1/code.rs");
+    assert_eq!(output.replace('\\', "/").trim_start_matches("./"), "data1/code.rs");
 }
 
 #[tokio::test]

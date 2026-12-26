@@ -1269,6 +1269,8 @@ fn test_mouse_scroll_over_diff_pane_scrolls_side_panel_without_changing_focus() 
     let _render_lock = scroll_render_test_lock();
     let (mut app, _) = make_edit_badge_test_app(30);
     app.diff_mode = crate::config::DiffDisplayMode::File;
+    // The synthetic layout has no renderer to publish its scroll bounds.
+    crate::tui::ui::set_last_diff_pane_max_scroll(30);
     app.diff_pane_scroll = 5;
     app.diff_pane_focus = false;
     app.diff_pane_auto_scroll = true;

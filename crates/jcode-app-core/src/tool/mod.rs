@@ -1,6 +1,8 @@
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to make progress on other useful work that does not depend on its result.";
 
 mod agentgrep;
+pub(crate) mod hashline;
+pub mod codemode_preview;
 pub mod ambient;
 mod apply_patch;
 mod bash;

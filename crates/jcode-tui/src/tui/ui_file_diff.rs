@@ -522,7 +522,7 @@ pub(super) fn draw_file_diff_view(
     };
 
     let short_path = file_path
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .take(2)
         .collect::<Vec<_>>()
         .into_iter()

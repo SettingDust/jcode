@@ -33,7 +33,11 @@ impl Registry {
                 touched.push(("paths", resolve(path)));
             }
         }
-        if let Some(patch) = object.get("patch_text").and_then(Value::as_str) {
+        if let Some(patch) = object
+            .get("patch_text")
+            .or_else(|| object.get("patch"))
+            .and_then(Value::as_str)
+        {
             for path in Self::patch_paths(patch) {
                 if !touched
                     .iter()
@@ -50,7 +54,31 @@ impl Registry {
     /// path was still touched; `/dev/null` sides of unified diffs are not.
     pub(super) fn patch_paths(patch: &str) -> Vec<&str> {
         let mut paths = Vec::new();
+        let anchored = ["file ", "new ", "move ", "remove "]
+            .iter()
+            .any(|prefix| patch.trim_start().starts_with(prefix));
         for line in patch.lines() {
+            if anchored {
+                let (from, to) = if let Some((a, b)) = line
+                    .strip_prefix("move ")
+                    .and_then(|s| s.split_once(" -> "))
+                {
+                    (Some(a), Some(b))
+                } else {
+                    (
+                        ["file ", "new ", "remove "]
+                            .iter()
+                            .find_map(|prefix| line.strip_prefix(prefix)),
+                        None,
+                    )
+                };
+                for path in [from, to].into_iter().flatten().map(str::trim) {
+                    if !path.is_empty() && !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                continue;
+            }
             let path = [
                 "*** Add File: ",
                 "*** Update File: ",
@@ -82,4 +110,12 @@ impl Registry {
         }
         paths
     }
+}
+
+#[test]
+fn hashline_paths_include_both_ends_of_moves() {
+    assert_eq!(
+        Registry::patch_paths("file a\nreplace ab\n+new fake\nnew b\nmove c -> d\nremove e"),
+        ["a", "b", "c", "d", "e"]
+    );
 }
