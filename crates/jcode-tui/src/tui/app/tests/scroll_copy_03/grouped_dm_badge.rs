@@ -15,7 +15,7 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
         ),
         DisplayMessage::swarm("DM from fox", "Second private agent message."),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     app.is_processing = false;
@@ -113,7 +113,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         DisplayMessage::user("hi"),
         DisplayMessage::swarm("DM from sheep", content),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     app.is_processing = false;

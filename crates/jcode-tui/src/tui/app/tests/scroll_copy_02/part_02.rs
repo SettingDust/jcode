@@ -238,7 +238,7 @@ fn make_edit_badge_test_app(
             },
         ),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.diff_mode = crate::config::DiffDisplayMode::Inline;
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
@@ -1345,7 +1345,7 @@ fn test_real_draw_click_on_body_anchored_image_label_cycles_level() {
             },
         ),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.invalidate_side_pane_images_signature();
     app.pin_images = true;
     app.inline_images_visible = true;
@@ -1514,7 +1514,7 @@ fn test_real_draw_never_emits_inline_image_marker_text() {
             },
         ),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.invalidate_side_pane_images_signature();
     app.pin_images = true;
     app.inline_images_visible = true;

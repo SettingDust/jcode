@@ -106,7 +106,6 @@ fn test_partial_drag_inside_tool_output_copies_only_highlighted_text() {
     let _render_lock = scroll_render_test_lock();
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_tool_failed_output_copy_test_app();
-    // The tool row renders collapsed, so select part of the badge line itself.
     let needle = "secret";
     let copied = drag_copy_needle_in_chat(&mut app, &mut terminal, &clipboard, needle);
     assert_eq!(copied.as_deref(), Some(needle));

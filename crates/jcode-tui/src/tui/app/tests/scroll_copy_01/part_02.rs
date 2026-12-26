@@ -1,3 +1,15 @@
+// Each fixture starts its process with the target tool or the first swarm message.
+fn prepare_open_process(app: &mut App, index: usize) {
+    use crate::tui::ui::prepare::tool_fold::key;
+
+    let msg = &app.display_messages[index];
+    app.expanded_tools.insert(key(msg, index, true).unwrap());
+    if msg.tool_data.is_some() {
+        app.expanded_tools.insert(key(msg, index, false).unwrap());
+    }
+    app.bump_display_messages_version();
+}
+
 #[test]
 fn test_prompt_jump_ctrl_digit_is_recency_rank_in_app() {
     let _render_lock = scroll_render_test_lock();

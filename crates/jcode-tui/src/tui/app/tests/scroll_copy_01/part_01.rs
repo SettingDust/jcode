@@ -173,7 +173,7 @@ fn create_tool_error_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend
             },
         ),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     app.is_processing = false;
@@ -202,7 +202,7 @@ fn create_tool_failed_output_copy_test_app()
             },
         ),
     ];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 1);
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     app.is_processing = false;

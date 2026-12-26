@@ -279,7 +279,7 @@ fn test_copy_selection_swarm_message_skips_rail_chrome() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_copy_test_app();
     app.display_messages = vec![DisplayMessage::swarm("Broadcast", "hello team")];
-    app.bump_display_messages_version();
+    prepare_open_process(&mut app, 0);
 
     render_and_snap(&app, &mut terminal);
     let (_, mut swarm_rows) = visible_copy_message_rows(0);
