@@ -3704,9 +3704,10 @@ pub(crate) fn is_collapsed_agent_dm(msg: &DisplayMessage) -> bool {
 
 pub(crate) fn render_agent_dm_run(messages: &[DisplayMessage], width: u16) -> Line<'static> {
     let chrome = Style::default().fg(dim_color());
-    let mut icons = Vec::new();
+    let mut senders = Vec::new();
+    let mut preview = String::new();
     let mut total_tokens = 0usize;
-    for msg in messages {
+    for msg in messages.iter().rev() {
         let Some(sender) = msg
             .title
             .as_deref()
@@ -3716,16 +3717,28 @@ pub(crate) fn render_agent_dm_run(messages: &[DisplayMessage], width: u16) -> Li
             continue;
         };
         let sender = crate::id::extract_session_name(sender).unwrap_or(sender);
-        icons.push(crate::id::session_icon(sender));
+        if senders.is_empty() {
+            let summary = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)
+                .map(|parsed| parsed.tldr)
+                .unwrap_or(&msg.content);
+            preview = jcode_tui_messages::swarm_preview_line(summary, 48);
+        }
+        if senders.len() < 3 {
+            senders.push(format!("{} {sender}", crate::id::session_icon(sender)));
+        }
         total_tokens = total_tokens.saturating_add(swarm_notification_token_count(&msg.content));
     }
-    let label = if icons.len() == 1 { "DM" } else { "DMs" };
+    let label = if messages.len() == 1 { "DM" } else { "DMs" };
+    if messages.len() > senders.len() {
+        senders.push(format!("+{}", messages.len() - senders.len()));
+    }
     let prefix = Line::from(Span::styled(
-        format!("{label} · {} · ", icons.join(" ")),
+        format!("{label} · {} → {preview}", senders.join(" ")),
         chrome,
     ));
     let badge = token_badge_for_count(total_tokens);
     let suffix = vec![
+        Span::styled(" · ", chrome),
         Span::styled(badge.label, Style::default().fg(badge.color)),
         Span::styled(format!(" {SWARM_EXPAND_BADGE}"), chrome),
     ];

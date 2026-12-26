@@ -168,20 +168,11 @@ fn compact_dm_single_and_group_have_only_one_total_and_badge() {
             .iter()
             .map(|message| crate::util::estimate_tokens(message.content.trim()))
             .sum();
-        let icons = messages
-            .iter()
-            .map(|message| {
-                crate::id::session_icon(
-                    message
-                        .title
-                        .as_deref()
-                        .unwrap()
-                        .trim_start_matches("DM from "),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let label = if messages.len() == 1 { "DM" } else { "DMs" };
+        let prefix = if messages.len() == 1 {
+            format!("DM · 🦊 fox → {}", "a".repeat(44))
+        } else {
+            format!("DMs · 🐑 sheep 🦊 fox → {}", "b".repeat(48))
+        };
         let state = TestState {
             display_messages: messages,
             ..Default::default()
@@ -192,7 +183,7 @@ fn compact_dm_single_and_group_have_only_one_total_and_badge() {
         assert_eq!(
             rows[0].trim(),
             format!(
-                "{label} · {icons} · {} ",
+                "{prefix} · {} ",
                 crate::util::format_approx_token_count(total)
             )
         );
@@ -236,7 +227,7 @@ fn compact_dm_prepend_merges_with_existing_first_dm() {
     assert!(rows[0].contains(crate::id::session_icon("fox")));
     assert!(rows[0].contains(crate::id::session_icon("sheep")));
     assert!(rows[0].contains(crate::id::session_icon("owl")));
-    assert!(!wrapped_row_texts(&body).join("\n").contains("private"));
+    assert!(rows[0].contains("→ another existing private message"));
 }
 
 #[test]
@@ -256,7 +247,7 @@ fn compact_dm_consecutive_append_matches_full_prepare() {
         assert_eq!(rows[0].matches('').count(), 1);
         assert!(rows[0].contains("DMs ·"));
         assert!(rows[0].contains(crate::id::session_icon(sender)));
-        assert!(!wrapped_row_texts(&body).join("\n").contains("private"));
+        assert!(rows[0].contains("→ private beta"));
         assert_eq!(body.message_boundaries.len(), messages.len());
         let first_dm = &body.message_boundaries[1];
         for boundary in &body.message_boundaries[2..] {
@@ -294,11 +285,7 @@ fn compact_dm_body_edit_matches_full_prepare() {
             .sum(),
     );
     assert!(token_rows(&body)[0].contains(&expected));
-    assert!(
-        !wrapped_row_texts(&body)
-            .join("\n")
-            .contains("edited secret")
-    );
+    assert!(token_rows(&body)[0].contains("→ edited secret body"));
 }
 
 #[test]
@@ -338,8 +325,8 @@ fn compact_dm_expanded_message_excluded_from_group_matches_full_prepare() {
     let body = assert_dm_rebuild_matches_full(before, after, 100);
     let text = wrapped_row_texts(&body).join("\n");
     assert!(text.contains("Visible expanded DM body"), "{text}");
-    assert!(!text.contains("hidden left"));
-    assert!(!text.contains("hidden right"));
+    assert!(text.contains("hidden left"));
+    assert!(text.contains("hidden right"));
     let rows = token_rows(&body);
     assert!(
         rows.len() >= 2,

@@ -15,7 +15,7 @@ fn dm_group_only_total_tokens_use_severity_color() {
         ];
         let row = render_agent_dm_run(&messages, 100);
         let text = row.to_string();
-        assert!(text.starts_with("DMs · 🦊 🐑 · "), "{text}");
+        assert!(text.starts_with("DMs · 🐑 sheep 🦊 fox → b"), "{text}");
         assert_eq!(text.matches(" tok").count(), 1, "{text}");
         assert_eq!(text.matches(SWARM_EXPAND_BADGE).count(), 1, "{text}");
         assert!(text.contains(&crate::util::format_approx_token_count(each * 2)));

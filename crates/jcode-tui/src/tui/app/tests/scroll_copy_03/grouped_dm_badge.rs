@@ -24,7 +24,7 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
     let backend = ratatui::backend::TestBackend::new(90, 30);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     let collapsed = render_and_snap(&app, &mut terminal);
-    assert!(!collapsed.contains("private agent message"), "{collapsed}");
+    assert!(!collapsed.contains("First private agent message"), "{collapsed}");
 
     let buffer = terminal.backend().buffer();
     let area = *buffer.area();
@@ -88,7 +88,7 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
     }
     let collapsed_again = render_and_snap(&app, &mut terminal);
     assert!(
-        !collapsed_again.contains("private agent message"),
+        !collapsed_again.contains("First private agent message"),
         "{collapsed_again}"
     );
     assert_eq!(collapsed_again.matches('').count(), 1, "{collapsed_again}");
@@ -125,8 +125,8 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
 
     let collapsed = render_and_snap(&app, &mut terminal);
     assert!(
-        collapsed.contains("tok") && !collapsed.contains("fixed the flaky test"),
-        "collapsed DM must show only token usage:\n{collapsed}"
+        collapsed.contains("tok") && collapsed.contains("fixed the flaky test"),
+        "collapsed DM must show summary and token usage:\n{collapsed}"
     );
     assert!(
         collapsed.contains(""),
