@@ -13,8 +13,15 @@ use std::sync::OnceLock;
 #[path = "../build_inputs.rs"]
 mod build_inputs;
 
-/// Compile-time human-readable version string, e.g. `v0.14.6-dev (abc1234)`.
-pub const VERSION: &str = env!("JCODE_VERSION");
+/// Local distribution version. Pin the Jcode baseline independently of fork commits.
+const LOCAL_VERSION: &str = "0.0.1+jcode.1.11.568";
+
+/// Human-readable version for local builds and official release artifacts.
+pub const VERSION: &str = if option_env!("JCODE_RELEASE_BUILD").is_some() {
+    env!("JCODE_VERSION")
+} else {
+    LOCAL_VERSION
+};
 /// Short git hash of the build commit, e.g. `abc1234` (or `unknown`).
 pub const GIT_HASH: &str = env!("JCODE_GIT_HASH");
 /// Commit date/time of the build commit (or `unknown`).
@@ -113,6 +120,15 @@ pub fn update_semver() -> &'static str {
     runtime_release_semver().unwrap_or(UPDATE_SEMVER)
 }
 
+/// Public version without release decorations. Internal comparison keys stay upstream.
+pub fn display_semver() -> &'static str {
+    if is_release_build() {
+        semver()
+    } else {
+        LOCAL_VERSION
+    }
+}
+
 /// Runtime package version, honoring a fast-release wrapper override.
 pub fn pkg_version() -> &'static str {
     runtime_release_semver().unwrap_or(PKG_VERSION)
@@ -185,6 +201,15 @@ mod tests {
     }
 
     use super::parse_release_semver;
+
+    #[test]
+    fn local_display_preserves_upstream_comparison_version() {
+        if !super::is_release_build() {
+            assert_eq!(super::version(), "0.0.1+jcode.1.11.568");
+            assert_eq!(super::display_semver(), super::version());
+            assert_eq!(super::update_semver(), super::UPDATE_SEMVER);
+        }
+    }
 
     #[test]
     fn forwarded_tag_distance_matches_compiled_dev_version() {

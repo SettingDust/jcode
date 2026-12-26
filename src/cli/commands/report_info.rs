@@ -436,7 +436,7 @@ pub(super) async fn run_provider_current_command(
 pub(super) fn run_version_command(emit_json: bool) -> Result<()> {
     let report = VersionReport {
         version: jcode_build_meta::version().to_string(),
-        semver: jcode_build_meta::semver().to_string(),
+        semver: jcode_build_meta::display_semver().to_string(),
         base_semver: jcode_build_meta::base_semver().to_string(),
         update_semver: jcode_build_meta::update_semver().to_string(),
         git_hash: jcode_build_meta::git_hash().to_string(),

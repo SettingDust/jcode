@@ -2,6 +2,9 @@ use super::*;
 
 /// Extract semantic version for UI display/grouping.
 pub(super) fn semver() -> &'static str {
+    if !jcode_build_meta::is_release_build() {
+        return jcode_build_meta::display_semver();
+    }
     static SEMVER: OnceLock<String> = OnceLock::new();
     SEMVER.get_or_init(|| format!("v{}", jcode_build_meta::semver()))
 }
