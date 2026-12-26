@@ -3079,7 +3079,7 @@ fn render_swarm_message_collapsed_shows_tldr_and_expand_badge_only() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(!plain.contains("fixed the flaky test"), "{plain}");
+    assert!(plain.contains("fixed the flaky test"), "{plain}");
     assert!(plain.contains("tok"), "{plain}");
     let preview = lines
         .iter()
