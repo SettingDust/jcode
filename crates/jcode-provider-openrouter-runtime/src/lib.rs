@@ -785,6 +785,8 @@ pub struct OpenRouterProvider {
     profile_id: Option<String>,
     /// The built-in Azure route uses Responses; a named profile with the same ID does not.
     builtin_azure: bool,
+    /// Explicit Responses opt-in for a named OpenAI-compatible profile.
+    named_responses: bool,
     /// Explicit `supports_reasoning_effort` override from named-profile config.
     /// `None` means auto-detect (deepseek profile id or DeepSeek-family model).
     reasoning_effort_support: Option<bool>,
@@ -1483,6 +1485,10 @@ impl OpenRouterProvider {
                     jcode_base::config::NamedProviderType::OpenRouter
                 ),
             profile_id: Some(profile_name.to_string()),
+            named_responses: profile.api.as_deref().is_some_and(|api| {
+                api.trim().eq_ignore_ascii_case("responses")
+                    || api.trim().eq_ignore_ascii_case("openai-responses")
+            }),
             builtin_azure: false,
             reasoning_effort_support: profile.supports_reasoning_effort,
             disable_reasoning_heuristics: profile.disable_reasoning_heuristics,
@@ -1742,6 +1748,7 @@ impl OpenRouterProvider {
             supports_model_catalog,
             profile_id,
             builtin_azure,
+            named_responses: false,
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
@@ -1800,6 +1807,7 @@ impl OpenRouterProvider {
             supports_model_catalog: true,
             profile_id: Some("grok-build".to_string()),
             builtin_azure: false,
+            named_responses: false,
             reasoning_effort_support: Some(false),
             disable_reasoning_heuristics: true,
             static_reasoning_config: HashMap::new(),
@@ -1866,6 +1874,7 @@ impl OpenRouterProvider {
             supports_model_catalog: true,
             profile_id: None,
             builtin_azure: false,
+            named_responses: false,
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
@@ -2074,6 +2083,7 @@ impl OpenRouterProvider {
                 supports_model_catalog: true,
                 profile_id: None,
                 builtin_azure: false,
+            named_responses: false,
                 reasoning_effort_support: None,
                 disable_reasoning_heuristics: false,
                 static_reasoning_config: HashMap::new(),

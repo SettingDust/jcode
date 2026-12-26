@@ -1268,6 +1268,7 @@ pub(super) fn make_provider() -> OpenRouterProvider {
         supports_model_catalog: true,
         profile_id: None,
         builtin_azure: false,
+        named_responses: false,
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
@@ -1304,6 +1305,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         supports_model_catalog: true,
         profile_id: None,
         builtin_azure: false,
+        named_responses: false,
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
@@ -2927,6 +2929,10 @@ fn named_profile_extra_body_threads_into_provider() {
 
     let provider = OpenRouterProvider::new_named_openai_compatible("my-nim", &profile)
         .expect("build named provider");
+    assert!(!provider.named_responses);
+    profile.api = Some("responses".into());
+    let responses = OpenRouterProvider::new_named_openai_compatible("my-nim", &profile).unwrap();
+    assert!(responses.named_responses);
     let extra = provider.extra_body.as_ref().expect("extra body present");
     assert_eq!(
         extra

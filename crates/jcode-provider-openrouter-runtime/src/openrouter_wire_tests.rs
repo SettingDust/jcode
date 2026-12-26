@@ -308,6 +308,7 @@ fn azure_tool_turn_uses_responses_with_reasoning_and_replays_tool_history() {
         api_base: format!("http://{addr}/openai/v1"),
         profile_id: Some("azure-openai".into()),
         builtin_azure: true,
+        named_responses: false,
         auth: Arc::new(|| {
             Ok(ProviderAuth::HeaderValue {
                 header_name: reqwest::header::HeaderName::from_static("api-key"),
@@ -589,6 +590,7 @@ fn azure_responses_http_error_names_the_actual_route() {
         api_base: format!("http://{addr}/openai/v1"),
         profile_id: Some("azure-openai".into()),
         builtin_azure: true,
+        named_responses: false,
         ..make_custom_compatible_provider()
     };
     provider.set_model("custom-deployment").unwrap();
