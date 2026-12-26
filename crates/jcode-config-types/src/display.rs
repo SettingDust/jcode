@@ -223,7 +223,12 @@ impl Default for DisplayConfig {
             centered: false,
             show_thinking: true,
             compact_thinking: false,
-            always_visible_tools: vec!["write".into(), "edit".into(), "apply_patch".into()],
+            always_visible_tools: vec![
+                "write".into(),
+                "edit".into(),
+                "apply_patch".into(),
+                "batch".into(),
+            ],
             reasoning_display: Some(ReasoningDisplayMode::Full),
             diagram_mode: DiagramDisplayMode::default(),
             markdown_spacing: MarkdownSpacingMode::default(),
@@ -394,7 +399,10 @@ mod tests {
     #[test]
     fn always_visible_tools_defaults_and_overrides() {
         let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.always_visible_tools, ["write", "edit", "apply_patch"]);
+        assert_eq!(
+            missing.always_visible_tools,
+            ["write", "edit", "apply_patch", "batch"]
+        );
         let custom: DisplayConfig =
             serde_json::from_str(r#"{"always_visible_tools":["read"]}"#).unwrap();
         assert_eq!(custom.always_visible_tools, ["read"]);

@@ -411,7 +411,7 @@ pub(crate) fn render_tool_message_with_status(
         let all_failed = batch_counts.is_some_and(|counts| {
             counts.failed > 0 && counts.succeeded == 0 && counts.total() == status.children.len()
         });
-        for child in &status.children {
+        for (index, child) in status.children.iter().enumerate() {
             let params = tools_ui::batch_subcall_params(child.input);
             let intent = tools_ui::batch_subcall_intent(child.input, &params);
 
@@ -436,14 +436,48 @@ pub(crate) fn render_tool_message_with_status(
                 ("✓", rgb(100, 180, 100))
             };
 
-            lines.push(tools_ui::render_batch_subcall_line(
+            let mut row = tools_ui::render_batch_subcall_line(
                 &sub_tc,
                 sub_icon,
                 sub_icon_color,
                 50,
                 Some(row_width),
                 sub_result,
-            ));
+            );
+            if row_width >= 12
+                && let Some(prefix) = row.spans.first_mut()
+                && prefix.content.starts_with("    ")
+            {
+                let branch = if index + 1 == status.children.len() {
+                    " ╰─ "
+                } else {
+                    " ├─ "
+                };
+                prefix.content = format!("{branch}{}", &prefix.content[4..]).into();
+            }
+            lines.push(row);
+            if !sub_errored
+                && tools_ui::is_edit_tool_name(&sub_tc.name)
+                && diff_mode.is_inline()
+                && let Some(output) = sub_result
+            {
+                let nested = DisplayMessage::tool(output.to_owned(), sub_tc.clone());
+                let nested_status = tools_ui::ToolStatus::new(nested.tool_data.as_ref(), output);
+                if nested_status.children.is_empty() {
+                    for mut line in render_tool_message_with_status(
+                        &nested,
+                        width.saturating_sub(4),
+                        diff_mode,
+                        &nested_status,
+                    )
+                    .into_iter()
+                    .skip(1)
+                    {
+                        line.spans.insert(0, Span::raw("    "));
+                        lines.push(line);
+                    }
+                }
+            }
 
             if sub_errored {
                 lines.push(compact_failure_line(

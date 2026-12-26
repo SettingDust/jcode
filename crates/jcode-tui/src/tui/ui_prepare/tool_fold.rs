@@ -195,6 +195,7 @@ fn tool_row(
 fn icon(name: &str) -> &'static str {
     match name {
         "edit" | "write" | "apply_patch" | "patch" => "",
+        "batch" => "",
         "read" => "",
         "agentgrep" | "session_search" | "conversation_search" => "",
         "bash" | "codemode" => "",
@@ -340,7 +341,9 @@ pub(super) fn render(
     if fixed {
         acc.tool_run = (i + 1, true);
         let tc = msg.tool_data.as_ref().unwrap();
-        if ctx.anchored_images.by_tool.contains_key(&tc.id) {
+        if tools_ui::canonical_tool_name(&tc.name) == "batch"
+            || ctx.anchored_images.by_tool.contains_key(&tc.id)
+        {
             return false;
         }
     } else if !candidate(msg) {
@@ -553,7 +556,7 @@ pub(super) fn render(
                     && (tools_ui::is_edit_tool_name(&sub.name)
                         || matches!(
                             tools_ui::canonical_tool_name(&sub.name),
-                            "swarm" | "schedule" | "todo"
+                            "batch" | "swarm" | "schedule" | "todo"
                         )
                         || failed)
                 {
@@ -572,7 +575,7 @@ pub(super) fn render(
                 if !tools_ui::is_edit_tool_name(&sub.name)
                     && !matches!(
                         tools_ui::canonical_tool_name(&sub.name),
-                        "swarm" | "schedule" | "todo"
+                        "batch" | "swarm" | "schedule" | "todo"
                     )
                 {
                     for line in preview.output.lines() {
@@ -646,7 +649,7 @@ pub(super) fn render(
             || ctx.anchored_images.by_tool.contains_key(&tc.id)
             || matches!(
                 tools_ui::canonical_tool_name(&tc.name),
-                "swarm" | "schedule"
+                "batch" | "swarm" | "schedule"
             )
             || tools_ui::ToolStatus::new(Some(tc), &msg.content).failed()
         {

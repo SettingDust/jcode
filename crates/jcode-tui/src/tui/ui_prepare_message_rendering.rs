@@ -207,11 +207,15 @@ pub(super) fn render_message_into(
         }
         "tool" => {
             let msg = native.as_ref().unwrap_or(msg);
+            let batch = msg
+                .tool_data
+                .as_ref()
+                .is_some_and(|tc| tools_ui::canonical_tool_name(&tc.name) == "batch");
             let framed = width >= 20
                 && msg
                     .tool_data
                     .as_ref()
-                    .is_some_and(|tc| tools_ui::is_edit_tool_name(&tc.name))
+                    .is_some_and(|tc| batch || tools_ui::is_edit_tool_name(&tc.name))
                 && msg
                     .tool_data
                     .as_ref()
@@ -237,7 +241,9 @@ pub(super) fn render_message_into(
                 ctx.app.and_then(|app| app.tool_folds()).is_some()
                     && msg.tool_data.as_ref().is_some_and(|tc| {
                         !ctx.anchored_images.by_tool.contains_key(&tc.id)
-                            && (failed || tools_ui::is_edit_tool_name(&tc.name))
+                            && ((!batch && failed)
+                                || tools_ui::is_edit_tool_name(&tc.name)
+                                || (batch && native.is_some()))
                     })
                     && cached.len() > 1,
             );
@@ -318,7 +324,7 @@ pub(super) fn render_message_into(
                 acc.frames.push((
                     start..acc.lines.len(),
                     Style::default().fg(dim_color()),
-                    " Edit",
+                    if batch { " Batch" } else { " Edit" },
                 ));
             }
         }

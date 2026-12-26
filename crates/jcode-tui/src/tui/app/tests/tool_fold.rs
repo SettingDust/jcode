@@ -180,6 +180,21 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "Thinking");
     let closed = render_and_snap(&app, &mut terminal);
     assert!(closed.contains("afterXYZ") && closed.contains("Reply visible"));
+    let mut batch = result("batch");
+    let tc = batch.tool_data.as_mut().unwrap();
+    tc.name = "batch".into();
+    tc.input = serde_json::json!({"tool_calls":[{"tool":"read","parameters":{"file_path":"foo.rs"},"intent":"Inspect fixture"},{"tool":"edit","parameters":{"file_path":"foo.rs","old_string":"oldToken","new_string":"newToken"}}]});
+    batch.content="--- [1] read ---\nfoo\n\n--- [2] edit ---\nEdited foo.rs\n\nCompleted: 2 succeeded, 0 failed".into();
+    app.display_messages = vec![result("left"), batch, result("right")];
+    app.bump_display_messages_version();
+    let view = render_and_snap(&app, &mut terminal);
+    assert!(
+        view.contains("Batch")
+            && view.contains("Inspect fixture")
+            && view.contains("newToken")
+            && !view.contains("--- [1]"),
+        "{view}"
+    );
     let mut nested = result("nested");
     let tc = nested.tool_data.as_mut().unwrap();
     tc.name = "codemode".into();
