@@ -353,6 +353,35 @@ fn query_font_size() -> (u16, u16) {
     }
 }
 
+// Windows Terminal 1.22+ supports Sixel. Preserve explicit terminal identities.
+fn terminal_protocol() -> Option<ProtocolType> {
+    let inferred = infer_protocol_from_env(
+        jcode_env::var("TERM").ok().as_deref(),
+        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+        jcode_env::var("LC_TERMINAL").ok().as_deref(),
+        jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
+    );
+    windows_terminal_protocol(
+        inferred,
+        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+        cfg!(windows) && jcode_env::var("WT_SESSION").is_ok(),
+        jcode_env::var("JCODE_WT_SIXEL").ok().as_deref(),
+    )
+}
+
+fn windows_terminal_protocol(
+    inferred: Option<ProtocolType>,
+    program: Option<&str>,
+    wt: bool,
+    setting: Option<&str>,
+) -> Option<ProtocolType> {
+    inferred.or_else(|| {
+        (wt && setting != Some("0")
+            && program.is_none_or(|p| p.is_empty() || p.eq_ignore_ascii_case("Windows_Terminal")))
+        .then_some(ProtocolType::Sixel)
+    })
+}
+
 fn fast_picker() -> Picker {
     // Use the real cell size from the terminal. Building the picker with the
     // hardcoded halfblocks default (10x20) makes every cell<->pixel conversion
@@ -367,12 +396,7 @@ fn fast_picker() -> Picker {
     #[allow(deprecated)]
     let mut picker = Picker::from_fontsize(font_size);
     picker.set_protocol_type(ProtocolType::Halfblocks);
-    if let Some(protocol) = infer_protocol_from_env(
-        jcode_env::var("TERM").ok().as_deref(),
-        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
-        jcode_env::var("LC_TERMINAL").ok().as_deref(),
-        jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
-    ) {
+    if let Some(protocol) = terminal_protocol() {
         picker.set_protocol_type(protocol);
     }
     picker
@@ -444,12 +468,7 @@ pub(crate) fn prewarm_svg_font_db_async() {
 /// in-memory cache registration.
 pub fn init_picker() {
     PICKER.get_or_init(|| {
-        let env_protocol = infer_protocol_from_env(
-            jcode_env::var("TERM").ok().as_deref(),
-            jcode_env::var("TERM_PROGRAM").ok().as_deref(),
-            jcode_env::var("LC_TERMINAL").ok().as_deref(),
-            jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
-        );
+        let env_protocol = terminal_protocol();
         let multiplexer = detect_multiplexer_from_env();
         let probe_override = jcode_env::var("JCODE_MERMAID_PICKER_PROBE")
             .ok()

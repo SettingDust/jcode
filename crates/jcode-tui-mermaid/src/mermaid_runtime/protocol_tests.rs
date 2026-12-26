@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn windows_terminal_sixel_fallback() {
+    let detect = windows_terminal_protocol;
+    assert_eq!(detect(None, None, true, None), Some(ProtocolType::Sixel));
+    assert_eq!(detect(None, None, false, None), None);
+    assert_eq!(detect(None, None, true, Some("0")), None);
+    assert_eq!(detect(None, Some("vscode"), true, None), None);
+    assert_eq!(
+        detect(Some(ProtocolType::Kitty), None, true, None),
+        Some(ProtocolType::Kitty)
+    );
+}
+
 /// An external image (LaTeX formula PNG, `read` of an image file) must be
 /// recoverable after the bounded render cache evicts it. Before this, the
 /// hash -> path mapping lived only in that LRU, so a math-heavy transcript

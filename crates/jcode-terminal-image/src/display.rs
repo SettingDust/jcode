@@ -9,9 +9,12 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
+// Windows ships an unrelated filesystem utility named convert.exe.
+const IMAGE_CONVERTER: &str = if cfg!(windows) { "magick" } else { "convert" };
+
 /// Cache whether ImageMagick is available for Sixel conversion
 static HAS_IMAGEMAGICK: LazyLock<bool> = LazyLock::new(|| {
-    jcode_env::command("convert")
+    jcode_env::command(IMAGE_CONVERTER)
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -65,6 +68,19 @@ impl ImageProtocol {
             && lc_terminal == "iTerm2"
         {
             return iterm2_protocol();
+        }
+
+        if cfg!(windows)
+            && jcode_env::var("WT_SESSION").is_ok()
+            && jcode_env::var("TERM_PROGRAM").map_or(true, |p| {
+                p.is_empty() || p.eq_ignore_ascii_case("Windows_Terminal")
+            })
+        {
+            return if jcode_env::var("JCODE_WT_SIXEL").as_deref() != Ok("0") && *HAS_IMAGEMAGICK {
+                Self::Sixel
+            } else {
+                Self::None
+            };
         }
 
         // Check for Sixel-capable terminals
@@ -462,7 +478,7 @@ fn display_sixel(
     // -geometry: resize to fit
     // -colors 256: limit palette for Sixel
     // sixel:-: output Sixel to stdout
-    let output = jcode_env::command("convert")
+    let output = jcode_env::command(IMAGE_CONVERTER)
         .arg(path)
         .arg("-geometry")
         .arg(format!("{}x{}>", pixel_width, pixel_height))
