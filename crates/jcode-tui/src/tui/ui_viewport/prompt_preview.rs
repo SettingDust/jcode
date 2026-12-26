@@ -43,13 +43,12 @@ pub(crate) fn prompt_preview_lines(
     }) {
         return hit;
     }
-    let lines = prompt_preview_lines_uncached(number, text, width, align);
+    let lines = prompt_preview_lines_uncached(text, width, align);
     MEMO.with(|m| *m.borrow_mut() = Some((key, lines.clone())));
     lines
 }
 
 fn prompt_preview_lines_uncached(
-    number: usize,
     text: &str,
     width: u16,
     align: ratatui::layout::Alignment,
@@ -59,8 +58,7 @@ fn prompt_preview_lines_uncached(
     if text.is_empty() {
         return Vec::new();
     }
-    let number = number.to_string();
-    let prefix = number.len() + 2;
+    let prefix = UnicodeWidthStr::width(crate::tui::ui::prepare::USER_MARKER);
     let content_width = usize::from(width).saturating_sub(prefix + 2);
     let style = Style::default().dim().bg(user_bg());
     let mut lines = Vec::with_capacity(2);
@@ -96,7 +94,6 @@ fn prompt_preview_lines_uncached(
     };
     lines.push(
         Line::from(vec![
-            Span::styled(number, style.fg(dim_color())),
             Span::styled(crate::tui::ui::prepare::USER_MARKER, style.fg(user_color())),
             Span::styled(head, style.fg(user_text())),
         ])
@@ -151,8 +148,7 @@ pub(super) fn compute_prompt_preview_line_count(
     if prompt_text.is_empty() {
         return 0;
     }
-    let num_str = format!("{}", prompt_number_offset + prompt_order + 1);
-    let prefix_len = num_str.len() + 2;
+    let prefix_len = UnicodeWidthStr::width(crate::tui::ui::prepare::USER_MARKER);
     let content_width = area_width.saturating_sub(prefix_len as u16 + 2) as usize;
     let text_flat = prompt_text.replace('\n', " ");
     let display_width = UnicodeWidthStr::width(text_flat.as_str());

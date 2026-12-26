@@ -17,14 +17,18 @@ fn pinned_todos_scroll_when_only_the_band_causes_overflow() {
 }
 
 #[test]
-fn ctrl_l_preview_measurement_keeps_global_prompt_number_width() {
-    let prompts = vec!["x".repeat(15).into()];
+fn ctrl_l_preview_measurement_ignores_global_prompt_number_width() {
+    let prompts = vec!["x".repeat(16).into()];
     assert_eq!(
         super::compute_prompt_preview_line_count(&[0], &prompts, 1, 20, 0),
         1
     );
     assert_eq!(
         super::compute_prompt_preview_line_count(&[0], &prompts, 1, 20, 9),
+        1
+    );
+    assert_eq!(
+        super::compute_prompt_preview_line_count(&[0], &prompts, 1, 19, 9),
         2
     );
 }

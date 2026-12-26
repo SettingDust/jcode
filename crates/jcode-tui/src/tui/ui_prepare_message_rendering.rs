@@ -52,7 +52,6 @@ pub(super) fn render_message_into(
 
     match role {
         "user" => {
-            acc.prompt_num += 1;
             let config = &crate::config::config().jarvis;
             let visible = if config.show_exact_request_payload {
                 std::borrow::Cow::Borrowed(msg.content.as_str())
@@ -60,9 +59,6 @@ pub(super) fn render_message_into(
                 msg.user_row_text(config.show_raw_requests)
             };
             acc.user_prompt_texts.push(Arc::from(visible.as_ref()));
-            let distance = ctx.total_prompts + ctx.pending_count + 1 - acc.prompt_num;
-            let num_color = rainbow_prompt_color(distance);
-            let displayed_prompt_num = acc.prompt_num + ctx.prompt_number_offset;
             // Only traditional dictation uses transcription tags. Never reinterpret
             // the words or JSON inside a trusted Jarvis row.
             let marked;
@@ -83,8 +79,6 @@ pub(super) fn render_message_into(
                 &mut acc.line_raw_overrides,
                 &mut acc.line_copy_offsets,
                 &mut acc.user_line_indices,
-                displayed_prompt_num,
-                num_color,
                 prompt_text,
                 align,
             );

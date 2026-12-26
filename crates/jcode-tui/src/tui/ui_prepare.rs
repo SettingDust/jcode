@@ -90,10 +90,6 @@ fn content_prefers_display_as_logical_lines(content: &str) -> bool {
     })
 }
 
-fn user_prompt_number_style(color: Color) -> Style {
-    Style::default().fg(color).bg(user_bg())
-}
-
 fn user_prompt_accent_style() -> Style {
     Style::default().fg(user_color()).bg(user_bg())
 }
@@ -151,23 +147,16 @@ fn todo_change_lines(
 
 pub(super) const USER_MARKER: &str = " ";
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "User prompt rendering updates the prepared-line side tables together"
-)]
 fn push_user_prompt_lines(
     lines: &mut Vec<Line<'static>>,
     raw_plain_lines: &mut Vec<String>,
     line_raw_overrides: &mut Vec<Option<WrappedLineMap>>,
     line_copy_offsets: &mut Vec<usize>,
     user_line_indices: &mut Vec<usize>,
-    prompt_num: usize,
-    num_color: Color,
     content: &str,
     align: ratatui::layout::Alignment,
 ) {
-    let prefix_width = unicode_width::UnicodeWidthStr::width(prompt_num.to_string().as_str())
-        + unicode_width::UnicodeWidthStr::width(USER_MARKER);
+    let prefix_width = unicode_width::UnicodeWidthStr::width(USER_MARKER);
     // Callers supply already projected user-facing content.
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     for (line_idx, content_line) in normalized.split('\n').enumerate() {
@@ -181,13 +170,7 @@ fn push_user_prompt_lines(
         }
 
         let prefix_spans = if is_first_line {
-            vec![
-                Span::styled(
-                    format!("{}", prompt_num),
-                    user_prompt_number_style(num_color),
-                ),
-                Span::styled(USER_MARKER, user_prompt_accent_style()),
-            ]
+            vec![Span::styled(USER_MARKER, user_prompt_accent_style())]
         } else {
             vec![Span::styled(
                 " ".repeat(prefix_width),
@@ -1237,11 +1220,6 @@ struct BodyRenderCtx<'a> {
     diff_mode: crate::config::DiffDisplayMode,
     width: u16,
     centered: bool,
-    /// Number rendered next to the first user prompt = global prompt count +
-    /// number of prompts hidden by compaction.
-    prompt_number_offset: usize,
-    total_prompts: usize,
-    pending_count: usize,
     anchored_images: Arc<super::inline_image_ui::AnchoredInlineImages>,
     inline_images_visible: bool,
     messages: &'a [DisplayMessage],
@@ -1255,9 +1233,6 @@ impl<'a> BodyRenderCtx<'a> {
             diff_mode: app.diff_mode(),
             width,
             centered: app.centered_mode(),
-            prompt_number_offset: app.compacted_hidden_user_prompts(),
-            total_prompts: app.display_user_message_count(),
-            pending_count: input_ui::pending_prompt_count(app),
             anchored_images: super::inline_image_ui::resolve_anchored_items_cached(app),
             inline_images_visible: app.inline_images_visible(),
             messages: app.display_messages(),
@@ -1320,7 +1295,7 @@ pub(crate) fn prepare_history_preview_for_viewport(
 #[cfg(test)]
 fn prepare_history_preview_bounded(
     messages: &[DisplayMessage],
-    hidden_prompts: usize,
+    _hidden_prompts: usize,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
     max_body_rows: Option<usize>,
@@ -1331,12 +1306,6 @@ fn prepare_history_preview_bounded(
             diff_mode,
             width,
             centered: false,
-            prompt_number_offset: hidden_prompts,
-            total_prompts: messages
-                .iter()
-                .filter(|msg| msg.effective_role() == "user")
-                .count(),
-            pending_count: 0,
             anchored_images: Arc::new(Default::default()),
             inline_images_visible: false,
             messages,
@@ -1382,9 +1351,6 @@ struct BodyAcc {
     /// leading blank. `raw_len_after` is the contiguous raw count, used to
     /// truncate the raw array in lockstep.
     segments: Vec<(u64, usize, usize, usize)>,
-    /// Next 1-based prompt number to assign. Seeded from the reused base in the
-    /// incremental path so numbering continues without rescanning the prefix.
-    prompt_num: usize,
     /// 0-based ordinal of the next rendered user prompt excluding synthetic
     /// attached-image label messages; mirrors the session renderer's count.
     anchor_prompt_ordinal: usize,
@@ -1462,13 +1428,6 @@ pub(super) fn prepare_body_incremental(
     // target did not exist when the base was built.
     let anchored_images = super::inline_image_ui::resolve_anchored_items_cached(app);
 
-    // The number of user prompts already rendered equals the number of cached
-    // user prompt texts. Re-counting `messages[..prev_msg_count]` here on every
-    // incremental append rescans the whole prior transcript, making a session
-    // that grows one message at a time O(n^2). `prev.user_prompt_texts` is
-    // extended in lockstep with each rendered user message, so its length is the
-    // exact prior prompt count.
-    let prev_prompt_count = prev.user_prompt_texts.len();
     // 0-based ordinal of the next rendered user prompt, excluding synthetic
     // attached-image label messages, mirroring the session renderer's count.
     let anchor_prompt_ordinal = if anchored_images.by_prompt.is_empty() {
@@ -1485,9 +1444,6 @@ pub(super) fn prepare_body_incremental(
         diff_mode: app.diff_mode(),
         width,
         centered,
-        prompt_number_offset: app.compacted_hidden_user_prompts(),
-        total_prompts: app.display_user_message_count(),
-        pending_count: input_ui::pending_prompt_count(app),
         anchored_images,
         inline_images_visible: app.inline_images_visible(),
         messages,
@@ -1495,7 +1451,6 @@ pub(super) fn prepare_body_incremental(
     };
 
     let mut acc = BodyAcc {
-        prompt_num: prev_prompt_count,
         anchor_prompt_ordinal,
         body_has_content: !prev.wrapped_lines.is_empty(),
         ..BodyAcc::default()
@@ -2159,9 +2114,6 @@ pub(super) fn prepare_body(
         diff_mode: app.diff_mode(),
         width,
         centered,
-        prompt_number_offset: app.compacted_hidden_user_prompts(),
-        total_prompts: app.display_user_message_count(),
-        pending_count: input_ui::pending_prompt_count(app),
         anchored_images,
         inline_images_visible: app.inline_images_visible(),
         messages,

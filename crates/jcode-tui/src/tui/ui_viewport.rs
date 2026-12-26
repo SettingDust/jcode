@@ -1187,9 +1187,8 @@ pub(super) fn draw_messages(
             let width = content_area.width.saturating_sub(1) as usize;
             let lines: Vec<Line<'static>> = items
                 .into_iter()
-                .map(|(num, text)| {
+                .map(|(_, text)| {
                     let mut line = Line::from(vec![
-                        Span::styled(num, dim_style.fg(dim_color()).bg(user_bg())),
                         Span::styled(crate::tui::ui::prepare::USER_MARKER, dim_style.fg(user_color()).bg(user_bg())),
                         Span::styled(text, dim_style.fg(user_text()).bg(user_bg())),
                     ]);

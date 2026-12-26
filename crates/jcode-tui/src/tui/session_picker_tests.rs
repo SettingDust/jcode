@@ -1610,7 +1610,7 @@ fn test_preview_transcript_omits_picker_metadata() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("1 hello"), "{text}");
+    assert!(text.contains(" hello"), "{text}");
     assert!(text.contains("Updates"), "{text}");
     assert!(
         text.contains("Deterministic preview changelog fixture"),
@@ -1679,7 +1679,7 @@ fn test_preview_is_left_aligned_independently_of_chat_markdown_context() {
                     let rows: Vec<String> = (1..39)
                         .map(|y| (1..width - 1).map(|x| buffer[(x, y)].symbol()).collect())
                         .collect();
-                    for text in ["1 hello", "world"] {
+                    for text in [" hello", "world"] {
                         let row = rows.iter().find(|row| row.contains(text)).expect(text);
                         assert!(
                             row.starts_with(&format!(" {text}")),
@@ -1839,7 +1839,7 @@ fn test_preview_sticky_prompt_header_appears_after_scrolling() {
     picker.focus = PaneFocus::Preview;
 
     // First render auto-scrolls to the bottom; the topmost prompts are off-screen,
-    // so a dimmed "N ..." sticky header should pin a prior prompt at the top of
+    // so a dimmed " ..." sticky header should pin a prior prompt at the top of
     // the preview's content area.
     let w = 100u16;
     let h = 16u16;

@@ -478,8 +478,8 @@ fn test_prepare_body_swarm_await_wake_is_not_a_numbered_prompt() {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(!text.contains("🐝 Swarm await"), "{text}");
-            assert!(text.contains("1 first prompt"), "{text}");
-            assert!(text.contains("2 second prompt"), "{text}");
+            assert!(text.contains(" first prompt"), "{text}");
+            assert!(text.contains(" second prompt"), "{text}");
             assert!(!text.contains("worker transcript"), "{text}");
             assert!(!text.contains("Swarm await finished"), "{text}");
             assert_eq!(prepared.user_prompt_texts.len(), 2);
@@ -521,13 +521,7 @@ fn test_prepare_body_incremental_reuses_unique_prepared_arc() {
 }
 
 #[test]
-fn test_prepare_body_incremental_applies_compaction_prompt_offset() {
-    // When earlier prompts have been hidden by compaction, the prompt number
-    // gutter must include the hidden-prompt offset on BOTH the full-rebuild
-    // path (prepare_body) and the incremental fast path (prepare_body_incremental).
-    // Regression test: previously the incremental path forgot the offset, so
-    // newly appended prompts were rendered with small local numbers while the
-    // rest of the transcript kept the offset-adjusted numbers.
+fn compacted_prompts_keep_unnumbered_markers_and_line_positions() {
     let width = 80;
     let hidden = 70usize;
 
@@ -556,28 +550,14 @@ fn test_prepare_body_incremental_applies_compaction_prompt_offset() {
     let incremented = super::prepare::prepare_body_incremental(&grown_state, width, prepared, 2);
     let full = super::prepare::prepare_body(&grown_state, width, false);
 
-    let prompt_number_for = |prep: &PreparedMessages, content: &str| -> Option<usize> {
-        for line in &prep.wrapped_lines {
-            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            if let Some((prefix, rest)) = text.split_once(" ")
-                && rest.starts_with(content)
-            {
-                return prefix.trim().parse::<usize>().ok();
-            }
+    for prepared in [&*incremented, &full] {
+        let starts = &prepared.wrapped_user_prompt_starts;
+        assert_eq!(starts.len(), 2);
+        for (&row, expected) in starts.iter().zip([" first prompt", " second prompt"]) {
+            let text = extract_line_text(&prepared.wrapped_lines[row]);
+            assert_eq!(text.trim(), expected);
         }
-        None
-    };
-
-    // first prompt is hidden+1, second prompt is hidden+2 on the full path.
-    assert_eq!(prompt_number_for(&full, "first prompt"), Some(hidden + 1));
-    assert_eq!(prompt_number_for(&full, "second prompt"), Some(hidden + 2));
-
-    // The incremental path must agree with the full rebuild for the appended prompt.
-    assert_eq!(
-        prompt_number_for(&incremented, "second prompt"),
-        Some(hidden + 2),
-        "incremental prep must apply the compaction prompt offset"
-    );
+    }
 }
 
 #[test]
