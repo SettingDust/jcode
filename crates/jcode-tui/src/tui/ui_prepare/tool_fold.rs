@@ -132,14 +132,12 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
 }
 
 pub(crate) fn child_header(text: &str) -> Option<usize> {
-    let text = text.trim_start();
-    let text = text
-        .strip_prefix("├─ ")
-        .or_else(|| text.strip_prefix("└─ "))?;
+    let text = text.strip_prefix("    ")?;
     let text = text
         .strip_prefix(FOLD_OPEN)
         .or_else(|| text.strip_prefix(FOLD_CLOSED))?;
-    let (number, _) = text.strip_prefix(" #")?.split_once(' ')?;
+    let (_, number) = text.rsplit_once("  #")?;
+
     let n = number.parse::<usize>().ok()?;
     (1..=32).contains(&n).then(|| n - 1)
 }
@@ -170,27 +168,20 @@ impl Calls {
     fn rows(&self, expanded: impl Fn(usize) -> bool) -> Vec<String> {
         let mut rows = Vec::new();
         for (i, name) in self.names.iter().enumerate() {
-            let last = i + 1 == self.total;
-            let branch = if last { "└─" } else { "├─" };
             let open = expanded(i);
             let arrow = if open { FOLD_OPEN } else { FOLD_CLOSED };
-            rows.push(format!(
-                "    {branch} {arrow} #{} {} {name}",
-                i + 1,
-                icon(name)
-            ));
+            rows.push(format!("    {arrow} {} {name}  #{}", icon(name), i + 1));
             if open {
-                let stem = if last { " " } else { "│" };
                 let detail = match self.activity.get(i).and_then(Option::as_ref) {
                     Some((status, ms)) => format!("{status} · {ms} ms"),
                     None => "dispatched · timing unavailable".into(),
                 };
-                rows.push(format!("    {stem}    └─ {detail}"));
+                rows.push(format!("      │ {detail}"));
             }
         }
         let more = self.total - self.names.len();
         if more > 0 {
-            rows.push(format!("    └─ +{more} more"));
+            rows.push(format!("    +{more} more"));
         }
         rows
     }
@@ -201,6 +192,12 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         return false;
     };
     let msg = &ctx.messages[i];
+    if messages::is_kv_cache_footer(msg) && i > 0 {
+        let prev = &ctx.messages[i - 1];
+        if prev.effective_role() == "tool" && prev.tool_data.is_some() && candidate(prev) {
+            return !(acc.tool_run.1 && open.contains(&key(prev, i - 1, false).unwrap()));
+        }
+    }
     if !candidate(msg) {
         return false;
     }
@@ -210,7 +207,8 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             return false;
         }
         let run = &ctx.messages[i..i + count];
-        let expanded = open.contains(&key(msg, i, true).unwrap());
+        let single = count == 1 && msg.effective_role() == "tool" && msg.tool_data.is_some();
+        let expanded = single || open.contains(&key(msg, i, true).unwrap());
         acc.tool_run = (i + count, expanded);
         let arrow = if expanded { FOLD_OPEN } else { FOLD_CLOSED };
         let first = run.iter().find_map(|m| m.tool_data.as_ref());
@@ -246,7 +244,9 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             )
         };
         let alert = if failed { "\u{f071} Error · " } else { "" };
-        row(acc, ctx.width, format!("{arrow} {alert}{label}"));
+        if !single {
+            row(acc, ctx.width, format!("{arrow} {alert}{label}"));
+        }
     }
     if !acc.tool_run.1 {
         return true;
@@ -287,7 +287,12 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         acc,
         ctx.width,
         format!(
-            "  {arrow} {} {}  {summary}  {intent}",
+            "  {arrow} {}{} {}  {intent}  {summary}",
+            if tools_ui::ToolStatus::new(Some(tc), &msg.content).failed() {
+                " "
+            } else {
+                ""
+            },
             icon(&tc.name),
             tc.name
         ),

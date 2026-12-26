@@ -106,10 +106,14 @@ fn tool_fold_frame_opens_group_then_result() {
     app.push_display_message(DisplayMessage::assistant("separator"));
     long.tool_data.as_mut().unwrap().intent = Some("Long details".into());
     app.push_display_message(long);
+    app.push_display_message(DisplayMessage::system("KV cache miss [low read] turn 2 call 3: 4.35K cached / 20K expected tokens: ~15.6K tokens resent (cause unconfirmed)."));
     render_and_snap(&app, &mut terminal);
+    let single = render_and_snap(&app, &mut terminal);
+    assert!(
+        !single.contains("KV cache miss") && single.contains("long.rs"),
+        "{single}"
+    );
     click(&mut app, &terminal, "Long details");
-    render_and_snap(&app, &mut terminal);
-    click(&mut app, &terminal, "long.rs");
     let long_view = render_and_snap(&app, &mut terminal);
     assert!(long_view.contains("long.rs") && long_view.contains("long output"));
     click(&mut app, &terminal, "long.rs");

@@ -31,5 +31,5 @@ fn codemode_fold_reports_omitted_calls() {
     };
     let rows = calls.rows(|i| i == 0);
     assert!(rows[1].contains("error · 17 ms"));
-    assert_eq!(rows.last().unwrap(), "    └─ +10 more");
+    assert_eq!(rows.last().unwrap(), "    +10 more");
 }
