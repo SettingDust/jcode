@@ -787,6 +787,10 @@ async fn script_composes_registry_tools() {
     assert!(out.output.contains("\"loud\": \"DONE\""), "{}", out.output);
     assert!(out.output.contains("console:\nrows 3"), "{}", out.output);
     assert!(out.output.contains("[4 tool calls"), "{}", out.output);
+    let (_, calls) = out.output.rsplit_once("\n[codemode calls] ").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(calls).unwrap(), json!({
+        "names": ["lookup", "lookup", "lookup", "shout"], "total": 4
+    }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

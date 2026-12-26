@@ -92,6 +92,7 @@ struct RegistryHost {
 #[derive(Default)]
 struct Dispatch {
     started: usize,
+    names: Vec<String>,
     completed: usize,
     stopped: bool,
     pending_bash: BTreeMap<usize, String>,
@@ -174,6 +175,14 @@ impl Host for RegistryHost {
                 }
                 if !state.pending_bash.is_empty() {
                     return Err("Script stopped while a Bash result is pending".into());
+                }
+                // Record dispatch order, never arguments or tool results.
+                if state.names.len() < 32 {
+                    state.names.push(if name.len() <= 128 {
+                        name.clone()
+                    } else {
+                        "…".into()
+                    });
                 }
                 state.started += 1;
                 state.started
@@ -375,11 +384,16 @@ impl Tool for CodemodeTool {
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let (uncertain, pending) = {
+        let (uncertain, pending, names, started) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
-            (uncertain, std::mem::take(&mut state.pending_bash))
+            (
+                uncertain,
+                std::mem::take(&mut state.pending_bash),
+                std::mem::take(&mut state.names),
+                state.started,
+            )
         };
         save_store(&ctx.session_id, &out.store);
 
@@ -393,7 +407,15 @@ impl Tool for CodemodeTool {
 
         // JS can catch or filter its result. Deliver task IDs independently
         // without downgrading a genuine receipt loss in another subcall.
-        let handoff = (!pending.is_empty()).then(|| handoff_report(pending));
+        // ToolDone and restored history both carry the output text.
+        let with_calls = |mut report: ToolOutput| {
+            if !names.is_empty() {
+                let calls = json!({"names": names, "total": started});
+                report.output.push_str(&format!("\n[codemode calls] {calls}"));
+            }
+            report
+        };
+        let handoff = (!pending.is_empty()).then(|| with_calls(handoff_report(pending)));
         if uncertain {
             let mut error = lost_receipt();
             if let Some(report) = handoff {
@@ -409,7 +431,7 @@ impl Tool for CodemodeTool {
             // Nothing happened: surface as a tool error so the model retries.
             anyhow::bail!("{report}");
         }
-        Ok(ToolOutput::new(report).with_title(format!(
+        Ok(with_calls(ToolOutput::new(report)).with_title(format!(
             "codemode: {} call{}",
             out.tool_calls,
             if out.tool_calls == 1 { "" } else { "s" }

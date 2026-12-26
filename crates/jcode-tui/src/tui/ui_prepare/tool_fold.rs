@@ -107,6 +107,38 @@ fn icon(name: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "codemode_fold_tests.rs"]
+mod codemode_fold_tests;
+
+#[derive(serde::Deserialize)]
+struct Calls {
+    names: Vec<String>,
+    total: usize,
+}
+
+fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
+    let (body, data) = content.trim_end().rsplit_once("\n[codemode calls] ")?;
+    if data.len() > 32768 || data.contains('\n') {
+        return None;
+    }
+    let calls: Calls = serde_json::from_str(data).ok()?;
+    if calls.total == 0 || calls.names.len() != calls.total.min(32) {
+        return None;
+    }
+    Some((body, calls))
+}
+
+impl Calls {
+    fn rows(&self) -> impl Iterator<Item = String> + '_ {
+        let more = self.total - self.names.len();
+        self.names.iter().enumerate().map(|(i, name)| {
+            let branch = if i + 1 == self.total { "└─" } else { "├─" };
+            format!("    {branch} {} {name}", icon(name))
+        }).chain((more > 0).then(|| format!("    └─ +{more} more")))
+    }
+}
+
 pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bool {
     let Some(open) = ctx.app.and_then(|app| app.tool_folds()) else {
         return false;
@@ -204,6 +236,27 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         ),
     );
     if details {
+        // Keep children inside the parent message so its fold key and hit area
+        // continue to cover the entire result, including nested calls.
+        let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
+            .then(|| codemode_calls(&msg.content))
+            .flatten();
+        let content: &str = if let Some((body, calls)) = calls {
+            for text in calls.rows() {
+                row(acc, ctx.width, text);
+            }
+            if tools_ui::ToolStatus::new(Some(tc), body).failed() {
+                let mut result = msg.clone();
+                result.content = body.to_owned();
+                for line in messages::render_tool_message(&result, ctx.width, ctx.diff_mode) {
+                    acc.push_auto(line);
+                }
+                return true;
+            }
+            body
+        } else {
+            &msg.content
+        };
         if tools_ui::is_edit_tool_name(&tc.name)
             || ctx.anchored_images.by_tool.contains_key(&tc.id)
             || matches!(
@@ -214,7 +267,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         {
             return false;
         }
-        for line in msg.content.lines() {
+        for line in content.lines() {
             acc.push_auto(Line::from(format!(
                 "    │ {}",
                 line.replace(char::is_control, " ")
