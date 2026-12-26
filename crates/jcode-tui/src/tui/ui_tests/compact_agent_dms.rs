@@ -92,7 +92,8 @@ fn hosted_swarm_waits_never_number_prompts_or_expose_wait_ids() {
             body.message_boundaries[1].wrapped_len
         );
         let screen = wrapped_row_texts(&body).join("\n");
-        assert!(screen.contains(" next prompt"), "{screen}");
+        assert_eq!(screen.matches("╭─  User ─").count(), 1, "{screen}");
+        assert!(screen.contains("│ next prompt"), "{screen}");
         assert!(
             !screen.contains("1b182cd1") && !screen.contains("satisfied"),
             "{screen}"

@@ -155,7 +155,8 @@ fn preview_renders_pinned_todos_unnumbered_prompts_and_hides_todo_tool_cards() {
 
     assert!(text.contains("PINNED_PREVIEW_TASK"), "{text}");
     assert!(!text.contains("DUPLICATE_TODO_TOOL_CARD"), "{text}");
-    assert!(text.contains(" user prompt number 59"), "{text}");
+    assert!(text.contains("╭─  User ─"), "{text}");
+    assert!(text.contains("│ user prompt number 59"), "{text}");
     assert!(!text.contains("160"), "{text}");
     // Pinned todos sit at the top of the preview content, under the sticky prompt.
     let rows: Vec<String> = text

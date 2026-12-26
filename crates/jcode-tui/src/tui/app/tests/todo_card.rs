@@ -520,7 +520,7 @@ fn pinned_todos_hide_todo_tool_messages_from_the_transcript() {
 }
 
 #[test]
-fn pinned_todo_band_renders_below_sticky_prompt_without_separator() {
+fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
@@ -592,8 +592,8 @@ fn pinned_todo_band_renders_below_sticky_prompt_without_separator() {
         text
     );
     assert!(
-        !first_rows.iter().any(|row| row.contains("────")),
-        "pinned todo band should not render a horizontal separator, got:\n{}",
+        prompt_row + 1 < todo_row && first_rows[prompt_row + 1].contains("────"),
+        "expected a separator below the sticky prompt, got:\n{}",
         text
     );
 

@@ -491,8 +491,9 @@ fn test_prepare_body_swarm_await_wake_is_not_a_numbered_prompt() {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(!text.contains("🐝 Swarm await"), "{text}");
-            assert!(text.contains(" first prompt"), "{text}");
-            assert!(text.contains(" second prompt"), "{text}");
+            assert_eq!(text.matches("╭─  User ─").count(), 2, "{text}");
+            assert!(text.contains("│ first prompt"), "{text}");
+            assert!(text.contains("│ second prompt"), "{text}");
             assert!(!text.contains("worker transcript"), "{text}");
             assert!(!text.contains("Swarm await finished"), "{text}");
             assert_eq!(prepared.user_prompt_texts.len(), 2);
