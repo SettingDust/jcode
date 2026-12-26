@@ -593,6 +593,47 @@ fn reconciliation_does_not_starve_old_candidates_or_miss_same_millisecond_writes
     assert_eq!(SYNC_INTERVAL, Duration::from_secs(20));
 }
 
+#[test]
+fn reconciliation_reads_sqlite_once_and_ignores_legacy_journal() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = TestEnv::set(&[("JCODE_HOME", home.path().as_os_str())]);
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let id = "sqlite-sync";
+    let path = sessions.join("sqlite-sync.sqlite3");
+    let mut session = Session::create_with_id(id.into(), None, None);
+    // The isolated harness sets JCODE_TEST_SESSION. This fixture exercises the
+    // non-debug upload path locally without invoking the network worker.
+    session.is_debug = false;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "visible".into(),
+            cache_control: None,
+        }],
+    );
+    session.write_sqlite_snapshot(&path).unwrap();
+    let revision = session_revision(&path);
+    let modified = session_mtime_ms(&path);
+    std::fs::write(path.with_extension("json"), b"stale").unwrap();
+    std::fs::write(
+        crate::session::session_journal_path_from_snapshot(&path),
+        b"stale\n",
+    )
+    .unwrap();
+    assert_eq!(
+        candidate_sessions(0).unwrap(),
+        vec![(id.to_owned(), path.clone(), modified)]
+    );
+    assert_eq!(session_revision(&path), revision);
+    let prepared = journal::prepare(&path, id, revision, &SessionProgress::default(), None)
+        .unwrap()
+        .expect("a non-debug SQLite session with a visible user message should upload");
+    assert_eq!(prepared.messages.len(), 1);
+    assert_eq!(prepared.session.id, id);
+}
+
 #[tokio::test]
 async fn cloud_session_listing_filters_and_preserves_metadata() {
     let body = serde_json::json!({"sessions": [

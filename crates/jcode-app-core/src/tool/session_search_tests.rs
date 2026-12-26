@@ -57,6 +57,34 @@ fn run_search(home: &Path, query: &str, options: &SearchOptions) -> Vec<SearchRe
 }
 
 #[test]
+fn sqlite_search_reads_logical_messages_with_and_without_index() {
+    with_temp_home(|home| {
+        let id = "session_sqlite_search_1798291693493";
+        let mut session = Session::create_with_id(id.to_string(), None, None);
+        session.add_message(Role::User, vec![text("Search a session")]);
+        session.add_message(Role::Assistant, vec![text("cobaltneedle")]);
+        let path = home.join("sessions").join(format!("{id}.sqlite3"));
+        session
+            .write_sqlite_snapshot(&path)
+            .expect("write SQLite session");
+        assert!(!path.with_extension("json").exists());
+        assert!(!session_journal_path_from_snapshot(&path).exists());
+
+        let mut options = SearchOptions::for_test("current-session");
+        options.include_external = false;
+        for exhaustive in [false, true] {
+            options.exhaustive = exhaustive;
+            let report = run_report(home, "cobaltneedle", &options);
+            assert_eq!(report.read_errors + report.parse_errors, 0);
+            assert_eq!(report.scanned_jcode_sessions, 1);
+            assert_eq!(report.results.len(), 1);
+            assert_eq!(report.results[0].session_id, id);
+            assert_eq!(report.results[0].message_index, Some(1));
+        }
+    });
+}
+
+#[test]
 fn token_overlap_matches_when_exact_phrase_is_absent() {
     with_temp_home(|home| {
         save_test_session(

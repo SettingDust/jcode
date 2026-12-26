@@ -371,12 +371,12 @@ fn dir_label(path: &str) -> String {
 /// Scan a jcode sessions directory and extract one [`SessionLocation`] per
 /// session file that records a `working_dir`.
 ///
-/// This is deliberately lightweight: it reads each `*.json` (skipping `.bak`
-/// siblings), pulls just the `working_dir` string and uses the file's mtime as
-/// the recency timestamp, and skips anything it cannot parse. Returns an empty
-/// vec if the directory is missing. The function is filesystem-facing but kept
-/// here so callers get session collection + ranking from one module.
-pub fn collect_jcode_session_locations(sessions_dir: &Path) -> Vec<SessionLocation> {
+/// The caller selects active snapshots and reads their metadata, keeping
+/// storage format and migration precedence out of the ranking logic.
+pub fn collect_jcode_session_locations(
+    sessions_dir: &Path,
+    working_dir: impl Fn(&Path) -> Option<String>,
+) -> Vec<SessionLocation> {
     use std::fs;
 
     let Ok(entries) = fs::read_dir(sessions_dir) else {
@@ -385,17 +385,7 @@ pub fn collect_jcode_session_locations(sessions_dir: &Path) -> Vec<SessionLocati
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.ends_with(".json") {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let Some(wd) = value.get("working_dir").and_then(|v| v.as_str()) else {
+        let Some(wd) = working_dir(&path) else {
             continue;
         };
         if wd.trim().is_empty() {
@@ -422,8 +412,9 @@ pub fn plan_launch_hotkeys_from_sessions(
     sessions_dir: &Path,
     home: &Path,
     now: DateTime<Utc>,
+    working_dir: impl Fn(&Path) -> Option<String>,
 ) -> Vec<PlannedHotkey> {
-    let locations = collect_jcode_session_locations(sessions_dir);
+    let locations = collect_jcode_session_locations(sessions_dir, working_dir);
     let opts = RankOptions {
         excluded_paths: vec![home.to_path_buf()],
         ..RankOptions::default()
@@ -757,12 +748,27 @@ mod tests {
         // Not JSON -> skipped.
         write("notes.json", "this is not json");
 
-        let mut locs = collect_jcode_session_locations(dir.path());
+        write("session_d.sqlite3", "opaque");
+        let mut locs = collect_jcode_session_locations(dir.path(), |path| {
+            match path.extension()?.to_str()? {
+                "json" => {
+                    let json = std::fs::read(path).ok()?;
+                    let value: serde_json::Value = serde_json::from_slice(&json).ok()?;
+                    Some(value["working_dir"].as_str()?.to_owned())
+                }
+                "sqlite3" => Some("/Users/jeremy/sqlite-repo".into()),
+                _ => None,
+            }
+        });
         locs.sort_by(|a, b| a.working_dir.cmp(&b.working_dir));
         let dirs: Vec<&str> = locs.iter().map(|l| l.working_dir.as_str()).collect();
         assert_eq!(
             dirs,
-            vec!["/Users/jeremy/jcode-github", "/Users/jeremy/scrollwm"]
+            vec![
+                "/Users/jeremy/jcode-github",
+                "/Users/jeremy/scrollwm",
+                "/Users/jeremy/sqlite-repo"
+            ]
         );
         // mtime-derived timestamp is populated.
         assert!(locs.iter().all(|l| l.last_used.is_some()));
@@ -770,7 +776,8 @@ mod tests {
 
     #[test]
     fn collect_missing_dir_is_empty() {
-        let locs = collect_jcode_session_locations(Path::new("/nonexistent/jcode/sessions"));
+        let locs =
+            collect_jcode_session_locations(Path::new("/nonexistent/jcode/sessions"), |_| None);
         assert!(locs.is_empty());
     }
 }

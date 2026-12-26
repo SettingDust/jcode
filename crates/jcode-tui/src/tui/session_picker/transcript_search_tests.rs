@@ -3,6 +3,39 @@ use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 #[test]
+fn sqlite_transcript_search_decodes_cached_and_streaming_text() {
+    let _lock = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session_search.sqlite3");
+    let mut session = crate::session::Session::create_with_id("session_search".into(), None, None);
+    session.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "uniqueneedle discovery".into(),
+            cache_control: None,
+        }],
+    );
+    session.write_sqlite_snapshot(&path).unwrap();
+    let cancel = AtomicBool::new(false);
+    let tokens = search_query_tokens("uniqueneedle");
+    let paths = std::slice::from_ref(&path);
+    assert!(paths_match(paths, &tokens, &cancel));
+    assert!(
+        cached_paths_scan(paths, &tokens, &cancel, false)
+            .flatten()
+            .is_some()
+    );
+    let phrase = PhraseQuery::new("uniqueneedle discovery").unwrap();
+    let mut sink = PhraseSink {
+        phrase: &phrase,
+        best: 0,
+        cancel: &cancel,
+    };
+    stream_file(&path, &mut sink, &cancel);
+    assert_eq!(sink.best, 2);
+}
+
+#[test]
 fn warm_queries_complete_immediately_across_edits_and_backspace() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("warm.jsonl");

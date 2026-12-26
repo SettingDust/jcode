@@ -21,6 +21,54 @@ impl Drop for HomeGuard {
 }
 
 #[test]
+fn sqlite_resume_and_crash_recovery_ignore_retained_json() -> Result<()> {
+    let _guard = storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    struct ResetConfig;
+    impl Drop for ResetConfig {
+        fn drop(&mut self) {
+            crate::config::invalidate_config_cache();
+        }
+    }
+    let _reset = ResetConfig;
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[session]\nbackend = 'sqlite'\n",
+    )?;
+    crate::config::invalidate_config_cache();
+
+    let id = format!(
+        "session_sqlprobe_{}_123456789abcdef0",
+        Utc::now().timestamp_millis()
+    );
+    let mut session =
+        Session::create_with_id(id.clone(), None, Some("SQLite recovery probe".into()));
+    session.mark_crashed(None);
+    session.save_prepared()?;
+    let path = session_path(&id)?;
+    assert_eq!(path.extension().unwrap(), "sqlite3");
+    session.title = Some("Stale recovery probe".into());
+    storage::write_json_fast(&path.with_extension("json"), &session)?;
+
+    crate::recent_session_index::invalidate_resume_entries(&[&id])?;
+    crate::session::resume_cache::backfill()?;
+    assert!(crate::recent_session_index::resume_entries()?.contains_key(&id));
+    assert_eq!(find_session_by_name_or_id("sqlprobe")?, id);
+    assert_eq!(find_session_by_name_or_id("SQLite recovery probe")?, id);
+    assert!(find_session_by_name_or_id("Stale recovery probe").is_err());
+    assert_eq!(find_crashed_legacy_scan().len(), 1);
+    assert_eq!(
+        detect_crashed_sessions()?.unwrap().session_ids,
+        [id.clone()]
+    );
+    assert_eq!(recover_crashed_sessions()?.len(), 1);
+    assert!(recover_crashed_sessions_by_ids(&[id])?.is_empty());
+    assert!(find_crashed_legacy_scan().is_empty());
+    Ok(())
+}
+
+#[test]
 fn test_crashed_sessions_info_struct() {
     let info = CrashedSessionsInfo {
         session_ids: vec!["session_test_1".to_string(), "session_test_2".to_string()],

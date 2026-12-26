@@ -95,6 +95,37 @@ impl Drop for EnvVarGuard {
     }
 }
 
+#[test]
+fn sqlite_picker_discovers_saved_sessions_and_ignores_retained_json() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let dir = home.path().join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = "session_sqlite_picker";
+    let path = dir.join(format!("{id}.sqlite3"));
+    let mut session = Session::create_with_id(id.into(), None, None);
+    session.add_message(
+        Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "SQLite prompt".into(),
+            cache_control: None,
+        }],
+    );
+    session.mark_saved(Some("SQLite bookmark".into()));
+    session.write_sqlite_snapshot(&path).unwrap();
+    assert_eq!(collect_recent_session_candidates(&dir, 10).unwrap(), [id]);
+    std::fs::write(path.with_extension("json"), "{}").unwrap();
+    std::fs::write(path.with_extension("journal.jsonl"), "stale journal").unwrap();
+    assert_eq!(collect_recent_session_candidates(&dir, 10).unwrap(), [id]);
+    assert_eq!(collect_saved_session_candidates(&dir).unwrap(), [id]);
+    let catchup = crate::catchup::CatchupSeenSnapshot::load();
+    let info = parse_jcode_session_info(&dir, id, &catchup).unwrap();
+    assert!(info.saved);
+    assert_eq!(info.first_user_prompt.as_deref(), Some("SQLite prompt"));
+    assert_eq!(transcript_paths(&info), [path]);
+}
+
 fn write_picker_snapshot(path: &Path, has_messages: bool) {
     let body = if has_messages {
         "{\"messages\":[{\"role\":\"user\"}]}"

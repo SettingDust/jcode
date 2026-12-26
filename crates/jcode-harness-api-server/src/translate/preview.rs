@@ -1,4 +1,4 @@
-use super::BridgeState;
+use super::{BridgeState, sqlite};
 use jcode_harness_api::HistoryMessage;
 use serde_json::Value;
 
@@ -31,6 +31,20 @@ impl BridgeState {
         let Some(path) = Self::session_record_path(session_id) else {
             return vec![];
         };
+        if sqlite::is_database(&path) {
+            let mut tail = Vec::new();
+            if limit > 0
+                && sqlite::scan_messages(&path, sqlite::Order::Newest, |message: Value| {
+                    tail.extend(preview_message(&message));
+                    tail.len() == limit
+                })
+                .is_none()
+            {
+                return vec![];
+            }
+            tail.reverse();
+            return tail;
+        }
         let Ok(text) = std::fs::read_to_string(path) else {
             return vec![];
         };
@@ -43,36 +57,38 @@ impl BridgeState {
         messages
             .iter()
             .rev()
-            .filter_map(|message| {
-                let role = message["role"].as_str()?;
-                // Only the conversation: a preview of tool traffic would be
-                // noise where the point is to recognise which conversation
-                // this is.
-                if role != "user" && role != "assistant" {
-                    return None;
-                }
-                let content = flatten_content(&message["content"]);
-                let role = if role == "user" {
-                    message["display_role"].as_str().unwrap_or_else(|| {
-                        jcode_harness_api::transcript::history_role(role, &content)
-                    })
-                } else {
-                    role
-                };
-                if role != "assistant" && !jcode_harness_api::transcript::is_human(role) {
-                    return None;
-                }
-                (!content.trim().is_empty()).then(|| HistoryMessage {
-                    response_stats: None,
-                    role: role.to_string(),
-                    content,
-                    tool: None,
-                })
-            })
+            .filter_map(preview_message)
             .take(limit)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect()
     }
+}
+
+fn preview_message(message: &Value) -> Option<HistoryMessage> {
+    let role = message["role"].as_str()?;
+    // Only the conversation: a preview of tool traffic would be
+    // noise where the point is to recognise which conversation
+    // this is.
+    if role != "user" && role != "assistant" {
+        return None;
+    }
+    let content = flatten_content(&message["content"]);
+    let role = if role == "user" {
+        message["display_role"]
+            .as_str()
+            .unwrap_or_else(|| jcode_harness_api::transcript::history_role(role, &content))
+    } else {
+        role
+    };
+    if role != "assistant" && !jcode_harness_api::transcript::is_human(role) {
+        return None;
+    }
+    (!content.trim().is_empty()).then(|| HistoryMessage {
+        response_stats: None,
+        role: role.to_string(),
+        content,
+        tool: None,
+    })
 }

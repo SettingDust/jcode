@@ -20,6 +20,13 @@ pub(crate) enum ModelCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SessionCommand {
+    /// Move saved JSON sessions to SQLite and remove verified source files. Stop all sessions first.
+    #[command(name = "migrate-to-sqlite")]
+    MigrateToSqlite {
+        /// Emit a JSON summary including any failed session IDs
+        #[arg(long)]
+        json: bool,
+    },
     /// Rename a saved session's human-readable name/title
     Rename {
         /// Session ID or memorable short name, e.g. fox

@@ -822,6 +822,11 @@ impl Config {
             }
         }
 
+        if let Ok(v) = jcode_env::var("JCODE_SESSION_BACKEND")
+            && let Some(backend) = SessionBackend::parse(&v)
+        {
+            self.session.backend = backend;
+        }
         if let Ok(v) = jcode_env::var("JCODE_HIBERNATION_IDLE_SECS") {
             if let Ok(seconds) = v.trim().parse::<u64>() {
                 self.session.hibernation_idle_secs = seconds;

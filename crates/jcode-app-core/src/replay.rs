@@ -654,17 +654,19 @@ pub fn load_session(id_or_path: &str) -> Result<Session> {
     // Try as session ID in the sessions directory
     let sessions_dir = crate::storage::jcode_dir()?.join("sessions");
     // Try exact match
-    let exact = sessions_dir.join(format!("{}.json", id_or_path));
+    let exact = crate::session::session_path(id_or_path)?;
     if exact.exists() {
         return Session::load_from_path(&exact);
     }
 
-    // Try prefix match (session_<id>.json or session_<name>_<ts>.json)
+    // Match fragments of the session ID regardless of storage format.
     for entry in std::fs::read_dir(&sessions_dir)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.contains(id_or_path) && name.ends_with(".json") {
-            return Session::load_from_path(&entry.path());
+        let path = entry.path();
+        if crate::session::is_session_snapshot(&path)
+            && entry.file_name().to_string_lossy().contains(id_or_path)
+        {
+            return Session::load_from_path(&path);
         }
     }
 
@@ -701,7 +703,7 @@ pub fn load_swarm_sessions(
     for entry in std::fs::read_dir(&sessions_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.extension().map(|e| e == "json").unwrap_or(false) {
+        if !crate::session::is_session_snapshot(&path) {
             continue;
         }
         let Ok(session) = Session::load_from_path(&path) else {

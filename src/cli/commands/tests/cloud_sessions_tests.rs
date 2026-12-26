@@ -130,7 +130,7 @@ fn is_syncable_session_stem_filters_non_session_files() {
 }
 
 #[test]
-fn collect_sync_candidates_picks_only_session_json() {
+fn collect_sync_candidates_picks_only_session_snapshots() {
     let temp = tempfile::tempdir().expect("tempdir");
     let dir = temp.path();
     std::fs::write(dir.join("session_one.json"), b"{\"id\":\"one\"}").unwrap();
@@ -138,6 +138,7 @@ fn collect_sync_candidates_picks_only_session_json() {
     std::fs::write(dir.join("req.json"), b"{}").unwrap();
     std::fs::write(dir.join("session_three.journal.json"), b"{}").unwrap();
     std::fs::write(dir.join("session_four.bak"), b"{}").unwrap();
+    std::fs::write(dir.join("session_five.sqlite3"), b"").unwrap();
 
     let mut ids: Vec<String> = collect_sync_candidates(dir)
         .expect("collect")
@@ -145,7 +146,27 @@ fn collect_sync_candidates_picks_only_session_json() {
         .map(|candidate| candidate.session_id)
         .collect();
     ids.sort();
-    assert_eq!(ids, vec!["imported_codex_two", "session_one"]);
+    assert_eq!(
+        ids,
+        vec!["imported_codex_two", "session_five", "session_one"]
+    );
+}
+
+#[test]
+fn jade_exports_sqlite_only_for_the_duration_of_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("session_five.sqlite3");
+    let snapshot = crate::session::Session::create_with_id("session_five".into(), None, None);
+    snapshot.write_sqlite_snapshot(&db).unwrap();
+    let (file, guard) = jade_upload_file(&db).unwrap();
+    assert_ne!(file.parent(), Some(temp.path()));
+    assert_eq!(file.file_name().unwrap(), "session_five.json");
+    let exported: crate::session::Session =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(exported.id, snapshot.id);
+    drop(guard);
+    assert!(!file.exists());
+    assert!(!db.with_extension("json").exists());
 }
 
 #[test]

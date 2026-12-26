@@ -6,6 +6,7 @@ mod creation_policy;
 mod credentials;
 mod metadata;
 mod preview;
+mod sqlite;
 mod text_frames;
 mod turn_identity;
 #[cfg(test)]
@@ -2873,21 +2874,27 @@ impl BridgeState {
     /// from drifting apart, which is how the first two problems survived
     /// being fixed anywhere else.
     fn session_record_path(session_id: &str) -> Option<std::path::PathBuf> {
-        // Session ids are `session_<name>_<millis>_<hex>`; anything with a
-        // separator or a parent reference is not one.
-        if session_id.is_empty()
-            || session_id.len() > 128
-            || !session_id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
+        if !Self::valid_session_id(session_id) {
             return None;
         }
-        let home = match jcode_env::var_os("JCODE_HOME") {
-            Some(home) => std::path::PathBuf::from(home),
-            None => std::path::Path::new(&jcode_env::var_os("HOME")?).join(".jcode"),
-        };
-        Some(home.join("sessions").join(format!("{session_id}.json")))
+        let path = Self::jcode_home()?
+            .join("sessions")
+            .join(format!("{session_id}.sqlite3"));
+        Some(if path.exists() {
+            path
+        } else {
+            path.with_extension("json")
+        })
+    }
+
+    fn valid_session_id(session_id: &str) -> bool {
+        // Session ids are `session_<name>_<millis>_<hex>`; anything with a
+        // separator or a parent reference is not one.
+        !session_id.is_empty()
+            && session_id.len() <= 128
+            && session_id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
     }
 
     /// Metadata of a session, read from its persisted record.
@@ -2901,6 +2908,9 @@ impl BridgeState {
     /// avoids parsing every transcript message just to populate the sidebar.
     fn resolve_session_metadata(session_id: &str) -> Option<PersistedSessionMetadata> {
         let path = Self::session_record_path(session_id)?;
+        if sqlite::is_database(&path) {
+            return sqlite::metadata(&path);
+        }
         // A missing or malformed record is expected (a session may predate the
         // fields, or be mid-write), and the only cost is missing metadata, so
         // this degrades rather than failing the whole session list or attach.
@@ -3142,6 +3152,14 @@ impl BridgeState {
         }
 
         let path = Self::session_record_path(session_id)?;
+        if sqlite::is_database(&path) {
+            let mut title = None;
+            sqlite::scan_messages(&path, sqlite::Order::Oldest, |message: LiteMessage| {
+                title = message.title();
+                title.is_some()
+            })?;
+            return title;
+        }
         let file = std::fs::File::open(&path).ok()?;
         let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
         if let Some(title) = Record::deserialize(&mut de).ok().and_then(|r| r.messages.0) {
@@ -3285,20 +3303,33 @@ impl BridgeState {
         let Ok(entries) = std::fs::read_dir(home.join("sessions")) else {
             return Vec::new();
         };
-        let candidates: Vec<(String, std::path::PathBuf)> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let kind = entry.file_type().ok()?;
-                let path = entry.path();
-                if !kind.is_file() || path.extension()?.to_str()? != "json" {
-                    return None;
-                }
-                let id = path.file_stem()?.to_str()?.to_string();
-                Self::session_record_path(&id)
-                    .is_some()
-                    .then_some((id, path))
-            })
-            .collect();
+        // Both formats can coexist during migration. Prefer SQLite once per ID
+        // without an additional stat per record in this serial directory walk.
+        let mut records = std::collections::HashMap::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_file())
+                || !matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("json" | "sqlite3")
+                )
+            {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|id| Self::valid_session_id(id))
+            else {
+                continue;
+            };
+            if sqlite::is_database(&path) {
+                records.insert(id.to_owned(), path);
+            } else {
+                records.entry(id.to_owned()).or_insert(path);
+            }
+        }
+        let candidates: Vec<_> = records.into_iter().collect();
         if candidates.is_empty() {
             return Vec::new();
         }

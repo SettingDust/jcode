@@ -4,8 +4,27 @@ use std::path::{Path, PathBuf};
 use super::PersistVectorMode;
 use crate::storage;
 
-pub(crate) fn session_path_in_dir(base: &std::path::Path, session_id: &str) -> PathBuf {
-    base.join("sessions").join(format!("{}.json", session_id))
+pub fn session_path_in_dir(base: &Path, session_id: &str) -> PathBuf {
+    let json = base.join("sessions").join(format!("{session_id}.json"));
+    let sqlite = json.with_extension("sqlite3");
+    // Existing sessions keep their format until explicitly migrated. A config
+    // reload must never start a second history under the same ID.
+    if sqlite.exists()
+        || (!json.exists()
+            && crate::config::config().session.backend == crate::config::SessionBackend::Sqlite)
+    {
+        sqlite
+    } else {
+        json
+    }
+}
+
+pub fn is_session_snapshot(path: &Path) -> bool {
+    match path.extension().and_then(|s| s.to_str()) {
+        Some("sqlite3") => true,
+        Some("json") => !path.with_extension("sqlite3").exists(),
+        _ => false,
+    }
 }
 
 pub(super) use crate::process_memory::estimate_json_bytes;

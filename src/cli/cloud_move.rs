@@ -2421,11 +2421,18 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Replace snapshot and drop the old journal: the incoming snapshot is
-    // the complete, newer transcript.
-    let journal = session::session_journal_path_from_snapshot(&path);
-    let _ = std::fs::remove_file(&journal);
-    storage::write_json(&path, sess)?;
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        sess.write_sqlite_snapshot(&path)?;
+    } else {
+        // The incoming snapshot includes the entire newer transcript.
+        storage::write_json(&path, sess)?;
+        let journal = session::session_journal_path_from_snapshot(&path);
+        match std::fs::remove_file(journal) {
+            Ok(()) => (),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err.into()),
+        }
+    }
     install_todo_state(&sess.id, stage)?;
     if let Ok(limits) = std::fs::read(stage.join("limits.json")) {
         crate::usage::import_limits_snapshot(&limits);

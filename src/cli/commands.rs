@@ -17,6 +17,8 @@ mod report_info;
 mod restart;
 mod run_interrupt;
 mod run_prompt;
+mod session_migration;
+pub use session_migration::run_session_migration;
 
 pub(crate) use super::auth_test::run_post_login_validation;
 #[cfg(test)]
@@ -220,7 +222,73 @@ fn run_cloud_sessions_command(action: CloudSessionsSubcommand) -> Result<()> {
     }
 }
 
+// Jade accepts a JSON file. Keep the transport encoding scoped to the
+// helper invocation, outside the session directory, including on errors.
+fn jade_upload_file(path: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
+    if path.extension().is_none_or(|ext| ext != "sqlite3") {
+        return Ok((path.to_owned(), None));
+    }
+    let transcript = session::Session::load_from_path(path)?;
+    let directory = tempfile::tempdir()?;
+    let file = directory
+        .path()
+        .join(path.file_name().unwrap())
+        .with_extension("json");
+    storage::write_json_secret(&file, &transcript)?;
+    Ok((file, Some(directory)))
+}
+
 fn run_cloud_sessions_helper_command(action: CloudSessionsSubcommand) -> Result<()> {
+    let mut action = match action {
+        CloudSessionsSubcommand::UploadLatest {
+            sessions_dir,
+            raw,
+            user_id,
+            profile,
+            region,
+            helper,
+        } => {
+            let candidates = collect_sync_candidates(&expand_home_path(&sessions_dir))?;
+            if candidates
+                .iter()
+                .any(|candidate| candidate.path.extension().is_some_and(|e| e == "sqlite3"))
+            {
+                let newest = candidates
+                    .into_iter()
+                    .max_by_key(|candidate| {
+                        std::fs::metadata(&candidate.path)
+                            .and_then(|m| m.modified())
+                            .ok()
+                    })
+                    .unwrap();
+                CloudSessionsSubcommand::Upload {
+                    session_file: newest.path.display().to_string(),
+                    raw,
+                    user_id,
+                    profile,
+                    region,
+                    helper,
+                }
+            } else {
+                CloudSessionsSubcommand::UploadLatest {
+                    sessions_dir,
+                    raw,
+                    user_id,
+                    profile,
+                    region,
+                    helper,
+                }
+            }
+        }
+        other => other,
+    };
+    let _temporary = if let CloudSessionsSubcommand::Upload { session_file, .. } = &mut action {
+        let (path, temporary) = jade_upload_file(&expand_home_path(session_file))?;
+        *session_file = path.display().to_string();
+        temporary
+    } else {
+        None
+    };
     let config = load_cloud_sessions_config()?.unwrap_or_default();
     let helper_override = cloud_sessions_helper_override(&action).or_else(|| config.helper.clone());
     let helper = resolve_jade_sessions_helper(helper_override.as_deref())?;
@@ -551,7 +619,7 @@ fn collect_sync_candidates(dir: &Path) -> Result<Vec<SyncCandidate>> {
         .flatten()
     {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        if !session::is_session_snapshot(&path) {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -588,6 +656,7 @@ fn run_jade_upload(
     region: Option<&str>,
     raw: bool,
 ) -> Result<()> {
+    let (file, _temporary) = jade_upload_file(file)?;
     let mut args = vec!["upload".to_string()];
     append_common_jade_args(
         &mut args,

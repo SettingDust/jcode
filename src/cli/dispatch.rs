@@ -917,6 +917,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             commands::run_memory_command(map_memory_subcommand(subcmd)).await?;
         }
         Some(Command::Session(subcmd)) => match subcmd {
+            SessionCommand::MigrateToSqlite { json } => commands::run_session_migration(json)?,
             SessionCommand::Rename {
                 session,
                 name,

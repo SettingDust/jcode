@@ -1394,6 +1394,10 @@ fn handle_transcript_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     let session_id = active_session_id(app);
+    if !app.is_remote && app.session.id == session_id {
+        let _ = app.session.save();
+    }
+
     let path = match crate::session::session_path(&session_id) {
         Ok(path) => path,
         Err(error) => {
@@ -1404,10 +1408,6 @@ fn handle_transcript_command(app: &mut App, trimmed: &str) -> bool {
             return true;
         }
     };
-
-    if !app.is_remote && app.session.id == session_id {
-        let _ = app.session.save();
-    }
 
     if trimmed == "/transcript path" {
         app.push_display_message(DisplayMessage::system(transcript_path_message(&path)));

@@ -370,7 +370,7 @@ impl Config {
             .map(|entries| {
                 entries
                     .flatten()
-                    .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".json")))
+                    .filter(|entry| crate::session::is_session_snapshot(&entry.path()))
                     .count()
             })
             .unwrap_or(0);
@@ -384,6 +384,15 @@ impl Config {
             &sessions_dir,
             &home,
             chrono::Utc::now(),
+            |path| {
+                if !crate::session::is_session_snapshot(path) {
+                    return None;
+                }
+                let id = path.file_stem()?.to_str()?;
+                crate::session::Session::load_startup_stub(id)
+                    .ok()?
+                    .working_dir
+            },
         );
 
         // `plan` always contains the home slot; a length of 1 means no rankable

@@ -411,7 +411,16 @@ impl Session {
         Ok(session)
     }
 
-    fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
+    pub(super) fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
+        if super::sqlite::is_database(path) {
+            let mut session = super::sqlite::read(path, false)?;
+            session.refresh_agent_model_overrides()?;
+            session.backfill_prompt_title();
+            if !strict {
+                session.decay_old_tool_images();
+            }
+            return Ok(session);
+        }
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
@@ -580,18 +589,23 @@ impl Session {
     /// session restore + history bootstrap.
     pub fn load_startup_stub(session_id: &str) -> Result<Self> {
         let path = session_path(session_id)?;
-        let stub: SessionStartupStub = match std::fs::File::open(&path) {
-            Ok(file) => super::snapshot_reader::metadata(file)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(session) =
-                    super::reload_handoff::load_reload_handoff_startup_stub(session_id)?
-                {
-                    return Ok(session);
-                }
-                return Err(error.into());
-            }
-            Err(error) => return Err(error.into()),
-        };
+        if !path.try_exists()?
+            && let Some(session) =
+                super::reload_handoff::load_reload_handoff_startup_stub(session_id)?
+        {
+            return Ok(session);
+        }
+        Self::load_metadata_from_path(&path)
+    }
+
+    pub fn load_metadata_from_path(path: &Path) -> Result<Self> {
+        if super::sqlite::is_database(path) {
+            let mut session = super::sqlite::read(path, true)?;
+            session.refresh_agent_model_overrides()?;
+            return Ok(session);
+        }
+        let stub: SessionStartupStub =
+            super::snapshot_reader::metadata(std::fs::File::open(path)?)?;
         let mut session = Self::session_from_startup_stub(stub);
         // Metadata changes on large sessions are journaled instead of forcing
         // a full snapshot rewrite, so the journal holds the latest metadata.
@@ -603,6 +617,9 @@ impl Session {
 
     pub fn load_for_remote_startup(session_id: &str) -> Result<Self> {
         let path = session_path(session_id)?;
+        if super::sqlite::is_database(&path) {
+            return Self::load_from_path(&path);
+        }
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(&path);
         let snapshot_start = Instant::now();
@@ -798,7 +815,10 @@ impl Session {
             journal_stat_ms,
             checkpoint_ms,
             journal_bytes_after,
-        ) = if metadata_needs_snapshot || vectors_need_snapshot {
+        ) = if super::sqlite::is_database(&path) {
+            let result = self.save_sqlite(&path, vectors_need_snapshot);
+            (result, "sqlite", 0, 0, 0, start.elapsed().as_millis(), 0)
+        } else if metadata_needs_snapshot || vectors_need_snapshot {
             let checkpoint_start = Instant::now();
             let result = self.checkpoint_snapshot(&path, &journal_path);
             let checkpoint_ms = checkpoint_start.elapsed().as_millis();

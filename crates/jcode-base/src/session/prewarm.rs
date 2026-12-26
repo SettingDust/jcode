@@ -57,15 +57,21 @@ fn stamp(path: &std::path::Path) -> Option<FileStamp> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Fingerprint {
     snapshot: Option<FileStamp>,
+    sqlite: bool,
     journal: Option<FileStamp>,
 }
 
 pub(super) fn fingerprint(session_id: &str) -> Option<Fingerprint> {
     let path = session_path(session_id).ok()?;
-    let journal = session_journal_path_from_snapshot(&path);
+    let sqlite = path.extension().is_some_and(|ext| ext == "sqlite3");
     Some(Fingerprint {
         snapshot: stamp(&path),
-        journal: stamp(&journal),
+        sqlite,
+        journal: if sqlite {
+            None
+        } else {
+            stamp(&session_journal_path_from_snapshot(&path))
+        },
     })
 }
 

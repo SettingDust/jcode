@@ -264,9 +264,23 @@ impl RoleFilter {
 #[derive(Debug, Clone)]
 struct SessionFileCandidate {
     snapshot_path: PathBuf,
-    journal_path: PathBuf,
+    journal_path: Option<PathBuf>,
     session_id_hint: String,
     mtime: SystemTime,
+}
+
+impl SessionFileCandidate {
+    fn journal_for(path: &Path) -> Option<PathBuf> {
+        path.extension()
+            .is_some_and(|ext| ext == "json")
+            .then(|| session_journal_path_from_snapshot(path))
+    }
+
+    // Scan the logical transcript, never SQLite page bytes or deleted records.
+    fn sqlite_transcript(&self) -> Result<Vec<u8>> {
+        let session = Session::load_from_path(&self.snapshot_path)?;
+        Ok(serde_json::to_vec(&session)?)
+    }
 }
 
 #[derive(Default)]
@@ -656,7 +670,7 @@ fn collect_session_files(
     }
     for entry in std::fs::read_dir(sessions_dir)?.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        if !crate::session::is_session_snapshot(&path) {
             continue;
         }
         let Some(stem) = path
@@ -679,7 +693,7 @@ fn collect_session_files(
     let mut files =
         Vec::with_capacity(timestamped.len() + untimestamped.len().min(max_scan_sessions));
     for Reverse((timestamp_ms, path, stem)) in timestamped.into_sorted_vec() {
-        let journal_path = session_journal_path_from_snapshot(&path);
+        let journal_path = SessionFileCandidate::journal_for(&path);
         files.push(SessionFileCandidate {
             snapshot_path: path,
             journal_path,
@@ -691,9 +705,11 @@ fn collect_session_files(
     // Legacy or imported snapshot names may not contain a timestamp. They are
     // uncommon, so only stat these fallback paths instead of every session file.
     for (path, stem) in untimestamped {
-        let journal_path = session_journal_path_from_snapshot(&path);
+        let journal_path = SessionFileCandidate::journal_for(&path);
         let snapshot_mtime = modified_time_or_epoch(&path);
-        let journal_mtime = modified_time_or_epoch(&journal_path);
+        let journal_mtime = journal_path
+            .as_deref()
+            .map_or(SystemTime::UNIX_EPOCH, modified_time_or_epoch);
         files.push(SessionFileCandidate {
             snapshot_path: path,
             journal_path,
@@ -757,8 +773,11 @@ fn jcode_index_candidates(
             // Journals grow after the snapshot is written, so identity covers
             // both files.
             let (snap_mtime, snap_size) = session_search_index::stat_ms_size(&file.snapshot_path);
-            let (journal_mtime, journal_size) =
-                session_search_index::stat_ms_size(&file.journal_path);
+            let (journal_mtime, journal_size) = file
+                .journal_path
+                .as_deref()
+                .map(session_search_index::stat_ms_size)
+                .unwrap_or_default();
             IndexFileSpec {
                 key: file.session_id_hint.clone(),
                 mtime_ms: snap_mtime.max(journal_mtime),
@@ -769,11 +788,12 @@ fn jcode_index_candidates(
 
     let index = session_search_index::build_or_update(&index_path, &specs, &|slot, tokens| {
         let file = &files[slot];
-        tokens.index_file(
-            &file.snapshot_path,
-            Some(&file.journal_path),
-            &[&file.session_id_hint],
-        )
+        if let Some(journal) = &file.journal_path {
+            tokens.index_file(&file.snapshot_path, Some(journal), &[&file.session_id_hint])
+        } else {
+            tokens.read(file.session_id_hint.as_bytes())?;
+            tokens.read(file.sqlite_transcript().ok()?.as_slice())
+        }
     })?;
 
     Ok(index
@@ -839,6 +859,12 @@ fn read_candidate_raw(
     candidate: &SessionFileCandidate,
     read_errors: &mut usize,
 ) -> Option<Vec<u8>> {
+    let Some(journal_path) = &candidate.journal_path else {
+        return candidate
+            .sqlite_transcript()
+            .map_err(|_| *read_errors += 1)
+            .ok();
+    };
     let mut raw = match std::fs::read(&candidate.snapshot_path) {
         Ok(data) => data,
         Err(_) => {
@@ -847,8 +873,8 @@ fn read_candidate_raw(
         }
     };
 
-    if candidate.journal_path.exists() {
-        match std::fs::read(&candidate.journal_path) {
+    if journal_path.exists() {
+        match std::fs::read(journal_path) {
             Ok(journal) => {
                 raw.push(b'\n');
                 raw.extend_from_slice(&journal);

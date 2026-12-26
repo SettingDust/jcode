@@ -227,6 +227,15 @@ struct Status {
 /// journal lines. Neither is safe as positive evidence of a durable close.
 /// Deserialize only status metadata and reject incomplete or changing reads.
 fn latest_status(path: &Path, id: &str) -> Result<Status> {
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        let saved = session::Session::load_from_path(path)?;
+        ensure!(saved.id == id);
+        return Ok(Status {
+            id: Some(saved.id),
+            updated_at: saved.updated_at,
+            status: saved.status,
+        });
+    }
     #[derive(Deserialize)]
     struct Entry {
         meta: Status,

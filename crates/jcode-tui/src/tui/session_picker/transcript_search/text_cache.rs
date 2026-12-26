@@ -268,6 +268,26 @@ fn decode_and_publish(
     if fingerprint.len > MAX_FILE as u64 {
         return None;
     }
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        let input = preview_result(
+            super::super::loading::sqlite_snapshot_json(path),
+            "SQLite snapshot",
+        )?;
+        let (text, bytes) = decode(&input, false, cancel)?;
+        if cancel.load(Ordering::Relaxed) || Fingerprint::read(path).as_ref() != Some(&fingerprint)
+        {
+            return None;
+        }
+        let text = Arc::new(text);
+        preview_result(cache().lock(), "text cache publication")?.insert(
+            path,
+            fingerprint,
+            text.clone(),
+            bytes,
+            Boundary::default(),
+        );
+        return Some(text);
+    }
     let jsonl = path.extension().is_some_and(|ext| ext == "jsonl");
     // A live journal only appends records. Decode just the new tail and share
     // the already decoded prefix instead of re-reading the whole session.

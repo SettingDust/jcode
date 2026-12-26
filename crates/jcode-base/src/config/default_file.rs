@@ -868,6 +868,10 @@ port = 7643
 bind_addr = "0.0.0.0"
 
 [session]
+# Local transcript storage: "file" (JSON snapshots and journals) or "sqlite".
+# Environment override: JCODE_SESSION_BACKEND
+backend = "file"
+
 # Release reloadable session memory after 30 minutes idle. Active work is never
 # interrupted. Type in the terminal to wake. Set to 0 to disable hibernation.
 # Environment override: JCODE_HIBERNATION_IDLE_SECS
@@ -1021,6 +1025,7 @@ mod tests {
         assert_eq!(config.tools.mcp_tools_token_threshold, 8_000);
         assert_eq!(config.tools.auto_background_timeout_ms, 3_000);
         assert_eq!(config.session.hibernation_idle_secs, 1800);
+        assert_eq!(config.session.backend, SessionBackend::File);
         assert!(
             config.display.show_thinking,
             "the shipped user config must request model reasoning"
@@ -1044,6 +1049,17 @@ mod tests {
         let encoded = toml::to_string(&disabled).unwrap();
         let restored: Config = toml::from_str(&encoded).unwrap();
         assert!(!restored.tools.codemode);
+    }
+
+    #[test]
+    fn session_backend_defaults_and_roundtrips() {
+        let legacy: Config = toml::from_str("[session]\nhibernation_idle_secs = 0").unwrap();
+        assert_eq!(legacy.session.backend, SessionBackend::File);
+        let sqlite: Config = toml::from_str("[session]\nbackend = 'sqlite'").unwrap();
+        assert_eq!(sqlite.session.backend, SessionBackend::Sqlite);
+        let restored: Config = toml::from_str(&toml::to_string(&sqlite).unwrap()).unwrap();
+        assert_eq!(restored.session.backend, SessionBackend::Sqlite);
+        assert!(toml::from_str::<Config>("[session]\nbackend = 'unknown'").is_err());
     }
 
     #[test]

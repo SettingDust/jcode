@@ -711,11 +711,28 @@ fn session_file_stem_for_candidate(file_name: &str) -> Option<(&str, bool)> {
         return Some((stem, false));
     }
 
-    let stem = file_name.strip_suffix(".json")?;
+    // Keep this pass free of stat calls. Both formats merge under the same
+    // candidate ID and the summary reader then selects the active snapshot.
+    let stem = file_name
+        .strip_suffix(".json")
+        .or_else(|| file_name.strip_suffix(".sqlite3"))?;
     if stem.ends_with(".journal") {
         return None;
     }
     Some((stem, true))
+}
+
+fn picker_snapshot_path(sessions_dir: &Path, stem: &str) -> PathBuf {
+    let sqlite = sessions_dir.join(format!("{stem}.sqlite3"));
+    if sqlite.is_file() {
+        sqlite
+    } else {
+        sessions_dir.join(format!("{stem}.json"))
+    }
+}
+
+pub(super) fn sqlite_snapshot_json(path: &Path) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&Session::load_from_path(path)?)?)
 }
 
 fn classify_session_source(
@@ -1126,7 +1143,14 @@ fn is_empty_session_file(path: &Path) -> bool {
 
 #[cfg(test)]
 fn session_has_history(sessions_dir: &Path, stem: &str) -> bool {
-    let snapshot_path = sessions_dir.join(format!("{stem}.json"));
+    let snapshot_path = picker_snapshot_path(sessions_dir, stem);
+    if snapshot_path
+        .extension()
+        .is_some_and(|ext| ext == "sqlite3")
+    {
+        return load_session_summary(&snapshot_path)
+            .is_ok_and(|summary| summary.messages.visible_message_count > 0);
+    }
     let journal_path = sessions_dir.join(format!("{stem}.journal.jsonl"));
 
     if journal_has_visible_conversation(&journal_path) == Some(true) {
@@ -1260,6 +1284,12 @@ fn file_tail_contains_saved_true(path: &Path) -> bool {
 }
 
 fn session_snapshot_or_journal_has_saved_metadata(snapshot_path: &Path) -> bool {
+    if snapshot_path
+        .extension()
+        .is_some_and(|ext| ext == "sqlite3")
+    {
+        return Session::load_metadata_from_path(snapshot_path).is_ok_and(|meta| meta.saved);
+    }
     let journal_path = session::session_journal_path_from_snapshot(snapshot_path);
 
     // This runs across every historical session during cold `/resume` load, so
@@ -1285,7 +1315,10 @@ fn collect_saved_session_candidates(sessions_dir: &Path) -> Result<Vec<String>> 
         if !has_snapshot || stem.starts_with("imported_") {
             continue;
         }
-        let path = sessions_dir.join(format!("{stem}.json"));
+        let path = entry.path();
+        if !session::is_session_snapshot(&path) {
+            continue;
+        }
         if session_snapshot_or_journal_has_saved_metadata(&path) {
             saved.push(stem.to_string());
         }
@@ -1719,6 +1752,9 @@ struct SessionJournalSummaryEntry {
 }
 
 fn load_session_summary(path: &Path) -> Result<SessionSummary> {
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        return Ok(serde_json::from_slice(&sqlite_snapshot_json(path)?)?);
+    }
     let bytes = std::fs::read(path)?;
     let mut summary: SessionSummary = serde_json::from_slice(&bytes)?;
 
@@ -1873,7 +1909,7 @@ fn parse_jcode_session_info(
         return None;
     }
 
-    let path = sessions_dir.join(format!("{stem}.json"));
+    let path = picker_snapshot_path(sessions_dir, stem);
     let session = load_session_summary(&path).ok()?;
 
     let visible_message_count = session.messages.visible_message_count;
@@ -2079,7 +2115,7 @@ fn load_sessions_inner(bypass_cache: bool) -> Result<Vec<SessionInfo>> {
         if boundary < candidates.len() {
             let tail: Vec<String> = candidates[boundary..].to_vec();
             let gate_passers: Vec<String> = parallel_map(tail, move |stem| {
-                let path = sessions_dir_ref.join(format!("{stem}.json"));
+                let path = picker_snapshot_path(sessions_dir_ref, &stem);
                 session_snapshot_or_journal_has_saved_metadata(&path).then_some(stem)
             })
             .into_iter()

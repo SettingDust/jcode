@@ -8,7 +8,7 @@ pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
 mod menubar;
 mod power;
 mod session;
-pub use session::{HibernationMode, SessionConfig};
+pub use session::{HibernationMode, SessionBackend, SessionConfig};
 pub use {
     display::{DisplayConfig, ResumeOpenElsewhere, ResumeTimeMode},
     menubar::MenubarConfig,

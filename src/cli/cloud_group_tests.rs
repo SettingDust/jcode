@@ -235,6 +235,12 @@ fn inventory_reports_only_omitted_sessions_in_same_repository() {
         )
         .unwrap();
     }
+    let sqlite_id = format!("sqlite-{}", uuid::Uuid::new_v4());
+    let mut snapshot = session::Session::create_with_id(sqlite_id.clone(), None, None);
+    snapshot.working_dir = Some(repository.path().display().to_string());
+    snapshot
+        .write_sqlite_snapshot(&inventory.path().join(format!("{sqlite_id}.sqlite3")))
+        .unwrap();
     assert_eq!(
         excluded_local_sessions_at(
             inventory.path(),
@@ -242,6 +248,6 @@ fn inventory_reports_only_omitted_sessions_in_same_repository() {
             &[included]
         )
         .unwrap(),
-        vec![excluded]
+        vec![excluded, sqlite_id]
     );
 }

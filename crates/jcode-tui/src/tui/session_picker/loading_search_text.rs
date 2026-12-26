@@ -8,8 +8,8 @@ pub(in super::super) fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> 
             if session_id.contains(['/', '\\', '\0']) {
                 return Vec::new();
             }
-            let home = match crate::storage::jcode_dir() {
-                Ok(home) => home,
+            let snapshot = match crate::session::session_path(session_id) {
+                Ok(snapshot) => snapshot,
                 Err(error) => {
                     crate::logging::debug(&format!(
                         "Cannot locate transcripts for session {session_id}: {error}"
@@ -17,13 +17,16 @@ pub(in super::super) fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> 
                     return Vec::new();
                 }
             };
-            let dir = home.join("sessions");
+            if snapshot.extension().is_some_and(|ext| ext == "sqlite3") {
+                // Any old JSON journal belongs to the pre-migration snapshot.
+                return vec![snapshot];
+            }
             vec![
                 // JSONL records use serde's fast slice parser, while snapshots
                 // require its streaming reader. Search the journal first and
                 // retain the snapshot fallback for compacted/legacy sessions.
-                dir.join(format!("{session_id}.journal.jsonl")),
-                dir.join(format!("{session_id}.json")),
+                crate::session::session_journal_path_from_snapshot(&snapshot),
+                snapshot,
             ]
         }
         ResumeTarget::ClaudeCodeSession { session_path, .. }

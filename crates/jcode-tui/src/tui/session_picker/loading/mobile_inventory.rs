@@ -110,7 +110,7 @@ fn should_verify(home: &Path, id: &str) -> bool {
                 .join("session_leases")
                 .join(format!("{id}.json"))
                 .exists()
-                && !home.join("sessions").join(format!("{id}.json")).exists()
+                && !crate::session::session_path_in_dir(home, id).exists()
         }
     }
 }

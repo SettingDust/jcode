@@ -442,7 +442,7 @@ fn takeover_timeout_preserves_the_staged_jcode_session_after_sigterm() {
     let snapshots = std::fs::read_dir(temp.path().join("sessions"))
         .unwrap()
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .filter(|path| crate::session::is_session_snapshot(path))
         .collect::<Vec<_>>();
     assert_eq!(snapshots.len(), 1);
     let staged = Session::load(

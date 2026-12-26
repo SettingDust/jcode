@@ -200,13 +200,15 @@ impl App {
         let Ok(entries) = std::fs::read_dir(jcode_dir.join("sessions")) else {
             return false;
         };
-        let mut native_sessions = 0usize;
+        let mut native_sessions = std::collections::HashSet::new();
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.starts_with("session_") && name.ends_with(".json") {
-                native_sessions += 1;
-                if native_sessions >= ESTABLISHED_SESSION_THRESHOLD {
+            let path = entry.path();
+            let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if stem.starts_with("session_") && crate::session::is_session_snapshot(&path) {
+                native_sessions.insert(stem.to_owned());
+                if native_sessions.len() >= ESTABLISHED_SESSION_THRESHOLD {
                     return true;
                 }
             }

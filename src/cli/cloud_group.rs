@@ -338,11 +338,17 @@ fn excluded_local_sessions_at(
     for entry in entries {
         let entry = entry.context("cannot inspect local session entry")?;
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+        if !session::is_session_snapshot(&path) {
             continue;
         }
-        let value = read_json::<serde_json::Value>(&path)
-            .context("cannot inspect local session metadata")?;
+        let value = if path.extension().is_some_and(|s| s == "sqlite3") {
+            let snapshot = session::Session::load_from_path(&path)
+                .context("cannot inspect local SQLite session metadata")?;
+            serde_json::json!({ "id": snapshot.id, "working_dir": snapshot.working_dir })
+        } else {
+            read_json::<serde_json::Value>(&path)
+                .context("cannot inspect local session metadata")?
+        };
         let (Some(id), Some(working_dir)) = (value["id"].as_str(), value["working_dir"].as_str())
         else {
             continue;

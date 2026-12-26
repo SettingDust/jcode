@@ -2353,6 +2353,74 @@ fn unattached_list_sessions_discovers_all_persisted_records() {
 }
 
 #[test]
+fn sqlite_session_list_and_preview_prefer_database_over_retained_json() {
+    let home = ScopedJcodeHome::new("sqlite-session");
+    let id = "session_probe_1_a";
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{id}.json")),
+        json!({
+            "title": "Old title", "messages": [{"role":"user", "content":"Stale preview"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let db = Connection::open(dir.join(format!("{id}.sqlite3"))).unwrap();
+    db.execute_batch("PRAGMA user_version=1;
+        CREATE TABLE snapshot(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, data BLOB NOT NULL);
+        CREATE TABLE entries(kind TEXT NOT NULL, pos INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(kind,pos)) WITHOUT ROWID;").unwrap();
+    let header = json!({"id":id, "working_dir":"/sqlite", "custom_title":"New title", "saved":true, "messages":[]});
+    db.execute(
+        "INSERT INTO snapshot VALUES (1,1,?1)",
+        [serde_json::to_vec(&header).unwrap()],
+    )
+    .unwrap();
+    for (pos, message) in [
+        json!({"role":"user", "display_role":"system", "content":[{"type":"text","text":"Hidden"}]}),
+        json!({"role":"user", "content":[{"type":"text","text":"Test SQLite sessions"}]}),
+        json!({"role":"assistant", "content":[{"type":"tool_use"}]}),
+        json!({"role":"assistant", "content":[{"type":"text","text":"Done"}]}),
+        json!({"role":"user", "content":[{"type":"tool_result"}]}),
+    ].iter().enumerate() {
+        db.execute("INSERT INTO entries VALUES ('message',?1,?2)", params![pos, serde_json::to_vec(message).unwrap()]).unwrap();
+    }
+    db.execute("INSERT INTO entries VALUES ('env',0,X'0011')", [])
+        .unwrap();
+    assert_eq!(BridgeState::stored_session_ids(None), [id]);
+    let mut bridge = BridgeState::default();
+    let event =
+        only_reply_event(bridge.api_request_to_legacy(&json!({"req":"list_sessions", "id":1})));
+    let ApiEvent::Sessions { sessions } = event else {
+        panic!("expected sessions")
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title.as_deref(), Some("New title"));
+    assert_eq!(sessions[0].working_dir.as_deref(), Some("/sqlite"));
+    assert!(sessions[0].saved);
+    assert_eq!(
+        BridgeState::first_prompt_title(id).as_deref(),
+        Some("Test SQLite sessions")
+    );
+    let event =
+        only_reply_event(bridge.api_request_to_legacy(
+            &json!({"req":"peek_session", "id":2, "session_id":id, "limit":2}),
+        ));
+    let ApiEvent::History { messages, .. } = event else {
+        panic!("expected history")
+    };
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content, "Test SQLite sessions");
+    assert_eq!(messages[1].content, "Done");
+    assert_eq!(BridgeState::stored_tail(id, 1)[0].content, "Done");
+    assert!(BridgeState::stored_tail(id, 0).is_empty());
+    db.execute_batch("PRAGMA user_version=2").unwrap();
+    assert!(BridgeState::resolve_session_metadata(id).is_none());
+    assert!(BridgeState::first_prompt_title(id).is_none());
+    assert!(BridgeState::stored_tail(id, 1).is_empty());
+}
+
+#[test]
 fn limited_session_list_reads_compact_index_without_transcript_records() {
     let home = ScopedJcodeHome::new("metadata-index");
     assert!(BridgeState::recent_session_index_entries().is_empty());

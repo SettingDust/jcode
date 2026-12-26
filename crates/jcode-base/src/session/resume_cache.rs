@@ -30,6 +30,8 @@ fn fingerprint(path: &Path) -> std::io::Result<Option<FileFingerprint>> {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionFingerprint {
     snapshot: FileFingerprint,
+    #[serde(default)]
+    sqlite: bool,
     journal: Option<FileFingerprint>,
 }
 
@@ -39,9 +41,15 @@ impl SessionFingerprint {
             let Some(snapshot) = fingerprint(path)? else {
                 return Ok(None);
             };
+            let sqlite = path.extension().is_some_and(|ext| ext == "sqlite3");
             Ok(Some(Self {
                 snapshot,
-                journal: fingerprint(&super::session_journal_path_from_snapshot(path))?,
+                sqlite,
+                journal: if sqlite {
+                    None
+                } else {
+                    fingerprint(&super::session_journal_path_from_snapshot(path))?
+                },
             }))
         };
         match read() {
@@ -159,7 +167,7 @@ pub(crate) fn backfill() -> anyhow::Result<()> {
     anyhow::ensure!(cache.writable, "session metadata index is unavailable");
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        if !super::is_session_snapshot(&path) {
             continue;
         }
         if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {

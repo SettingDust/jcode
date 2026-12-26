@@ -801,7 +801,11 @@ fn mtime_ms(path: &Path) -> u64 {
 }
 
 fn session_mtime_ms(snapshot: &Path) -> u64 {
-    mtime_ms(snapshot).max(mtime_ms(
+    let modified = mtime_ms(snapshot);
+    if snapshot.extension().is_some_and(|ext| ext == "sqlite3") {
+        return modified;
+    }
+    modified.max(mtime_ms(
         &crate::session::session_journal_path_from_snapshot(snapshot),
     ))
 }
@@ -820,9 +824,15 @@ fn session_revision(snapshot: &Path) -> [u64; 4] {
         (modified, meta.len())
     }
     let (snapshot_time, snapshot_len) = stamp(snapshot);
-    let (journal_time, journal_len) = stamp(&crate::session::session_journal_path_from_snapshot(
-        snapshot,
-    ));
+    // A migrated database owns its entire transcript. A leftover legacy
+    // journal must never be replayed by the incremental upload cursor.
+    let (journal_time, journal_len) = if snapshot.extension().is_some_and(|ext| ext == "sqlite3") {
+        (0, 0)
+    } else {
+        stamp(&crate::session::session_journal_path_from_snapshot(
+            snapshot,
+        ))
+    };
     // Version the visible wire representation without changing mtime ordering.
     // Epoch 1 (bit 63) added generated images. Epoch 2 (bits 63+62) also
     // reconciles unchanged stored sessions with structured tool metadata.
@@ -843,7 +853,7 @@ fn candidate_sessions(since_ms: u64) -> Result<Vec<(String, PathBuf, u64)>> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        if !crate::session::is_session_snapshot(&path) {
             continue;
         }
         let Some(id) = path

@@ -211,7 +211,7 @@ impl IndexTokens {
         Some(())
     }
 
-    fn read(&mut self, mut input: impl Read) -> Option<()> {
+    pub(super) fn read(&mut self, mut input: impl Read) -> Option<()> {
         let mut filled = 0;
         let mut open_left = false;
         self.partial.clear();

@@ -558,6 +558,15 @@ impl source::Sink for PhraseSink<'_> {
 
 /// Stream a transcript too large for the text cache through a sink.
 fn stream_file<S: source::Sink>(path: &Path, sink: &mut S, cancel: &AtomicBool) {
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        if !cancel.load(Ordering::Relaxed)
+            && let Ok(bytes) = super::loading::sqlite_snapshot_json(path)
+        {
+            let _ = source::Walk::new(sink)
+                .deserialize(&mut serde_json::Deserializer::from_slice(&bytes));
+        }
+        return;
+    }
     let Ok(file) = std::fs::File::open(path) else {
         return;
     };
@@ -1092,6 +1101,10 @@ fn scan_file(path: &Path, scan: &mut Scan<'_>) {
 }
 
 fn scan_file_streaming(path: &Path, scan: &mut Scan<'_>) {
+    if path.extension().is_some_and(|ext| ext == "sqlite3") {
+        let cancel = scan.cancel;
+        return stream_file(path, scan, cancel);
+    }
     if scan.cancel.load(Ordering::Relaxed) {
         return;
     }

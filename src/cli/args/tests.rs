@@ -530,6 +530,20 @@ fn session_rename_subcommand_parses() {
 }
 
 #[test]
+fn session_migration_subcommand_parses() {
+    on_cli_parser_stack(|| {
+        let args =
+            Args::try_parse_from(["jcode", "session", "migrate-to-sqlite", "--json"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::Session(SessionCommand::MigrateToSqlite {
+                json: true
+            }))
+        ));
+    });
+}
+
+#[test]
 fn cloud_sessions_subcommands_parse() {
     let args = Args::try_parse_from([
         "jcode",

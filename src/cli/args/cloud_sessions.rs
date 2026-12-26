@@ -42,9 +42,9 @@ pub(crate) enum CloudSessionsCommand {
         json: bool,
     },
 
-    /// Upload a specific local session JSON file to Jade cloud storage
+    /// Upload a specific local session to Jade cloud storage
     Upload {
-        /// Path to a local Jcode session JSON file
+        /// Path to a local Jcode JSON or SQLite session
         session_file: String,
 
         /// Upload without Jade's redaction pass
@@ -57,7 +57,7 @@ pub(crate) enum CloudSessionsCommand {
 
     /// Upload the newest local Jcode session to Jade cloud storage
     UploadLatest {
-        /// Directory containing local Jcode session JSON files
+        /// Directory containing local Jcode sessions
         #[arg(long, default_value = "~/.jcode/sessions")]
         sessions_dir: String,
 
@@ -71,7 +71,7 @@ pub(crate) enum CloudSessionsCommand {
 
     /// Sync new or changed local sessions to Jade cloud storage (idempotent; safe to schedule)
     Sync {
-        /// Directory containing local Jcode session JSON files (default: ~/.jcode/sessions)
+        /// Directory containing local Jcode sessions (default: ~/.jcode/sessions)
         #[arg(long)]
         sessions_dir: Option<String>,
 

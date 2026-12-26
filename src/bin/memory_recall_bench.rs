@@ -474,7 +474,7 @@ fn cmd_queries(args: &[String]) -> Result<()> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().and_then(|s| s.to_str()) == Some("json")
+            jcode::session::is_session_snapshot(p)
                 && p.file_name()
                     .and_then(|s| s.to_str())
                     .map(|n| n.starts_with("session_"))
@@ -499,11 +499,7 @@ fn cmd_queries(args: &[String]) -> Result<()> {
         if used_sessions >= max_sessions {
             break;
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        let session: Session = match serde_json::from_slice(&bytes) {
+        let session = match Session::load_from_path(&path) {
             Ok(s) => s,
             Err(_) => continue,
         };
@@ -2227,7 +2223,7 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().and_then(|s| s.to_str()) == Some("json")
+            jcode::session::is_session_snapshot(p)
                 && p.file_name()
                     .and_then(|s| s.to_str())
                     .map(|n| n.starts_with("session_"))
@@ -2251,11 +2247,7 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         if used_sessions >= max_sessions {
             break;
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        let session: Session = match serde_json::from_slice(&bytes) {
+        let session = match Session::load_from_path(&path) {
             Ok(s) => s,
             Err(_) => continue,
         };

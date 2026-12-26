@@ -195,7 +195,7 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
     if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.extension().map(|e| e == "json").unwrap_or(false) {
+            if !crate::session::is_session_snapshot(&path) {
                 continue;
             }
             let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {

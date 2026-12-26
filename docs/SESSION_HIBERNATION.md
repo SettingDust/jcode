@@ -21,6 +21,8 @@ The default is 30 minutes. Set the value to `0` to disable idle hibernation.
 `JCODE_HIBERNATION_IDLE_SECS` overrides the file value. Existing configuration
 files without a `[session]` table inherit the default.
 
+For the `backend` option in the same table, see [Local session storage](SESSION_STORAGE.md).
+
 ### Terminal behavior
 
 The client preserves the last rendered terminal frame and input draft while

@@ -1,4 +1,6 @@
-use super::{Session, SessionStatus, active_pids_dir, session_exists, session_path};
+use super::{
+    Session, SessionStatus, active_pids_dir, is_session_snapshot, session_exists, session_path,
+};
 use crate::id::extract_session_name;
 use crate::message::{ContentBlock, Role};
 use crate::storage;
@@ -38,7 +40,7 @@ fn recover_crashed_sessions_for_allowed_ids(allowed_ids: &HashSet<String>) -> Re
     for entry in std::fs::read_dir(&sessions_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().map(|e| e == "json").unwrap_or(false)
+        if is_session_snapshot(&path)
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             && stem.starts_with("session_recovery_")
             && let Ok(session) = Session::load_startup_stub(stem)
@@ -71,20 +73,7 @@ fn recover_crashed_sessions_matching(allowed_ids: Option<&HashSet<String>>) -> R
         return Ok(Vec::new());
     }
 
-    let mut sessions: Vec<Session> = Vec::new();
-    for entry in std::fs::read_dir(&sessions_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().map(|e| e == "json").unwrap_or(false)
-            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            && let Ok(mut session) = Session::load(stem)
-        {
-            if session.detect_crash() {
-                let _ = session.save();
-            }
-            sessions.push(session);
-        }
-    }
+    let sessions = load_and_detect_crashes(&sessions_dir)?;
 
     // Track existing recovery sessions to avoid duplicates
     let mut recovered_parents: HashSet<String> = HashSet::new();
@@ -207,20 +196,7 @@ pub fn detect_crashed_sessions() -> Result<Option<CrashedSessionsInfo>> {
         return Ok(None);
     }
 
-    let mut sessions: Vec<Session> = Vec::new();
-    for entry in std::fs::read_dir(&sessions_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().map(|e| e == "json").unwrap_or(false)
-            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            && let Ok(mut session) = Session::load(stem)
-        {
-            if session.detect_crash() {
-                let _ = session.save();
-            }
-            sessions.push(session);
-        }
-    }
+    let sessions = load_and_detect_crashes(&sessions_dir)?;
 
     // Track existing recovery sessions to avoid showing already-recovered crashes
     let mut recovered_parents: HashSet<String> = HashSet::new();
@@ -265,6 +241,26 @@ pub fn detect_crashed_sessions() -> Result<Option<CrashedSessionsInfo>> {
         most_recent_crash: most_recent,
         omitted_crashed_count: total_unrecovered_crashed.saturating_sub(crashed.len()),
     }))
+}
+
+fn load_and_detect_crashes(sessions_dir: &std::path::Path) -> Result<Vec<Session>> {
+    // A scan can encounter both filenames during migration.
+    let mut seen = HashSet::new();
+    let mut sessions = Vec::new();
+    for entry in std::fs::read_dir(sessions_dir)? {
+        let path = entry?.path();
+        if is_session_snapshot(&path)
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && seen.insert(stem.to_owned())
+            && let Ok(mut session) = Session::load_from_path(&path)
+        {
+            if session.detect_crash() {
+                let _ = session.save();
+            }
+            sessions.push(session);
+        }
+    }
+    Ok(sessions)
 }
 
 /// Lightweight session header for fast scanning (skips messages array).
@@ -448,7 +444,7 @@ fn find_crashed_legacy_scan() -> Vec<(String, String)> {
         }
 
         let path = entry.path();
-        if !path.extension().map(|e| e == "json").unwrap_or(false) {
+        if !is_session_snapshot(&path) {
             continue;
         }
 
@@ -465,28 +461,37 @@ fn find_crashed_legacy_scan() -> Vec<(String, String)> {
             continue;
         }
 
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => continue,
+        let header = if path.extension().is_some_and(|ext| ext == "sqlite3") {
+            let Ok(session) = Session::load_metadata_from_path(&path) else {
+                continue;
+            };
+            SessionHeader {
+                id: session.id,
+                parent_id: session.parent_id,
+                _created_at: session.created_at,
+                updated_at: session.updated_at,
+                short_name: session.short_name,
+                status: session.status,
+                last_active_at: session.last_active_at,
+            }
+        } else {
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !content.contains("\"Crashed\"") && !content.contains("\"session_recovery_") {
+                continue;
+            }
+            let Ok(header) = serde_json::from_str::<SessionHeader>(&content) else {
+                continue;
+            };
+            header
         };
-
-        let has_crashed = content.contains("\"Crashed\"");
-        let is_recovery = content.contains("\"session_recovery_\"");
-
-        if !has_crashed && !is_recovery {
-            continue;
+        if header.id.starts_with("session_recovery_")
+            && let Some(parent) = header.parent_id.as_ref()
+        {
+            recovered_parents.insert(parent.clone());
         }
-
-        if let Ok(header) = serde_json::from_str::<SessionHeader>(&content) {
-            if header.id.starts_with("session_recovery_")
-                && let Some(parent) = header.parent_id.as_ref()
-            {
-                recovered_parents.insert(parent.clone());
-            }
-            if has_crashed {
-                candidates.push(header);
-            }
-        }
+        candidates.push(header);
     }
 
     let mut crashed: Vec<SessionHeader> = candidates
@@ -517,7 +522,10 @@ fn find_crashed_legacy_scan() -> Vec<(String, String)> {
 ///   "session_1772405007295_hash.json" (legacy)
 ///   "session_recovery_1772405007295.json"
 fn extract_timestamp_from_filename(filename: &str) -> Option<u64> {
-    let stem = filename.strip_suffix(".json").unwrap_or(filename);
+    let stem = filename
+        .strip_suffix(".json")
+        .or_else(|| filename.strip_suffix(".sqlite3"))
+        .unwrap_or(filename);
     // Walk the underscore-separated parts and find the first one that
     // looks like a plausible epoch-ms (13+ digits, starts with '1').
     for part in stem.split('_') {
@@ -635,7 +643,7 @@ pub fn find_session_by_name_or_id(name_or_id: &str) -> Result<String> {
         let mut newest: Option<(String, DateTime<Utc>)> = None;
         for entry in std::fs::read_dir(&sessions_dir)? {
             let path = entry?.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
+            if !is_session_snapshot(&path) {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -680,7 +688,7 @@ fn find_session_by_metadata_impl(name_or_id: &str, use_cache: bool) -> Result<St
     for entry in std::fs::read_dir(&sessions_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.extension().map(|e| e == "json").unwrap_or(false) {
+        if !is_session_snapshot(&path) {
             continue;
         }
 

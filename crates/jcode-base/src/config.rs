@@ -11,9 +11,9 @@ pub use jcode_config_types::{
     LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
     NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
     NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
-    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
-    SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
-    WebSearchEngine,
+    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionBackend,
+    SessionConfig, SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel,
+    WebSearchConfig, WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -32,6 +32,7 @@ const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
 mod documented_examples_tests;
 
 const CONFIG_ENV_KEYS: &[&str] = &[
+    "JCODE_SESSION_BACKEND",
     "JCODE_HIBERNATION_IDLE_SECS",
     "JCODE_HIBERNATION_MODE",
     "JCODE_REQUEST_COMPRESSION",
@@ -564,7 +565,7 @@ mod cloud_config_tests {
 pub struct Config {
     /// Local resource access after cloud handoff.
     pub cloud: CloudConfig,
-    /// Idle session memory hibernation policy.
+    /// Local session storage and idle memory hibernation policy.
     pub session: SessionConfig,
 
     /// Daemon behavior for autonomous wake requests.

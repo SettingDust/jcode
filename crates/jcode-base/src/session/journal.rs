@@ -93,6 +93,7 @@ pub(super) enum PersistVectorMode {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SessionPersistState {
     pub(super) snapshot_exists: bool,
+    pub(super) sqlite_revision: Option<i64>,
     pub(super) relay_version: Option<super::prewarm::Fingerprint>,
     pub(super) messages_len: usize,
     pub(super) env_snapshots_len: usize,

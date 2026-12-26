@@ -32,7 +32,7 @@ fn list_sessions(current: Value, command: &str, args: &[String]) -> Result<(Valu
         Ok(entries) => {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().is_some_and(|ext| ext == "json")
+                if crate::session::is_session_snapshot(&path)
                     && let Ok(metadata) = entry.metadata()
                     && metadata.is_file()
                 {
