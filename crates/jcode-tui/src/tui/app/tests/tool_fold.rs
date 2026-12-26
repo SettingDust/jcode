@@ -28,7 +28,7 @@ fn tool_fold_frame_opens_group_then_result() {
     assert!(
         closed.contains("Thinking")
             && !closed.contains("Plan search")
-            && closed.contains("\u{eab6}")
+            && closed.contains("")
             && closed.contains("read +1")
             && closed.contains("inspect code")
             && !closed.contains("output-beta"),
@@ -66,7 +66,7 @@ fn tool_fold_frame_opens_group_then_result() {
         (0..60)
             .find_map(|y| {
                 (0..100)
-                    .find(|&x| buf[(x, y)].symbol() == "\u{eab6}")
+                    .find(|&x| buf[(x, y)].symbol() == "")
                     .map(|x| (x, y))
             })
             .unwrap()
@@ -90,7 +90,7 @@ fn tool_fold_frame_opens_group_then_result() {
     let calls = render_and_snap(&app, &mut terminal);
     assert!(
         calls.contains("Plan search")
-            && calls.contains("\u{eab4}")
+            && calls.contains("")
             && calls.contains("beta.rs")
             && !calls.contains("output-beta"),
         "{calls}"
@@ -240,8 +240,8 @@ fn tool_fold_frame_opens_group_then_result() {
     mixed.content = format!(
         "[codemode] result:\n42\n\n[2 tool calls, 0.1s]\n[codemode calls] {}",
         serde_json::json!({
-            "names": ["edit", "read"], "total":2, "activity":[["returned",1],["returned",2]],
-            "previews":[{"input":{"file_path":"nested.txt","old_string":"oldLine","new_string":"newLine"},"output":"Edited nested.txt","truncated":false},
+            "names": ["write", "read"], "total":2, "activity":[["returned",1],["returned",2]],
+            "previews":[{"input":{"file_path":"nested.txt","content":"newLine","intent":"save fixture"},"output":"Edited nested.txt","truncated":false},
             {"input":{"file_path":"next.txt"},"output":"nestedOutput","truncated":false}]
         })
     );
@@ -254,6 +254,7 @@ fn tool_fold_frame_opens_group_then_result() {
         "{brief}"
     );
     assert_eq!(brief.matches("newLine").count(), 1);
+    assert_eq!(brief.matches("save fixture").count(), 1, "{brief}");
     click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(

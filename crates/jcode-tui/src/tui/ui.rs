@@ -2499,15 +2499,21 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
 // Nerd Fonts codicons. Use the same row classifier for hover and activation.
 const FOLD_CLOSED: &str = "";
 const FOLD_OPEN: &str = "";
+const GROUP_CLOSED: &str = "";
+const GROUP_OPEN: &str = "";
 fn fold_header(text: &str) -> Option<bool> {
-    let (group, label) = match text.strip_prefix("  ") {
-        Some(label) => (false, label),
-        None => (true, text),
-    };
+    if text
+        .strip_prefix(GROUP_CLOSED)
+        .or_else(|| text.strip_prefix(GROUP_OPEN))
+        .is_some_and(|tail| tail.starts_with(' '))
+    {
+        return Some(true);
+    }
+    let label = text.strip_prefix("  ").unwrap_or(text);
     let tail = label
         .strip_prefix(FOLD_CLOSED)
         .or_else(|| label.strip_prefix(FOLD_OPEN))?;
-    tail.starts_with(' ').then_some(group && tail.starts_with("  "))
+    tail.starts_with(' ').then_some(false)
 }
 
 pub(crate) fn rows_below_fold(row: u16) -> usize {
@@ -3052,14 +3058,16 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Session status line (dir, branch, context, provider, model), always
     // pinned directly below the input line.
     let overscroll_height: u16 = 1;
-    let controls_height = 1 + notification_height
+    let controls_height = 1
+        + notification_height
         + inline_block_height
         + blocker_height
         + input_height
         + overscroll_height
         + donut_height;
     // Keep the scrollable transcript's three-row minimum on short terminals.
-    let show_input_rule = replay_banner.is_none() && chat_area.height.saturating_sub(controls_height) > 3;
+    let show_input_rule =
+        replay_banner.is_none() && chat_area.height.saturating_sub(controls_height) > 3;
     let inline_ui_gap_height = blocker_height + u16::from(show_input_rule);
     let fixed_height = controls_height + u16::from(show_input_rule);
     let available_height = chat_area.height;

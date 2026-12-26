@@ -357,7 +357,11 @@ pub(super) fn render(
         grouped = !single;
         let expanded = single || open.contains(&key(msg, i, true).unwrap());
         acc.tool_run = (i + count, expanded);
-        let arrow = if expanded { FOLD_OPEN } else { FOLD_CLOSED };
+        let arrow = if expanded {
+            ui::GROUP_OPEN
+        } else {
+            ui::GROUP_CLOSED
+        };
         let first = run.iter().find_map(|m| m.tool_data.as_ref());
         let failed = run.iter().any(|m| {
             m.effective_role() == "error"
@@ -392,7 +396,7 @@ pub(super) fn render(
         };
         let alert = if failed { "\u{f071} Error · " } else { "" };
         if !single {
-            row(acc, ctx.width, format!("{arrow}  {alert}{label}"));
+            row(acc, ctx.width, format!("{arrow} {alert}{label}"));
         }
     }
     if !acc.tool_run.1 {
