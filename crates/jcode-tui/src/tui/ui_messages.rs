@@ -15,6 +15,8 @@ use gmail_drafts::*;
 #[path = "ui_messages_tool_rendering.rs"]
 mod tool_rendering;
 #[cfg(test)]
+use tool_rendering::expanded_diff_row;
+#[cfg(test)]
 pub(crate) use tool_rendering::render_tool_message;
 pub(super) use tool_rendering::render_tool_message_with_status;
 
@@ -4286,7 +4288,9 @@ pub(super) fn edit_tool_inline_diff_is_expandable(
             + unicode_width::UnicodeWidthStr::width(line.prefix.as_str());
         let max_content_width = (width as usize).saturating_sub(border_prefix_width + 1);
         max_content_width > 1
-            && unicode_width::UnicodeWidthStr::width(line.content.as_str()) > max_content_width
+            && unicode_width::UnicodeWidthStr::width(
+                tool_rendering::diff_source(&line.content).as_ref(),
+            ) > max_content_width
     })
 }
 
@@ -4327,79 +4331,6 @@ fn inline_diff_header(
     }
     super::truncate_line_with_ellipsis_to_width(&header, width)
         .alignment(ratatui::layout::Alignment::Left)
-}
-
-/// Keep expanded source lines inside their frame. Wrap the styled source, not
-/// the gutter, so continuation rows cannot masquerade as another changed line.
-fn expanded_diff_row(
-    line: &ParsedDiffLine,
-    file_ext: Option<&str>,
-    number_width: usize,
-    width: usize,
-) -> Vec<Line<'static>> {
-    let dim = Style::default().fg(dim_color());
-    let color = if line.kind == DiffLineKind::Add {
-        diff_add_color()
-    } else {
-        diff_del_color()
-    };
-    let sign = if line.kind == DiffLineKind::Add {
-        "+"
-    } else {
-        "-"
-    };
-    let number = line.prefix.trim().trim_end_matches(['+', '-']);
-    let gutter = vec![
-        Span::styled(format!("│ {number:>number_width$} "), dim),
-        Span::styled(format!("{sign} "), Style::default().fg(color)),
-    ];
-    let gutter_width = number_width + 5;
-    // Leave room for a wide source character even on very narrow terminals.
-    if width < gutter_width + 2 {
-        return vec![super::truncate_line_with_ellipsis_to_width(
-            &Line::from(gutter),
-            width,
-        )];
-    }
-    let content_width = width - gutter_width;
-    let mut rows = Vec::new();
-    let mut spans = gutter;
-    let mut used = 0;
-    // Expand tabs in source-column coordinates, independent of the gutter.
-    let mut column = 0usize;
-    let mut source = String::new();
-    for ch in line.content.chars() {
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            source.push_str(&" ".repeat(spaces));
-            column += spaces;
-        } else {
-            source.push(ch);
-            column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        }
-    }
-    for span in markdown::highlight_line(&source, file_ext) {
-        let span = tint_span_with_diff_color(span, color);
-        let mut text = String::new();
-        for ch in span.content.chars() {
-            let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if used + cells > content_width {
-                if !text.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut text), span.style));
-                }
-                rows.push(Line::from(std::mem::take(&mut spans)).alignment(Alignment::Left));
-                spans.push(Span::styled(format!("│ {:>number_width$} ↪ ", ""), dim));
-                used = 0;
-            }
-            text.push(ch);
-            used += cells;
-        }
-        if !text.is_empty() {
-            spans.push(Span::styled(text, span.style));
-        }
-    }
-    rows.push(Line::from(spans).alignment(Alignment::Left));
-    rows
 }
 
 fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {

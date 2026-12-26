@@ -3,26 +3,27 @@ use super::*;
 #[test]
 fn expanded_diff_rows_fit_narrow_widths_and_expand_tabs() {
     let parsed = ParsedDiffLine {
+        starts_block: true,
         kind: DiffLineKind::Del,
         prefix: "123- ".into(),
         content: "\t界\tvalue".into(),
         file_path: None,
     };
     for width in 0..60 {
-        let rows = expanded_diff_row(&parsed, None, 3, width);
+        let rows = expanded_diff_row(&parsed, None, None, 3, width);
         assert!(
             rows.iter().all(|row| row.width() <= width),
             "{width}: {rows:?}"
         );
     }
-    let rows = expanded_diff_row(&parsed, None, 3, 60);
+    let rows = expanded_diff_row(&parsed, None, None, 3, 60);
     assert_eq!(extract_line_text(&rows[0]), "│ 123 -     界  value");
     assert_eq!(rows[0].spans[1].style.fg, Some(diff_del_color()));
     let blank = ParsedDiffLine {
         content: String::new(),
         ..parsed
     };
-    assert_eq!(expanded_diff_row(&blank, None, 3, 60).len(), 1);
+    assert_eq!(expanded_diff_row(&blank, None, None, 3, 60).len(), 1);
 }
 
 #[test]

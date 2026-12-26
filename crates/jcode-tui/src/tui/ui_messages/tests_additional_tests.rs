@@ -19,12 +19,13 @@ fn pinned_dependency_label_uses_available_width_and_palette() {
 fn expanded_diff_rows_preserve_source_and_align_continuations() {
     let source = "    let result = compute(\"界界 e\u{301}\", argument);";
     let parsed = ParsedDiffLine {
+        starts_block: true,
         kind: DiffLineKind::Add,
         prefix: "9+ ".into(),
         content: source.into(),
         file_path: None,
     };
-    let rows = expanded_diff_row(&parsed, Some("rs"), 3, 24);
+    let rows = expanded_diff_row(&parsed, None, Some("rs"), 3, 24);
     assert!(rows.len() > 1);
     assert!(extract_line_text(&rows[0]).starts_with("│   9 +     let"));
     let mut reconstructed = String::new();

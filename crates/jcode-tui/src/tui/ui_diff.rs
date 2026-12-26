@@ -17,6 +17,7 @@ pub(super) enum DiffLineKind {
 
 #[derive(Clone, Debug)]
 pub(super) struct ParsedDiffLine {
+    pub starts_block: bool,
     pub kind: DiffLineKind,
     pub prefix: String,
     pub content: String,
@@ -224,6 +225,7 @@ fn generate_diff_lines_from_strings(old: &str, new: &str) -> Vec<ParsedDiffLine>
     let diff = similar::TextDiff::from_lines(old, new);
     let mut lines = Vec::new();
 
+    let mut starts_block = true;
     for change in diff.iter_all_changes() {
         let value = change.value();
         let content = value
@@ -234,6 +236,7 @@ fn generate_diff_lines_from_strings(old: &str, new: &str) -> Vec<ParsedDiffLine>
         match change.tag() {
             ChangeTag::Delete => {
                 lines.push(ParsedDiffLine {
+                    starts_block,
                     kind: DiffLineKind::Del,
                     prefix: format!("{}- ", change.old_index().unwrap_or(0) + 1),
                     content: content.to_string(),
@@ -242,6 +245,7 @@ fn generate_diff_lines_from_strings(old: &str, new: &str) -> Vec<ParsedDiffLine>
             }
             ChangeTag::Insert => {
                 lines.push(ParsedDiffLine {
+                    starts_block,
                     kind: DiffLineKind::Add,
                     prefix: format!("{}+ ", change.new_index().unwrap_or(0) + 1),
                     content: content.to_string(),
@@ -250,6 +254,7 @@ fn generate_diff_lines_from_strings(old: &str, new: &str) -> Vec<ParsedDiffLine>
             }
             ChangeTag::Equal => {}
         }
+        starts_block = change.tag() == ChangeTag::Equal;
     }
 
     lines
@@ -287,14 +292,20 @@ fn collect_diff_lines_from_slice(content: &str) -> Vec<ParsedDiffLine> {
     let mut file_path = None;
     let mut lines = Vec::new();
 
+    let mut starts_block = true;
     for raw_line in content.lines() {
         if let Some(path) = diff_file_path(raw_line) {
+            starts_block = true;
             file_path = Some(path);
             continue;
         }
         if let Some(mut line) = parse_diff_line(raw_line) {
+            line.starts_block = starts_block;
             line.file_path = file_path.clone();
             lines.push(line);
+            starts_block = false;
+        } else {
+            starts_block = true;
         }
     }
 
@@ -377,6 +388,7 @@ fn parse_diff_line(raw_line: &str) -> Option<ParsedDiffLine> {
         };
         if let Some(kind) = kind {
             return Some(ParsedDiffLine {
+                starts_block: true,
                 kind,
                 prefix: numbered[..digits + 2].to_string(),
                 content: numbered[digits + 2..].to_string(),
@@ -387,6 +399,7 @@ fn parse_diff_line(raw_line: &str) -> Option<ParsedDiffLine> {
 
     if let Some(rest) = raw_line.strip_prefix('+') {
         return Some(ParsedDiffLine {
+            starts_block: true,
             kind: DiffLineKind::Add,
             prefix: "+".to_string(),
             content: rest.to_string(),
@@ -395,6 +408,7 @@ fn parse_diff_line(raw_line: &str) -> Option<ParsedDiffLine> {
     }
     if let Some(rest) = raw_line.strip_prefix('-') {
         return Some(ParsedDiffLine {
+            starts_block: true,
             kind: DiffLineKind::Del,
             prefix: "-".to_string(),
             content: rest.to_string(),
