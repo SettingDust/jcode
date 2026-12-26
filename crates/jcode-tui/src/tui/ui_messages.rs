@@ -1587,7 +1587,13 @@ fn push_todo_status_pips<'a>(
             )
         });
     push_todo_count_pips(
-        spans, completed, in_progress, self_active, total, max_pips, glyphs,
+        spans,
+        completed,
+        in_progress,
+        self_active,
+        total,
+        max_pips,
+        glyphs,
     );
 }
 
@@ -1637,7 +1643,10 @@ fn push_todo_count_pips(
             .min(active_pips)
     };
     for _ in 0..self_pips {
-        spans.push(Span::styled(active, Style::default().fg(rgb(255, 200, 100))));
+        spans.push(Span::styled(
+            active,
+            Style::default().fg(rgb(255, 200, 100)),
+        ));
     }
     for _ in self_pips..active_pips {
         spans.push(Span::styled(active, Style::default().fg(asap_color())));
@@ -3595,7 +3604,7 @@ fn render_completion_lanes(
     let mut lines = Vec::new();
     let plan_lines: Vec<_> = plan.lines().collect();
     let mut found_lane = false;
-    for (index, raw) in plan_lines.iter().enumerate() {
+    for raw in plan_lines {
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
@@ -3610,36 +3619,23 @@ fn render_completion_lanes(
             && let (Ok(done), Ok(total)) = (done.parse::<usize>(), total.parse::<usize>())
         {
             found_lane = true;
-            let active = plan_lines[index + 1..]
-                .iter()
-                .take_while(|line| line.trim().is_empty() || line.trim().starts_with("- ["))
-                .filter(|line| line.trim().starts_with("- [in_progress]"))
-                .count();
-            let label = if first_lane_only {
-                format!("{label} {done}/{total}")
-            } else {
-                label.to_string()
-            };
-            let label_width = width.saturating_sub(total.min(12).saturating_add(2));
+            let ratio = format!(" {done}/{total}");
             let mut spans = super::truncate_line_with_ellipsis_to_width(
-                &Line::from(Span::styled(
-                    label.to_string(),
+                &Line::styled(
+                    label.to_owned(),
                     Style::default().fg(todo_group_color()).bold(),
-                )),
-                label_width,
+                ),
+                width.saturating_sub(ratio.width()),
             )
             .spans;
-            spans.push(Span::raw("  "));
-            let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            push_todo_count_pips(
-                &mut spans,
-                done.min(total),
-                active.min(total.saturating_sub(done)),
-                0,
-                total,
-                width.saturating_sub(used),
-                AGENT_PROGRESS,
-            );
+            spans.push(Span::styled(
+                ratio,
+                Style::default().fg(if done == total {
+                    rgb(100, 180, 100)
+                } else {
+                    asap_color()
+                }),
+            ));
             lines.push(super::truncate_line_with_ellipsis_to_width(
                 &Line::from(spans),
                 width,

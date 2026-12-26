@@ -148,7 +148,8 @@ pub(crate) fn push_ordered_stage_lines(
             lane_item_statuses(items, agents)
                 .iter()
                 .map(|(status, _)| status_pip_span(status).content.width())
-                .sum::<usize>()
+                .max()
+                .unwrap_or(1)
         })
         .max()
         .unwrap_or(0)
@@ -240,7 +241,7 @@ pub(crate) fn push_ordered_stage_lines(
         if !telemetry.is_empty() {
             // Column budgets depend only on terminal width, never changing
             // worker names, task counts, token totals, or live status text.
-            let pip_width = 6.min((inner_width / 10).max(1));
+            let pip_width = strip_width;
             let worker_width = 24.min(inner_width / 4);
             // Progress pips stay static when the same row already has a live
             // activity indicator beside the worker's status.

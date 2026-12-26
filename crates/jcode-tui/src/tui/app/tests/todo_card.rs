@@ -874,7 +874,7 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
         let band: Vec<&str> = text.lines().take(8).collect();
         let joined = band.join("\n");
         assert!(
-            joined.contains("1 ") && joined.contains("2 "),
+            joined.contains("1 1/2") && joined.contains("2 0/1"),
             "phase pips at {width}:\n{text}"
         );
         let alpha = band

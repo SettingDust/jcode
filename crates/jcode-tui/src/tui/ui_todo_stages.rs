@@ -441,12 +441,7 @@ pub(crate) fn animate_lane_spinners(lines: &mut [Line<'static>]) {
     }
 }
 
-/// Header pips labelled per phase: `phase 1 ●●●  phase 2 ●○  phase 3 ○○`.
-///
-/// Narrower widths fall back to `1 ●●●  2 ●○`, then proportionally compressed
-/// per-phase pips that preserve each phase's status ratio, and finally plain
-/// proportional pips if even one pip per phase cannot fit. A list without
-/// stages produces the same pips as before.
+/// One completed/total count per phase, independent of plan size.
 pub(crate) fn push_stage_pips(
     spans: &mut Vec<Span<'static>>,
     todos: &[&crate::todo::TodoItem],
@@ -461,120 +456,52 @@ pub(super) fn push_layout_pips(
     stages: &[crate::todo::stages::TodoStage],
     max_width: usize,
 ) {
-    if stages.is_empty() {
-        push_todo_status_pips(spans, todos.iter().copied(), max_width, HEADER_PIPS);
+    if todos.is_empty() || max_width == 0 {
         return;
     }
     let current = current_stage(stages, todos);
-    let label_style = |index: usize| phase_style(index, current);
-    let exact_variant = |prefix: &str| -> Vec<Span<'static>> {
-        let mut out = Vec::new();
-        for (index, stage) in stages.iter().enumerate() {
-            if index > 0 {
-                out.push(Span::raw("  "));
-            }
-            let label = match stage.number {
-                Some(n) => format!("{prefix}{n} "),
-                None => String::new(),
-            };
-            if !label.is_empty() {
-                out.push(Span::styled(label, label_style(index)));
-            }
-            out.extend(stage.item_indices().map(|i| pip_span(todos[i])));
-        }
-        out
+    let count = |items: Vec<&crate::todo::TodoItem>| {
+        let done = items.iter().filter(|t| t.status == "completed").count();
+        format!("{done}/{}", items.len())
     };
-    // Each pip takes at least one cell. Huge plans always use compression.
-    if todos.len() <= max_width {
-        for prefix in ["phase ", ""] {
-            let candidate = exact_variant(prefix);
-            if width_of(&candidate) <= max_width {
-                spans.extend(candidate);
+    if !stages.is_empty() {
+        for prefix in ["phase ", "P"] {
+            let mut row = Vec::new();
+            for (i, stage) in stages.iter().enumerate() {
+                if i > 0 {
+                    row.push(Span::raw("  "));
+                }
+                let label = stage
+                    .number
+                    .map(|n| format!("{prefix}{n} "))
+                    .unwrap_or_default();
+                let ratio = count(stage.item_indices().map(|j| todos[j]).collect());
+                row.push(Span::styled(
+                    format!("{label}{ratio}"),
+                    phase_style(i, current),
+                ));
+            }
+            if width_of(&row) <= max_width {
+                spans.extend(row);
                 return;
             }
         }
     }
-
-    // Proportionally compress pips per stage so each stage keeps its status
-    // ratio in dots instead of collapsing to done/total numbers.
-    let labels: Vec<String> = stages
+    let total = count(todos.to_vec());
+    if total.len() <= max_width {
+        spans.push(Span::styled(total, Style::default().fg(todo_group_color())));
+    } else if let Some(t) = todos
         .iter()
-        .map(|stage| match stage.number {
-            Some(n) => format!("{n} "),
-            None => String::new(),
-        })
-        .collect();
-    let fixed_width: usize =
-        labels.iter().map(|l| l.width()).sum::<usize>() + stages.len().saturating_sub(1) * 2;
-    let pip_budget = max_width.saturating_sub(fixed_width);
-    let non_empty = stages.iter().filter(|s| !s.is_empty()).count();
-    if non_empty > 0 && pip_budget >= non_empty {
-        let total_items: usize = stages.iter().map(|s| s.len()).sum();
-        let target = pip_budget.min(total_items);
-        let mut alloc: Vec<usize> = stages
-            .iter()
-            .map(|stage| {
-                if stage.is_empty() {
-                    0
-                } else {
-                    (((stage.len() as f64 / total_items as f64) * target as f64).round() as usize)
-                        .clamp(1, stage.len())
-                }
-            })
-            .collect();
-        let mut sum: usize = alloc.iter().sum();
-        while sum > target {
-            if let Some((idx, _)) = alloc
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| **a > 1)
-                .max_by_key(|(_, a)| **a)
-            {
-                alloc[idx] -= 1;
-                sum -= 1;
-            } else {
-                break;
-            }
-        }
-        while sum < target {
-            if let Some((idx, _)) = stages
-                .iter()
-                .enumerate()
-                .filter(|(i, s)| alloc[*i] < s.len())
-                .max_by_key(|(i, s)| s.len() - alloc[*i])
-            {
-                alloc[idx] += 1;
-                sum += 1;
-            } else {
-                break;
-            }
-        }
-        let mut out = Vec::new();
-        for (index, stage) in stages.iter().enumerate() {
-            if index > 0 {
-                out.push(Span::raw("  "));
-            }
-            if !labels[index].is_empty() {
-                out.push(Span::styled(labels[index].clone(), label_style(index)));
-            }
-            push_todo_status_pips(
-                &mut out,
-                stage.item_indices().map(|i| todos[i]),
-                alloc[index],
-                HEADER_PIPS,
-            );
-        }
-        if width_of(&out) <= max_width {
-            spans.extend(out);
-            return;
+        .find(|t| t.status != "completed")
+        .or_else(|| todos.first())
+    {
+        let pip = pip_span(t);
+        if pip.width() <= max_width {
+            spans.push(pip);
         }
     }
-
-    push_todo_status_pips(spans, todos.iter().copied(), max_width, HEADER_PIPS);
 }
 
-/// Agent emoji (with failure marks) and the live activity of the lane's
-/// running worker.
 fn lane_agent_chip(
     lane_todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
@@ -740,17 +667,32 @@ fn lane_item_statuses<'a>(
     statuses
 }
 
-/// One dot per worker todo, falling back to coordinator todos without a worker list.
+/// A single glyph represents the most actionable status.
 fn lane_strip_spans(statuses: &[(&str, bool)], strip_width: usize) -> Vec<Span<'static>> {
-    let strip: Vec<Span<'static>> = statuses
+    let strip: Vec<_> = statuses
         .iter()
+        .min_by_key(|(s, _)| match *s {
+            "requires_user_auth" => 0,
+            "blocked" | "failed" => 1,
+            "in_progress" | "self_in_progress" => 2,
+            "completed" => 4,
+            _ => 3,
+        })
         .map(|(status, live)| {
             let mut span = status_pip_span(status);
-            if *live && *status == "in_progress" {
-                span.content = LIVE_DOT_SENTINEL.into();
+            span.content = match *status {
+                "completed" => "",
+                "in_progress" if *live => LIVE_DOT_SENTINEL,
+                "in_progress" | "self_in_progress" => "",
+                "blocked" => "⊘",
+                "requires_user_auth" => "✋",
+                "failed" => "",
+                _ => "",
             }
+            .into();
             span
         })
+        .into_iter()
         .collect();
     let mut strip =
         super::truncate_line_with_ellipsis_to_width(&Line::from(strip), strip_width).spans;

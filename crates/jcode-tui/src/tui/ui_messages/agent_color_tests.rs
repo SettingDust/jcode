@@ -80,7 +80,7 @@ fn collapsed_completion_lanes_match_pinned_todo_style() {
             if width == 100 {
                 let text = rows[0].to_string();
                 assert!(text.contains(&format!("restart-acceptance {done}/1")), "{text}");
-                assert!(text.contains(if done == 1 { "" } else { "" }), "{text}");
+                assert!(!text.contains(""), "{text}");
                 assert!(text.contains("Result retained."), "{text}");
                 assert!(
                     rows[0]
@@ -120,8 +120,8 @@ fn completion_lanes_use_pinned_todo_palette_and_dots() {
             }
         }
         if width == 80 {
-            assert!(text.contains("界-release  "), "{text}");
-            assert!(text.contains("docs  "), "{text}");
+            assert!(text.contains("界-release 1/3"), "{text}");
+            assert!(text.contains("docs 2/2"), "{text}");
             assert!(rows.iter().flat_map(|row| &row.spans).any(|span| {
                 span.content.contains("界-release") && span.style.fg == Some(todo_group_color())
             }));

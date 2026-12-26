@@ -2185,7 +2185,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
         .join("\n");
 
     assert!(!plain.contains("Todos"), "{plain}");
-    assert!(plain.contains("todo rendering  "), "{plain}");
+    assert!(plain.contains("todo rendering  0/1"), "{plain}");
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
     assert!(plain.contains("Relevance missing"), "{plain}");
     assert!(plain.contains("Coverage missing"), "{plain}");
@@ -2689,7 +2689,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(plain.contains("ship outcome  "), "{plain}");
+    assert!(plain.contains("ship outcome  0/1"), "{plain}");
     assert!(plain.contains("Deliver the complete workflow"), "{plain}");
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
     assert!(plain.contains("Delivery partially_delivered"), "{plain}");
