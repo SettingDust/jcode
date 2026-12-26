@@ -195,6 +195,12 @@ pub(super) fn expanded_prompt_preview_items(
     items
 }
 
+// The startup header scrolls away with the transcript. Its replacement is
+// a synthetic band, so reserve its rule in both layout and bottom anchoring.
+pub(super) fn preview_band_height(rows: u16, width: u16, available: u16) -> u16 {
+    rows + u16::from(rows > 0 && width > 1 && available.saturating_sub(rows) >= 2)
+}
+
 pub(super) fn compute_max_scroll_with_prompt_preview(
     total_lines: usize,
     wrapped_user_prompt_starts: &[usize],
@@ -222,9 +228,9 @@ pub(super) fn compute_max_scroll_with_prompt_preview(
         } else {
             0
         };
-        let content_height =
-            area.height
-                .saturating_sub(prompt_preview_lines + pinned_todo_lines) as usize;
+        let available = area.height.saturating_sub(pinned_todo_lines);
+        let band = preview_band_height(prompt_preview_lines, area.width, available);
+        let content_height = available.saturating_sub(band) as usize;
         let adjusted = total_lines.saturating_sub(content_height);
         if adjusted == max_scroll {
             break;

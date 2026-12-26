@@ -17,6 +17,18 @@ fn pinned_todos_scroll_when_only_the_band_causes_overflow() {
 }
 
 #[test]
+fn scrolled_header_rule_reserves_one_row_without_hiding_the_transcript() {
+    use super::prompt_preview::preview_band_height;
+
+    assert_eq!(preview_band_height(0, 80, 12), 0);
+    for rows in [1, 2, 6] {
+        assert_eq!(preview_band_height(rows, 80, rows + 2), rows + 1);
+        assert_eq!(preview_band_height(rows, 80, rows + 1), rows);
+        assert_eq!(preview_band_height(rows, 1, 12), rows);
+    }
+}
+
+#[test]
 fn ctrl_l_preview_measurement_ignores_global_prompt_number_width() {
     let prompts = vec!["x".repeat(16).into()];
     assert_eq!(

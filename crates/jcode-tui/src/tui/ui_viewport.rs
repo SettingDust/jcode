@@ -254,7 +254,7 @@ pub(super) fn draw_messages(
     // handlers outside `draw` resolve anchors against it.
     super::set_last_chat_frame(prepared.clone());
 
-    let prompt_preview_lines = if crate::config::config().display.prompt_preview && scroll > 0 {
+    let preview_rows = if crate::config::config().display.prompt_preview && scroll > 0 {
         compute_prompt_preview_line_count(
             wrapped_user_prompt_starts,
             user_prompt_texts,
@@ -266,6 +266,11 @@ pub(super) fn draw_messages(
         0u16
     };
     let pinned_todo_lines = pinned_todo_band.len() as u16;
+    let prompt_preview_lines = prompt_preview::preview_band_height(
+        preview_rows,
+        text_render_area.width,
+        render_area.height.saturating_sub(pinned_todo_lines),
+    );
     publish_pinned_todo_scroll((pinned_todo_band_rows > 0).then(|| Rect {
         x: text_render_area.x,
         y: render_area.y.saturating_add(prompt_preview_lines),
@@ -1230,6 +1235,16 @@ pub(super) fn draw_messages(
                 frame.render_widget(Paragraph::new(preview_lines), preview_area);
             }
         }
+    }
+
+    if prompt_preview_lines > preview_rows {
+        let rule = Rect::new(
+            content_area.x,
+            render_area.y.saturating_add(preview_rows),
+            content_area.width.saturating_sub(1),
+            1,
+        );
+        frame.render_widget(super::section_rule(rule.width), rule);
     }
 
     if !show_native_scrollbar && app.auto_scroll_paused() && scroll < max_scroll {
