@@ -479,18 +479,14 @@ pub(super) fn completion_echo(
     notice: &crate::tui::DisplayMessage,
     echo: &crate::tui::DisplayMessage,
 ) -> bool {
-    const INSTRUCTION: &str =
-        "\n\nIntegrate results. Continue actionable work or stop idle workers.";
     if notice.role != "swarm" || echo.role != "swarm" || notice.title != echo.title {
         return false;
     }
-    let Some(report) = swarm_display_full_body(&echo.content).strip_suffix(INSTRUCTION) else {
-        return false;
-    };
-    swarm_display_full_body(&notice.content) == report
-        && jcode_session_types::transcript::completion(report).is_some_and(|parsed| {
-            notice.title.as_deref().and_then(|t| t.strip_prefix("Swarm · ")) == Some(parsed.sender)
-        })
+    let report = swarm_display_full_body(&notice.content);
+    let wake = swarm_display_full_body(&echo.content);
+    jcode_session_types::transcript::completion_echo_sender(report, wake).is_some_and(|sender| {
+        notice.title.as_deref().and_then(|t| t.strip_prefix("Swarm · ")) == Some(sender)
+    })
 }
 
 /// Full underlying body of swarm display content, collapsed or not.

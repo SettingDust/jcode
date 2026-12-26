@@ -459,7 +459,7 @@ fn completion_echo_is_hidden_live_and_on_restore_only_for_matching_reports() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
     let report = "Agent jaguar completed their work.\n\nFinal response:\nTests passed.";
-    let echo = format!("{report}\n\nIntegrate results. Continue actionable work or stop idle workers.");
+    let echo = jcode_session_types::transcript::completion_wake(report);
     let notice = || DisplayMessage::swarm("Swarm · jaguar", report);
     app.push_display_message(notice());
     let before = app.display_messages().len();
@@ -472,7 +472,12 @@ fn completion_echo_is_hidden_live_and_on_restore_only_for_matching_reports() {
     app.replace_display_messages(vec![notice(), DisplayMessage::system(echo.clone())]);
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].content, report);
-    for other in [echo.replace("passed", "failed"), echo.replace("jaguar", "owl"), report.into()] {
+    for other in [
+        echo.replace("passed", "failed"),
+        echo.replace("jaguar", "owl"),
+        format!("{report}\n\nAdditional findings."),
+        report.into(),
+    ] {
         app.replace_display_messages(vec![notice(), DisplayMessage::system(other)]);
         assert_eq!(app.display_messages().len(), 2);
     }

@@ -26,6 +26,22 @@ pub struct Completion<'a> {
     pub details: &'a str,
 }
 
+// Keep the queued wake and its transcript recognition in lockstep. Never
+// treat arbitrary paragraphs appended to a report as coordinator guidance.
+const COMPLETION_GUIDANCE: &str =
+    "\n\nIntegrate results. Continue actionable work or stop idle workers.";
+
+pub fn completion_wake(report: &str) -> String {
+    format!("{report}{COMPLETION_GUIDANCE}")
+}
+
+pub fn completion_echo_sender<'a>(report: &'a str, wake: &str) -> Option<&'a str> {
+    if wake.strip_suffix(COMPLETION_GUIDANCE)? != report {
+        return None;
+    }
+    Some(completion(report)?.sender)
+}
+
 /// The gateway sends only `Final response`, while local workers may supply a
 /// lane plan, captured output, or an explicit absence report. A sender's lane
 /// label can contain spaces. A one-line example in ordinary prose is not a wake.

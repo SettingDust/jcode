@@ -385,7 +385,7 @@ pub(super) async fn dispatch_swarm_worker_report(
     ).await {
         let queued = queue_soft_interrupt_for_session(
             &event.session_id,
-            format!("{}\n\nIntegrate results. Continue actionable work or stop idle workers.", event.notification),
+            jcode_session_types::transcript::completion_wake(&event.notification),
             false,
             SoftInterruptSource::System,
             soft_interrupt_queues,
