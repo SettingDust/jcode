@@ -248,6 +248,13 @@ fn tool_fold_frame_opens_group_then_result() {
     app.display_messages = vec![result("before"), mixed, result("after")];
     app.expanded_tools.clear();
     app.bump_display_messages_version();
+    let brief = render_and_snap(&app, &mut terminal);
+    assert!(
+        brief.contains("newLine") && !brief.contains("next.txt") && !brief.contains("nestedOutput"),
+        "{brief}"
+    );
+    assert_eq!(brief.matches("newLine").count(), 1);
+    click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(
         tree.contains("newLine")
@@ -261,6 +268,12 @@ fn tool_fold_frame_opens_group_then_result() {
     assert!(
         tree.contains("newLine") && tree.contains("nestedOutput"),
         "{tree}"
+    );
+    click(&mut app, &terminal, "codemode");
+    let brief = render_and_snap(&app, &mut terminal);
+    assert!(
+        brief.contains("newLine") && !brief.contains("next.txt") && !brief.contains("nestedOutput"),
+        "{brief}"
     );
     app.display_messages = vec![
         result("a"),

@@ -32,6 +32,16 @@ fn always_visible(name: &str) -> bool {
         })
 }
 
+fn has_pinned_children(msg: &DisplayMessage) -> bool {
+    msg.effective_role() == "tool"
+        && msg.tool_data.as_ref().is_some_and(|tc| {
+            tools_ui::canonical_tool_name(&tc.name) == "codemode"
+                && codemode_calls(&msg.content).is_some_and(|(_, calls)| {
+                    calls.total > 1 && calls.names.iter().any(|n| always_visible(n))
+                })
+        })
+}
+
 fn pinned(msg: &DisplayMessage) -> bool {
     msg.effective_role() == "tool"
         && msg.tool_data.as_ref().is_some_and(|tc| {
@@ -93,7 +103,8 @@ pub(super) fn rewind(messages: &[DisplayMessage], mut at: usize) -> usize {
 }
 
 pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String, bool)> {
-    if !candidate(msg) {
+    // A pinned child breaks the surrounding run, not the parent's toggle.
+    if !candidate(msg) && (group || !has_pinned_children(msg)) {
         return None;
     }
     // Tool IDs may be absent or reused across restored turns. Scope controls
@@ -411,8 +422,9 @@ pub(super) fn render(
         return false;
     };
     let indent = if grouped && !fixed { "  " } else { "" };
-    let details = fixed || open.contains(&key(msg, i, false).unwrap());
-    let arrow = if fixed {
+    let keep_open = fixed && (always_visible(&tc.name) || !has_pinned_children(msg));
+    let details = keep_open || open.contains(&key(msg, i, false).unwrap());
+    let arrow = if keep_open {
         "•"
     } else if details {
         FOLD_OPEN
@@ -438,7 +450,7 @@ pub(super) fn render(
             ),
         );
     }
-    if details || single {
+    if details || single || fixed {
         let content: &str = if let Some((body, mut calls)) = calls {
             if calls.previews.is_empty()
                 && let Some(session) = ctx.app.and_then(|app| app.current_session_id())
@@ -450,6 +462,9 @@ pub(super) fn render(
             }
             for (child, name) in calls.names.iter().enumerate() {
                 let pinned = always_visible(name);
+                if !details && !single && !pinned {
+                    continue;
+                }
                 let expanded = if single {
                     details
                 } else {
@@ -577,12 +592,14 @@ pub(super) fn render(
                     preview.output.clone()
                 };
                 let status = tools_ui::ToolStatus::new(result.tool_data.as_ref(), &result.content);
-                for mut line in messages::render_tool_message_with_status(
+                let rendered = messages::render_tool_message_with_status(
                     &result,
                     width,
                     ctx.diff_mode,
                     &status,
-                ) {
+                );
+                let skip = usize::from(tools_ui::is_edit_tool_name(name));
+                for mut line in rendered.into_iter().skip(skip) {
                     let indent = "      ";
                     line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line);
