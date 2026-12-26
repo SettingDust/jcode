@@ -3304,7 +3304,8 @@ fn handle_server_event_inner(
                     ..
                 } if scope == "swarm"
             );
-            if swarm_report_scope {
+            // Structured handoffs carry a full report, not just a status snapshot.
+            if swarm_report_scope && jcode_session_types::transcript::completion(message.trim()).is_none() {
                 // A report is the terminal snapshot of an agent, not another
                 // prose message to read. Keep the live card under the spawn call
                 // and insert a duplicate snapshot where the report arrived.

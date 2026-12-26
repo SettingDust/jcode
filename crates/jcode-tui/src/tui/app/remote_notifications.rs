@@ -390,11 +390,8 @@ fn completion_response_line(details: &str) -> Option<String> {
         .then_some(line)
 }
 
-/// Collapsed transcript content for a completion handoff. The row already
-/// leads with the agent's emoji, so the preview names the lane and its
-/// progress, then what the worker reported, instead of repeating the same
-/// generic sentence for every finished turn. The full handoff stays behind the
-/// expand control.
+/// Start new and reconstructed reports expanded. Keep the preview for manual
+/// collapse and never override the state of an already encoded transcript row.
 fn completion_notice_content(trimmed: &str, tldr: Option<&str>) -> Option<String> {
     let notice = parse_completion_notice(trimmed)?;
     let summary = tldr
@@ -409,16 +406,13 @@ fn completion_notice_content(trimmed: &str, tldr: Option<&str>) -> Option<String
     .into_iter()
     .flatten()
     .collect();
-    if parts.is_empty() {
-        return None;
-    }
+    let summary = parts.join(" · ");
     let preview = jcode_tui_messages::swarm_preview_line(
-        &parts.join(" · "),
+        if summary.is_empty() { trimmed } else { &summary },
         jcode_tui_messages::SWARM_INLINE_BODY_MAX_CHARS,
     );
-    Some(jcode_tui_messages::encode_collapsible_swarm_content(
-        &preview, trimmed,
-    ))
+    let encoded = jcode_tui_messages::encode_collapsible_swarm_content(&preview, trimmed);
+    jcode_tui_messages::toggle_collapsible_swarm_content(&encoded)
 }
 
 pub(super) fn present_swarm_notification(
@@ -725,6 +719,17 @@ mod tests {
 
         let lines = crate::tui::ui::render_swarm_message(
             &restored,
+            60,
+            crate::config::DiffDisplayMode::Off,
+        );
+        assert!(lines.len() > 1);
+        assert!(lines.iter().any(|line| line.to_string().contains("More detail.")));
+
+        let mut folded = restored.clone();
+        folded.content = jcode_tui_messages::toggle_collapsible_swarm_content(&restored.content)
+            .expect("manual collapse");
+        let lines = crate::tui::ui::render_swarm_message(
+            &folded,
             60,
             crate::config::DiffDisplayMode::Off,
         );
