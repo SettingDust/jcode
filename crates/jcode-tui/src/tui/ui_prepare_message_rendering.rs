@@ -101,11 +101,16 @@ pub(super) fn render_message_into(
                 align,
             );
             if width >= 16 {
+                // The frame replaces the first-line marker and continuation padding.
+                for line in &mut acc.lines[start + 1..] {
+                    line.spans.remove(0);
+                }
+                acc.line_copy_offsets[start + 1..].fill(0);
                 acc.push_blank();
                 acc.frames.push((
                     start..acc.lines.len(),
                     Style::default().fg(user_color()),
-                    "User",
+                    " User",
                 ));
             }
             if !crate::session::is_attached_image_label_text(&msg.content) {
