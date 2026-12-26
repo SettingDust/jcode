@@ -2636,6 +2636,11 @@ mod overflow;
 use overflow::transcript_definitely_overflows;
 #[path = "ui/replay.rs"]
 mod replay;
+
+fn section_rule(width: u16) -> Line<'static> {
+    Line::styled("─".repeat(width as usize), Style::default().fg(dim_color()))
+}
+
 fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let secondary = secondary_render_active();
     if !secondary {
@@ -2958,7 +2963,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let blocker_height = blocker_lines
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
-    let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
+
     let composer_height = base_input_height + hint_line_height;
     let input_height = composer_height.saturating_add(queue_row_height);
 
@@ -3025,13 +3030,16 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Session status line (dir, branch, context, provider, model), always
     // pinned directly below the input line.
     let overscroll_height: u16 = 1;
-    let fixed_height = 1
-        + notification_height
+    let controls_height = 1 + notification_height
         + inline_block_height
-        + inline_ui_gap_height
+        + blocker_height
         + input_height
         + overscroll_height
-        + donut_height; // status + queued + swarm strip + notification + inline UI + gap + input + overscroll + donut
+        + donut_height;
+    // Keep the scrollable transcript's three-row minimum on short terminals.
+    let show_input_rule = replay_banner.is_none() && chat_area.height.saturating_sub(controls_height) > 3;
+    let inline_ui_gap_height = blocker_height + u16::from(show_input_rule);
+    let fixed_height = controls_height + u16::from(show_input_rule);
     let available_height = chat_area.height;
     let stable_fixed_height = fixed_height;
     let overflows = |prepared: &PreparedChatFrame| {
@@ -3458,6 +3466,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     if blocker_height > 0 {
         frame.render_widget(Paragraph::new(blocker_lines), chunks[6]);
+    }
+
+    if show_input_rule && chunks[6].height > blocker_height {
+        let gap = chunks[6];
+        let rule = Rect::new(gap.x, gap.bottom() - 1, gap.width, 1);
+        frame.render_widget(section_rule(rule.width), rule);
     }
 
     if let Some(rows) = replay_banner {

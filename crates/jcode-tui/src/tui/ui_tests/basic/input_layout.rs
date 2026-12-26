@@ -24,6 +24,12 @@ fn first_prompt_preserves_welcome_header_spacing() {
                 .unwrap();
             assert!(header_y > 0, "header is below the top: {welcome}");
 
+            let editor_y = welcome
+                .lines()
+                .position(|line| line.contains("FIRST PROMPT"))
+                .unwrap();
+            assert!(welcome.lines().nth(editor_y - 1).unwrap().contains("────────"));
+
             state.input.clear();
             state
                 .display_messages
@@ -42,6 +48,11 @@ fn first_prompt_preserves_welcome_header_spacing() {
                 .position(|line| line.contains("FIRST PROMPT"))
                 .unwrap();
             assert!(prompt_y > header_y, "prompt should remain below the header");
+            assert!(submitted
+                .lines()
+                .take(prompt_y)
+                .skip(header_y)
+                .any(|line| line.contains("────────")));
             assert_eq!(crate::tui::ui::last_resolved_chat_scroll(), 0);
         }
     }

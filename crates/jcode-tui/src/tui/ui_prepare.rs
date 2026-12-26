@@ -976,7 +976,14 @@ fn prepare_header_cached(app: &dyn TuiState, width: u16) -> (Arc<PreparedMessage
         let (mut all_header_lines, secondary_lines) = header::build_header_sections(app, width);
         let persistent = all_header_lines.len();
         all_header_lines.extend(secondary_lines);
-        let prepared = Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width));
+        let mut prepared = wrap_lines(all_header_lines, &[], &[], &[], width);
+        // Paint the secondary header's trailing spacer without changing copy or scroll maps.
+        if let Some(last) = prepared.wrapped_lines.last_mut()
+            && last.width() == 0
+        {
+            *last = super::section_rule(width.saturating_sub(1));
+        }
+        let prepared = Arc::new(prepared);
         let rows = prepared
             .wrapped_line_map
             .partition_point(|line| line.raw_line < persistent);
