@@ -83,6 +83,7 @@ pub use image_history::compact_request_images;
 /// records `compacted_count` — the number of leading messages that have
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
+    stage: hierarchy::Stage,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
     compacted_count: usize,
@@ -180,6 +181,7 @@ impl CompactionManager {
             compacted_count: 0,
             active_summary: None,
             active_chars: ActiveCharEstimate::default(),
+            stage: Default::default(),
             pending_task: None,
             pending_trigger: None,
             pending_cutoff: 0,
@@ -377,6 +379,7 @@ impl CompactionManager {
         state: &crate::session::StoredCompactionState,
         total_messages: usize,
     ) {
+        self.stage = Default::default();
         self.pending_task = None;
         self.pending_trigger = None;
         self.pending_cutoff = 0;
@@ -971,6 +974,12 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) {
+        if self.pending_task.is_some() { return; }
+        if self.staged() && !self.suppress_compaction_until_new_message
+            && (self.compaction_config.strategy != "shadow" || !self.should_compact_with(all_messages)) {
+            let _ = self.start_stage(all_messages, provider, false);
+            return;
+        }
         if !self.should_compact_with(all_messages) {
             return;
         }
@@ -1184,6 +1193,9 @@ impl CompactionManager {
 
         let active = self.active_messages(all_messages);
 
+        if self.staged() && self.compaction_config.strategy == "hierarchical" {
+            return self.start_stage(all_messages, provider, true);
+        }
         if active.len() <= RECENT_TURNS_TO_KEEP {
             return Err(format!(
                 "Not enough messages to compact (need more than {}, have {})",
@@ -1257,6 +1269,11 @@ impl CompactionManager {
         // Get result
         match futures::executor::block_on(task) {
             Ok(Ok(result)) => {
+                if self.discard_stage(all_messages, &result) {
+                    self.pending_trigger = None;
+                    self.pending_cutoff = 0;
+                    return;
+                }
                 let trigger = self
                     .pending_trigger
                     .clone()
@@ -1357,6 +1374,7 @@ impl CompactionManager {
                 self.pending_trigger = None;
             }
             Ok(Err(e)) => {
+                self.stage.failed();
                 crate::logging::error(&format!("[compaction] Failed to generate summary: {}", e));
                 self.pending_trigger = None;
                 self.pending_cutoff = 0;
@@ -1595,6 +1613,7 @@ impl CompactionManager {
         // (observed as "kept 0 recent messages"). Abort and discard it now that
         // we're committed to the hard compact.
         if let Some(task) = self.pending_task.take() {
+            self.stage = Default::default();
             task.abort();
             crate::logging::warn(&format!(
                 "[compaction] Aborting in-flight background compaction (pending_cutoff={}, trigger={:?}) — superseded by hard compact",
@@ -1769,6 +1788,9 @@ impl Default for CompactionManager {
 
 #[path = "compaction/summary_generation.rs"]
 mod summary_generation;
+mod route;
+mod tiers;
+mod hierarchy;
 use summary_generation::generate_compaction_artifact;
 #[cfg(test)]
 use summary_generation::validate_compaction_summary;

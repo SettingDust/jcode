@@ -24,8 +24,14 @@ fn history(messages: &[Message]) -> Result<String> {
         for block in &message.content {
             let data = match block {
                 ContentBlock::Text { text, .. } => serde_json::json!({"text": text}),
-                ContentBlock::ToolUse { id, name, .. } => serde_json::json!({"call": name, "id": id}),
-                ContentBlock::ToolResult { tool_use_id, content, is_error } => serde_json::json!({
+                ContentBlock::ToolUse { id, name, .. } => {
+                    serde_json::json!({"call": name, "id": id})
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => serde_json::json!({
                     "result_for": tool_use_id, "error": is_error, "receipt": receipt(content)
                 }),
                 _ => continue,
@@ -54,13 +60,25 @@ fn parse(raw: &str) -> Result<[String; 4]> {
     Ok(tiers)
 }
 
-pub(super) async fn summarize(provider: Arc<dyn Provider>, messages: &[Message]) -> anyhow::Result<[String; 4]> {
+pub(super) async fn summarize(
+    provider: Arc<dyn Provider>,
+    messages: &[Message],
+) -> anyhow::Result<[String; 4]> {
     use crate::telemetry::{self, UsageSource};
     let prompt = history(messages)?;
-    let (raw, usage) = provider.complete_simple_with_usage(&prompt, SYSTEM).await.inspect_err(|error| {
-        telemetry::record_simple_completion_failure_usage(None, UsageSource::Compaction, error);
-    })?;
-    telemetry::record_simple_completion_usage(None, provider.name(), &provider.model(), UsageSource::Compaction, usage);
+    let (raw, usage) = provider
+        .complete_simple_with_usage(&prompt, SYSTEM)
+        .await
+        .inspect_err(|error| {
+            telemetry::record_simple_completion_failure_usage(None, UsageSource::Compaction, error);
+        })?;
+    telemetry::record_simple_completion_usage(
+        None,
+        provider.name(),
+        &provider.model(),
+        UsageSource::Compaction,
+        usage,
+    );
     parse(&raw)
 }
 
@@ -70,8 +88,17 @@ mod tests {
 
     #[test]
     fn tiers_keep_constraints() {
-        let tiers = parse(r#"{"P1":"evidence","P2":"path","P3":"partial","P4":"no push"}"#).unwrap();
-        assert_eq!(tiers, ["no push\npartial\npath\nevidence", "no push\npartial\npath", "no push\npartial", "no push"]);
+        let tiers =
+            parse(r#"{"P1":"evidence","P2":"path","P3":"partial","P4":"no push"}"#).unwrap();
+        assert_eq!(
+            tiers,
+            [
+                "no push\npartial\npath\nevidence",
+                "no push\npartial\npath",
+                "no push\npartial",
+                "no push"
+            ]
+        );
     }
 
     #[test]
@@ -92,7 +119,9 @@ mod tests {
     #[test]
     fn tiers_skip_opaque_blocks() {
         let mut msg = Message::tool_result("call1", "failed", true);
-        msg.content.push(ContentBlock::OpenAICompaction { encrypted_content: "secret".into() });
+        msg.content.push(ContentBlock::OpenAICompaction {
+            encrypted_content: "secret".into(),
+        });
         let prompt = history(&[msg]).unwrap();
         assert!(prompt.contains("call1") && prompt.contains("failed"));
         assert!(!prompt.contains("secret"));

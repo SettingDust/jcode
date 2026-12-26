@@ -32,13 +32,19 @@ pub(super) fn resolve(
         // Only the active provider's switching list, never the global catalog.
         anyhow::ensure!(
             !target.contains([':', '@'])
-                && isolated.available_models_for_switching().iter().any(|m| m == target),
+                && isolated
+                    .available_models_for_switching()
+                    .iter()
+                    .any(|m| m == target),
             "Compaction model is not available on the current provider"
         );
         isolated.set_model(target)?;
     }
     check_route()?;
-    anyhow::ensure!(isolated.model() == target, "Provider did not select the requested compaction model");
+    anyhow::ensure!(
+        isolated.model() == target,
+        "Provider did not select the requested compaction model"
+    );
     isolated.ensure_inference_ready()?;
     Ok(isolated)
 }
@@ -52,22 +58,52 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Provider for Fake {
-        async fn complete(&self, _: &[Message], _: &[crate::message::ToolDefinition], _: &str, _: Option<&str>) -> Result<crate::provider::EventStream> {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[crate::message::ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
             unreachable!()
         }
-        fn name(&self) -> &str {
-            if self.model() == "redirect" { "other" } else { "local" }
+        async fn complete_simple_with_usage(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+            Ok((
+                r#"{"P1":"detail","P2":"verification","P3":"partial","P4":"no push"}"#.into(),
+                Default::default(),
+            ))
         }
-        fn model(&self) -> String { self.0.lock().unwrap().clone() }
-        fn fork(&self) -> Arc<dyn Provider> { Arc::new(Self(Mutex::new(self.model()))) }
-        fn available_models(&self) -> Vec<&'static str> { vec!["small", "redirect", "ignored"] }
+        fn name(&self) -> &str {
+            if self.model() == "redirect" {
+                "other"
+            } else {
+                "local"
+            }
+        }
+        fn model(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self(Mutex::new(self.model())))
+        }
+        fn available_models(&self) -> Vec<&'static str> {
+            vec!["small", "redirect", "ignored"]
+        }
         fn set_model(&self, model: &str) -> Result<()> {
-            if model != "ignored" { *self.0.lock().unwrap() = model.into(); }
+            if model != "ignored" {
+                *self.0.lock().unwrap() = model.into();
+            }
             Ok(())
         }
     }
 
-    fn chat() -> Arc<dyn Provider> { Arc::new(Fake(Mutex::new("chat".into()))) }
+    fn chat() -> Arc<dyn Provider> {
+        Arc::new(Fake(Mutex::new("chat".into())))
+    }
 
     #[test]
     fn default_forks_chat() {
@@ -90,6 +126,44 @@ mod tests {
         for model in [" ", "unknown", "other:small", "redirect", "ignored"] {
             assert!(resolve(p.clone(), Some(model)).is_err());
             assert_eq!(p.model(), "chat");
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_replay_shadow_publish_and_stale_source() {
+        for (preview, edit) in [(true, false), (false, false), (false, true)] {
+            let mut manager = CompactionManager::new();
+            manager.compaction_config.strategy =
+                if preview { "shadow" } else { "hierarchical" }.into();
+            manager.compaction_config.keep_recent_turns = 2;
+            let mut history = vec![
+                Message::user(&"x".repeat(4096)),
+                Message::assistant_text("done"),
+                Message::user("next"),
+                Message::user("now"),
+            ];
+            manager.start_stage(&history, chat(), true).unwrap();
+            if edit {
+                history[0] = Message::user("different");
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while manager.pending_task.is_some() {
+                    tokio::task::yield_now().await;
+                    manager.check_and_apply_compaction_with(&history);
+                }
+            })
+            .await
+            .unwrap();
+            if preview || edit {
+                assert!(manager.persisted_state().is_none());
+            } else {
+                let state = manager.persisted_state().unwrap();
+                assert_eq!(state.compacted_count, 2);
+                assert!(state.summary_text.contains("no push"));
+                let mut restored = CompactionManager::new();
+                restored.restore_persisted_state(&state, history.len());
+                assert_eq!(restored.active_messages(&history).len(), 2);
+            }
         }
     }
 }

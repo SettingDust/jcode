@@ -4,7 +4,10 @@ use std::ops::Range;
 
 fn starts_turn(message: &Message) -> bool {
     message.role == Role::User
-        && !message.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        && !message
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
         && message.content.iter().any(|b| match b {
             ContentBlock::Text { text, .. } => {
                 let text = text.trim();
@@ -24,7 +27,7 @@ pub fn hierarchical_ranges(
 ) -> Vec<Range<usize>> {
     let mut cuts = Vec::new();
     let mut pending = HashSet::new();
-    let mut turns = 0;
+    let mut turns: usize = 0;
     for (i, message) in messages.iter().enumerate() {
         if starts_turn(message) {
             if turns > 0 && pending.is_empty() {
@@ -34,8 +37,12 @@ pub fn hierarchical_ranges(
         }
         for block in &message.content {
             match block {
-                ContentBlock::ToolUse { id, .. } => { pending.insert(id.as_str()); }
-                ContentBlock::ToolResult { tool_use_id, .. } => { pending.remove(tool_use_id.as_str()); }
+                ContentBlock::ToolUse { id, .. } => {
+                    pending.insert(id.as_str());
+                }
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    pending.remove(tool_use_id.as_str());
+                }
                 _ => {}
             }
         }
@@ -48,8 +55,14 @@ pub fn hierarchical_ranges(
     let mut ranges = Vec::new();
     let (mut start, mut end, mut used) = (0, 0, 0usize);
     for (cut, count) in cuts {
-        if count > limit { break; }
-        let cost = messages[end..cut].iter().map(message_char_count).sum::<usize>().div_ceil(CHARS_PER_TOKEN);
+        if count > limit {
+            break;
+        }
+        let cost = messages[end..cut]
+            .iter()
+            .map(message_char_count)
+            .sum::<usize>()
+            .div_ceil(CHARS_PER_TOKEN);
         if start < end && used.saturating_add(cost) > chunk_tokens {
             ranges.push(start..end);
             start = end;
@@ -58,7 +71,9 @@ pub fn hierarchical_ranges(
         used = used.saturating_add(cost);
         end = cut;
     }
-    if start < end { ranges.push(start..end); }
+    if start < end {
+        ranges.push(start..end);
+    }
     ranges
 }
 
@@ -68,7 +83,13 @@ mod tests {
 
     #[test]
     fn hierarchical_ranges_pack_whole_turns() {
-        let messages = [Message::user("first"), Message::assistant_text("answer"), Message::user("second"), Message::user("<system-reminder>internal</system-reminder>"), Message::user("last")];
+        let messages = [
+            Message::user("first"),
+            Message::assistant_text("answer"),
+            Message::user("second"),
+            Message::user("<system-reminder>internal</system-reminder>"),
+            Message::user("last"),
+        ];
         assert!(hierarchical_ranges(&[], 0, 0).is_empty());
         assert!(hierarchical_ranges(&messages, 1, 3).is_empty());
         assert_eq!(hierarchical_ranges(&messages, 1, 1), vec![0..2, 2..4]);
@@ -78,8 +99,19 @@ mod tests {
     #[test]
     fn hierarchical_ranges_protect_cross_turn_calls() {
         let mut call = Message::assistant_text("calling");
-        call.content[0] = ContentBlock::ToolUse { id: "a".into(), name: "read".into(), input: serde_json::json!({}), thought_signature: None };
-        let messages = [Message::user("first"), call, Message::user("interrupt"), Message::tool_result("a", "ok", false), Message::user("last")];
+        call.content[0] = ContentBlock::ToolUse {
+            id: "a".into(),
+            name: "read".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        };
+        let messages = [
+            Message::user("first"),
+            call,
+            Message::user("interrupt"),
+            Message::tool_result("a", "ok", false),
+            Message::user("last"),
+        ];
         assert!(hierarchical_ranges(&messages, 1, 2).is_empty());
         assert_eq!(hierarchical_ranges(&messages, 1, 1), vec![0..4]);
         assert_eq!(hierarchical_ranges(&messages, 0, 0), vec![0..4, 4..5]);

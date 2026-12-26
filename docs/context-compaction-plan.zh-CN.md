@@ -1,4 +1,19 @@
-# Jcode 分块与分级压缩方案（提案，尚未启用）
+# Jcode 分块与分级压缩方案（实验版，默认关闭）
+
+当前可用配置（以下其余章节为设计目标，非交付清单）：
+
+~~~toml
+[compaction]
+strategy = "shadow" # legacy 默认，shadow 预生成，hierarchical 发布
+# model = "当前供应商可切换的模型 ID"
+# merge_model = "合并模型 ID"
+chunk_tokens = 8192
+keep_recent_turns = 2
+target_ratio = 0.35
+summary_timeout_secs = 120
+~~~
+
+shadow 会产生摘要调用费用，到正式阈值或手动压缩仍走原策略。hierarchical 在约 50% 开始预生成，沿用原触发器和紧急策略。若已有原生密文，继续使用兼容路径。缓存为进程内，持久化复用原有单摘要状态，L2 为整段历史再汇总。当前会话可用 conversation_search 的 messages={"start":1,"end":10} 和 max_tokens=4096 查可用原文。编号与模型历史因过滤可能不一致，需核实来源。独立分支摘要存储、L3 和长期成本对比尚未完成。
 
 ## 建议先解决的问题
 
