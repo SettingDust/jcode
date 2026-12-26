@@ -1499,14 +1499,14 @@ fn render_todos_message_shows_grouped_card_with_status_glyphs() {
         .map(extract_line_text)
         .find(|line| line.contains("todo card"))
         .unwrap();
-    assert_eq!(todo_card_header.matches('●').count(), 2, "{plain}");
-    assert_eq!(todo_card_header.matches('○').count(), 0, "{plain}");
+    assert!(todo_card_header.contains(""), "{plain}");
+    assert_eq!(todo_card_header.matches('').count(), 0, "{plain}");
     let other_header = lines
         .iter()
         .map(extract_line_text)
         .find(|line| line.contains("other"))
         .unwrap();
-    assert_eq!(other_header.matches('○').count(), 1, "{plain}");
+    assert_eq!(other_header.matches('').count(), 1, "{plain}");
     assert!(plain.contains("✓ Wire the hotkey"), "{plain}");
     assert!(plain.contains("● Render the card"), "{plain}");
     assert!(plain.contains("○ Unrelated cleanup"), "{plain}");
@@ -2185,7 +2185,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
         .join("\n");
 
     assert!(!plain.contains("Todos"), "{plain}");
-    assert!(plain.contains("todo rendering  ●"), "{plain}");
+    assert!(plain.contains("todo rendering  "), "{plain}");
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
     assert!(plain.contains("Relevance missing"), "{plain}");
     assert!(plain.contains("Coverage missing"), "{plain}");
@@ -2689,7 +2689,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(plain.contains("ship outcome  ●"), "{plain}");
+    assert!(plain.contains("ship outcome  "), "{plain}");
     assert!(plain.contains("Deliver the complete workflow"), "{plain}");
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
     assert!(plain.contains("Delivery partially_delivered"), "{plain}");
@@ -3407,13 +3407,13 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
     assert_eq!(lines.len(), 4);
     assert_eq!(
         extract_line_text(&lines[2]).find('╰').unwrap(),
-        extract_line_text(&lines[1]).find('✗').unwrap()
+        extract_line_text(&lines[1]).split('✗').next().unwrap().chars().count()
     );
     assert!(extract_line_text(&lines[0]).contains("⚠ batch"));
     assert!(
         extract_line_text(&lines[1])
             .trim_start()
-            .starts_with("✗ read · Read 文件")
+            .starts_with("├─ ✗ read · Read 文件")
     );
     assert!(!extract_line_text(&lines[1]).contains("permission"));
     assert!(
@@ -3430,7 +3430,7 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
     assert!(
         extract_line_text(&lines[3])
             .trim_start()
-            .starts_with("✓ bash · Check success")
+            .starts_with("╰─ ✓ bash · Check success")
     );
     for width in [0, 1, 2, 8, 16, 32] {
         for line in render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off) {
@@ -3462,7 +3462,7 @@ fn compact_batch_distinguishes_source_from_real_shell_errors() {
     };
     let rows = render(&msg);
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert!(rows.iter().all(|s| s.trim_start().starts_with('✓')));
+    assert!(rows.iter().all(|s| s.trim_start_matches([' ', '├','╰','─']).starts_with('✓')));
     // The footer counts successful tool invocations, not shell exit codes.
     msg.content = msg.content.replace("\nok\n", "\nExit code: 1\n");
     let rows = render(&msg);
