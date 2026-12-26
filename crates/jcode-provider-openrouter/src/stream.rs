@@ -62,6 +62,7 @@ pub struct OpenRouterStream {
     service_tier: Option<String>,
     model: String,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
+    emitted_text: String,
     reasoning_buffer: String,
     finish_reason: Option<String>,
     message_end_emitted: bool,
@@ -97,6 +98,7 @@ impl OpenRouterStream {
             service_tier: None,
             model,
             provider_pin,
+            emitted_text: String::new(),
             reasoning_buffer: String::new(),
             finish_reason: None,
             message_end_emitted: false,
@@ -508,8 +510,19 @@ impl OpenRouterStream {
                         if let Some(content) = delta.get("content").and_then(|c| c.as_str())
                             && !content.is_empty()
                         {
-                            self.pending
-                                .push_back(StreamEvent::TextDelta(content.to_string()));
+                            // Only message snapshots repeat the full prefix. Identical
+                            // adjacent delta tokens must still be emitted verbatim.
+                            let text = if chunk.is_some() {
+                                content
+                            } else if self.emitted_text.starts_with(content) {
+                                "" // repeated or stale snapshot
+                            } else {
+                                content.strip_prefix(&self.emitted_text).unwrap_or(content)
+                            };
+                            if !text.is_empty() {
+                                self.emitted_text.push_str(text);
+                                self.pending.push_back(StreamEvent::TextDelta(text.to_owned()));
+                            }
                         }
 
                         // Tool calls

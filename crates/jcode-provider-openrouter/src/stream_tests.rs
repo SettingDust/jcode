@@ -13,6 +13,29 @@ fn drain_text(stream: &mut OpenRouterStream) -> String {
     text
 }
 
+#[test]
+fn message_snapshots_only_emit_new_text_after_repeated_deltas() {
+    let mut stream = test_stream();
+    stream.buffer.push_str(concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"哈\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"哈\"}}]}\n\n",
+        "data: {\"choices\":[{\"message\":{\"content\":\"哈哈\"}}]}\n\n",
+        "data: {\"choices\":[{\"message\":{\"content\":\"哈哈!\"}}]}\n\n",
+    ));
+    assert_eq!(drain_text(&mut stream), "哈哈!");
+}
+
+#[test]
+fn snapshot_only_stream_keeps_first_text_and_ignores_stale_prefixes() {
+    let mut stream = test_stream();
+    for text in ["hi", "hi there", "hi", "hi there"] {
+        stream.buffer.push_str(&format!(
+            "data: {{\"choices\":[{{\"message\":{{\"content\":\"{text}\"}}}}]}}\n\n"
+        ));
+    }
+    assert_eq!(drain_text(&mut stream), "hi there");
+}
+
 fn test_stream() -> OpenRouterStream {
     OpenRouterStream::new(
         futures::stream::empty(),
