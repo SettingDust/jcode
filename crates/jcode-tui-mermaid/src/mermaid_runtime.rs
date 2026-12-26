@@ -412,10 +412,21 @@ fn fast_picker() -> Picker {
 /// own font-size-correct `fast_picker()` as the base and only adopt the
 /// probe's *protocol* decision. Any probe failure leaves the env-based fast
 /// picker untouched.
-fn probe_picker() -> Picker {
+fn probe_picker(windows_sixel: bool) -> Picker {
     let mut picker = fast_picker();
     match Picker::from_query_stdio() {
         Ok(probed) => {
+            // Windows has no window_size pixel metrics. Only trust an actual
+            // CSI 16 t reply, never the probe's synthetic 10x20 fallback.
+            if windows_sixel {
+                if let Some(size) = measured_cell_size(probed.capabilities()) {
+                    #[allow(deprecated)]
+                    let mut measured = Picker::from_fontsize(size);
+                    measured.set_protocol_type(ProtocolType::Sixel);
+                    return measured;
+                }
+                return picker;
+            }
             let mut protocol = probed.protocol_type();
             if protocol == ProtocolType::Iterm2 && real_iterm2_without_opt_in() {
                 crate::log_info(
@@ -437,6 +448,15 @@ fn probe_picker() -> Picker {
         }
     }
     picker
+}
+
+fn measured_cell_size(caps: &[ratatui_image::picker::Capability]) -> Option<(u16, u16)> {
+    caps.iter().find_map(|cap| match cap {
+        ratatui_image::picker::Capability::CellSize(Some((w, h))) if *w > 0 && *h > 0 => {
+            Some((*w, *h))
+        }
+        _ => None,
+    })
 }
 
 /// Start loading the system font database on a background thread.
@@ -487,9 +507,13 @@ pub fn init_picker() {
             env_protocol,
             probe_override
         ));
+        let windows_sixel = cfg!(windows)
+            && env_protocol == Some(ProtocolType::Sixel)
+            && multiplexer == Multiplexer::None
+            && probe_override != Some(false);
         let mut picker = match mode {
-            PickerInitMode::Fast => fast_picker(),
-            PickerInitMode::Probe => probe_picker(),
+            PickerInitMode::Fast if !windows_sixel => fast_picker(),
+            _ => probe_picker(windows_sixel),
         };
         apply_multiplexer_protocol_limits(&mut picker, multiplexer);
         Some(picker)

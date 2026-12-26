@@ -415,3 +415,14 @@ fn native_image_capability_respects_scoped_test_override() {
         assert!(native_image_protocol_available());
     });
 }
+
+#[test]
+fn windows_sixel_requires_explicit_nonzero_cell_metrics() {
+    use ratatui_image::picker::Capability::CellSize;
+    assert_eq!(measured_cell_size(&[]), None);
+    assert_eq!(measured_cell_size(&[CellSize(None)]), None);
+    assert_eq!(measured_cell_size(&[CellSize(Some((8, 0)))]), None);
+    let cell = measured_cell_size(&[CellSize(Some((10, 21)))]).unwrap();
+    assert_eq!(cell, (10, 21));
+    assert_eq!(222_u16.div_ceil(cell.1), 11);
+}
