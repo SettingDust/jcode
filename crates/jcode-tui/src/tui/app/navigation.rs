@@ -1706,10 +1706,15 @@ impl App {
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
             && let Some((index, group)) = crate::tui::ui::tool_fold_target(mouse.column, mouse.row)
             && let Some(msg) = self.display_messages.get(index)
-            && let Some(key) = crate::tui::ui::prepare::tool_fold::key(msg, index, group)
+            && let Some((key, child)) = {
+                let child = crate::tui::ui::tool_fold_child(mouse.column, mouse.row);
+                crate::tui::ui::prepare::tool_fold::target_key(msg, index, group, child)
+                    .map(|key| (key, child))
+            }
         {
             if self.expanded_tools.remove(&key) {
                 if let Some((owner, offset)) = self.tool_fold_pause
+                    && child.is_none()
                     && (owner == index || group)
                     && self.scroll_offset == offset
                 {
@@ -1718,7 +1723,9 @@ impl App {
             } else {
                 // A large result used to scroll the header off screen on click.
                 let rows = crate::tui::ui::rows_below_fold(mouse.row);
-                let long = if group {
+                let long = if child.is_some() {
+                    false
+                } else if group {
                     let tail = &self.display_messages[index..];
                     let count = crate::tui::ui::prepare::tool_fold::run_len(tail);
                     tail[..count]

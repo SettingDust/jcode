@@ -93,6 +93,7 @@ struct RegistryHost {
 struct Dispatch {
     started: usize,
     names: Vec<String>,
+    activity: Vec<Option<(&'static str, u64)>>,
     completed: usize,
     stopped: bool,
     pending_bash: BTreeMap<usize, String>,
@@ -178,6 +179,7 @@ impl Host for RegistryHost {
                 }
                 // Record dispatch order, never arguments or tool results.
                 if state.names.len() < 32 {
+                    state.activity.push(None);
                     state.names.push(if name.len() <= 128 {
                         name.clone()
                     } else {
@@ -192,6 +194,7 @@ impl Host for RegistryHost {
                 received: false,
             };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
+            let started_at = Instant::now();
             let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
             let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
             let promoted = dispatch
@@ -199,6 +202,19 @@ impl Host for RegistryHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .pending_bash
                 .contains_key(&n);
+            if n <= 32 {
+                let status = if promoted {
+                    "background"
+                } else if result.is_err() {
+                    "error"
+                } else {
+                    "returned"
+                };
+                let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = state.activity.get_mut(n - 1) {
+                    *slot = Some((status, started_at.elapsed().as_millis() as u64));
+                }
+            }
             let reply = match result {
                 Ok(_) if promoted => Err("Bash result pending. Do not rerun the command.".into()),
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
@@ -384,7 +400,7 @@ impl Tool for CodemodeTool {
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let (uncertain, pending, names, started) = {
+        let (uncertain, pending, names, activity, started) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
@@ -392,6 +408,7 @@ impl Tool for CodemodeTool {
                 uncertain,
                 std::mem::take(&mut state.pending_bash),
                 std::mem::take(&mut state.names),
+                std::mem::take(&mut state.activity),
                 state.started,
             )
         };
@@ -410,7 +427,7 @@ impl Tool for CodemodeTool {
         // ToolDone and restored history both carry the output text.
         let with_calls = |mut report: ToolOutput| {
             if !names.is_empty() {
-                let calls = json!({"names": names, "total": started});
+                let calls = json!({"names": names, "total": started, "activity": activity});
                 report.output.push_str(&format!("\n[codemode calls] {calls}"));
             }
             report

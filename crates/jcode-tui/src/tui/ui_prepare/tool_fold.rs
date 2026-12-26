@@ -114,6 +114,8 @@ mod codemode_fold_tests;
 #[derive(serde::Deserialize)]
 struct Calls {
     names: Vec<String>,
+    #[serde(default)]
+    activity: Vec<Option<(String, u64)>>,
     total: usize,
 }
 
@@ -129,13 +131,55 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
     Some((body, calls))
 }
 
+pub(crate) fn child_header(text: &str) -> Option<usize> {
+    let text = text.trim_start();
+    let text = text.strip_prefix("├─ ").or_else(|| text.strip_prefix("└─ "))?;
+    let text = text.strip_prefix(FOLD_OPEN).or_else(|| text.strip_prefix(FOLD_CLOSED))?;
+    let (number, _) = text.strip_prefix(" #")?.split_once(' ')?;
+    let n = number.parse::<usize>().ok()?;
+    (1..=32).contains(&n).then(|| n - 1)
+}
+
+fn child_key(index: usize, id: &str, child: usize) -> (String, bool) {
+    (format!("child:{index}:{child}:{id}"), false)
+}
+
+pub(crate) fn target_key(
+    msg: &DisplayMessage, index: usize, group: bool, child: Option<usize>,
+) -> Option<(String, bool)> {
+    let Some(child) = child else { return key(msg, index, group) };
+    let tc = msg.tool_data.as_ref()?;
+    if group || tools_ui::canonical_tool_name(&tc.name) != "codemode" {
+        return None;
+    }
+    let (_, calls) = codemode_calls(&msg.content)?;
+    calls.names.get(child)?;
+    Some(child_key(index, &tc.id, child))
+}
+
 impl Calls {
-    fn rows(&self) -> impl Iterator<Item = String> + '_ {
+    fn rows(&self, expanded: impl Fn(usize) -> bool) -> Vec<String> {
+        let mut rows = Vec::new();
+        for (i, name) in self.names.iter().enumerate() {
+            let last = i + 1 == self.total;
+            let branch = if last { "└─" } else { "├─" };
+            let open = expanded(i);
+            let arrow = if open { FOLD_OPEN } else { FOLD_CLOSED };
+            rows.push(format!("    {branch} {arrow} #{} {} {name}", i + 1, icon(name)));
+            if open {
+                let stem = if last { " " } else { "│" };
+                let detail = match self.activity.get(i).and_then(Option::as_ref) {
+                    Some((status, ms)) => format!("{status} · {ms} ms"),
+                    None => "dispatched · timing unavailable".into(),
+                };
+                rows.push(format!("    {stem}    └─ {detail}"));
+            }
+        }
         let more = self.total - self.names.len();
-        self.names.iter().enumerate().map(|(i, name)| {
-            let branch = if i + 1 == self.total { "└─" } else { "├─" };
-            format!("    {branch} {} {name}", icon(name))
-        }).chain((more > 0).then(|| format!("    └─ +{more} more")))
+        if more > 0 {
+            rows.push(format!("    └─ +{more} more"));
+        }
+        rows
     }
 }
 
@@ -236,19 +280,18 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         ),
     );
     if details {
-        // Keep children inside the parent message so its fold key and hit area
-        // continue to cover the entire result, including nested calls.
+        // Child folds share the parent message boundary.
         let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
             .then(|| codemode_calls(&msg.content))
             .flatten();
         let content: &str = if let Some((body, calls)) = calls {
-            for text in calls.rows() {
+            for text in calls.rows(|child| open.contains(&child_key(i, &tc.id, child))) {
                 row(acc, ctx.width, text);
             }
             if tools_ui::ToolStatus::new(Some(tc), body).failed() {
                 let mut result = msg.clone();
                 result.content = body.to_owned();
-                for line in messages::render_tool_message(&result, ctx.width, ctx.diff_mode) {
+                for line in messages::render_tool_message_with_status(&result, ctx.width, ctx.diff_mode, &tools_ui::ToolStatus::new(Some(tc),body)) {
                     acc.push_auto(line);
                 }
                 return true;

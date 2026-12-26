@@ -788,9 +788,16 @@ async fn script_composes_registry_tools() {
     assert!(out.output.contains("console:\nrows 3"), "{}", out.output);
     assert!(out.output.contains("[4 tool calls"), "{}", out.output);
     let (_, calls) = out.output.rsplit_once("\n[codemode calls] ").unwrap();
-    assert_eq!(serde_json::from_str::<Value>(calls).unwrap(), json!({
-        "names": ["lookup", "lookup", "lookup", "shout"], "total": 4
-    }));
+    let calls = serde_json::from_str::<Value>(calls).unwrap();
+    assert_eq!(calls["names"], json!(["lookup", "lookup", "lookup", "shout"]));
+    assert_eq!(calls["total"], 4);
+    let activity = calls["activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 4);
+    for entry in activity {
+        assert_eq!(entry[0], "returned");
+        assert!(entry[1].is_u64());
+        assert_eq!(entry.as_array().unwrap().len(), 2);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
