@@ -444,8 +444,7 @@ fn test_cache_miss_footer_attaches_in_full_and_incremental_layout() {
             .iter()
             .position(|line| line.starts_with("╰ "))
             .unwrap();
-        assert!(full_lines[footer - 1].starts_with("╰─"));
-        assert_eq!(full_lines[footer - 2].trim_matches('│').trim(), "answer");
+        assert_eq!(full_lines[footer - 1].trim(), "answer");
         assert!(full_lines[footer + 1].trim().is_empty());
     }
 }

@@ -3,7 +3,7 @@ fn tool_fold_frame_opens_group_then_result() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let _guard = scroll_render_test_lock();
     let mut app = create_test_app();
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 36)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 60)).unwrap();
     let result = |id: &str| {
         DisplayMessage::tool(
             format!("output-{id}"),
@@ -63,7 +63,7 @@ fn tool_fold_frame_opens_group_then_result() {
     };
     let (col, row) = {
         let buf = terminal.backend().buffer();
-        (0..36)
+        (0..60)
             .find_map(|y| {
                 (0..100)
                     .find(|&x| buf[(x, y)].symbol() == "\u{eab6}")

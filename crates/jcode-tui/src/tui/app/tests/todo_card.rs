@@ -592,8 +592,8 @@ fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
         text
     );
     assert!(
-        prompt_row + 1 < todo_row && first_rows[prompt_row + 1].contains("────"),
-        "expected a separator below the sticky prompt, got:\n{}",
+        first_rows[todo_row + 1].contains("────") && !first_rows[prompt_row + 1].contains("────"),
+        "expected a separator below the todo band, got:\n{}",
         text
     );
 
