@@ -146,6 +146,36 @@ fn test_prefix_reuse_tail_edit_matches_full_build() {
     assert_prepared_equivalent(&reuse, &full, "tail_edit");
 }
 
+#[test]
+fn consecutive_assistant_frame_preserves_copy_and_cache_boundaries() {
+    use super::super::prepare::{build_body_from_base, prepare_body};
+    let mut state = TestState {
+        display_messages: vec![DisplayMessage::assistant("first paragraph")],
+        ..Default::default()
+    };
+    let first = Arc::new(prepare_body(&state, 32, false));
+    state.display_messages.push(DisplayMessage::assistant(
+        "second paragraph with enough words to wrap",
+    ));
+    let (grown, _) = build_body_from_base(&state, 32, first.clone(), 1, 0, 2);
+    let full = prepare_body(&state, 32, false);
+    assert_prepared_equivalent(&grown, &full, "assistant append");
+    let rows: Vec<_> = grown.wrapped_lines.iter().map(line_to_plain).collect();
+    assert_eq!(rows.iter().filter(|s| s.contains('╭')).count(), 1);
+    assert_eq!(rows.iter().filter(|s| s.contains('╰')).count(), 1);
+    assert_eq!(grown.message_boundaries.len(), 2);
+    let seam = grown.message_boundaries[0].wrapped_len - 1;
+    assert_eq!(grown.wrapped_copy_offsets[seam], 2);
+    let raw = grown.raw_plain_lines.join("\n");
+    assert!(raw.contains("first paragraph"));
+    assert!(raw.contains("second paragraph"));
+    assert!(!raw.contains(['│', '╭', '╰']));
+
+    state.display_messages.pop();
+    let (short, _) = build_body_from_base(&state, 32, grown, 2, 0, 1);
+    assert_prepared_equivalent(&short, &first, "assistant truncation");
+}
+
 /// Pure append still matches a full build (k == prev_count path).
 #[test]
 fn test_prefix_reuse_append_matches_full_build() {

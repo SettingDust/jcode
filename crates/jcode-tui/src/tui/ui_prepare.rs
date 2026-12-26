@@ -1170,6 +1170,7 @@ pub(super) fn build_body_from_base(
     if app.tool_folds().is_some() {
         k = tool_fold::rewind(messages, k);
     }
+    k = assistant_frame_cut(&prev, messages, k);
     // Prepend (suffix) reuse: when older compacted history is loaded in, the
     // new transcript is `new head + unchanged old messages`, so the prefix
     // match above collapses (the compacted-history marker at index 0 changes
@@ -1179,9 +1180,13 @@ pub(super) fn build_body_from_base(
     // Instead, when a message suffix still matches, render only the new head
     // and stitch the prepared suffix below it.
     let base_msgs = prev.message_boundaries.len();
-    let s = matching_suffix_len(prev.as_ref(), messages)
+    let mut s = matching_suffix_len(prev.as_ref(), messages)
         .min(base_msgs.saturating_sub(1))
         .min(msg_count.saturating_sub(1));
+    // A cached assistant suffix may lack its own top border.
+    while s > k && messages[msg_count - s].effective_role() == "assistant" {
+        s -= 1;
+    }
     if s > k && !(app.tool_folds().is_some() && tool_fold::candidate(&messages[msg_count - s])) {
         let drop_msgs = base_msgs - s;
         let head_count = msg_count - s;
@@ -1414,6 +1419,26 @@ impl BodyAcc {
     }
 }
 
+// A shared frame's interior separator has a rail offset, unlike a closed
+// bottom border. Rebuild the run if the new or old cut crosses such a frame.
+fn assistant_frame_cut(base: &PreparedMessages, messages: &[DisplayMessage], mut k: usize) -> usize {
+    let assistant = |msg: &DisplayMessage| msg.effective_role() == "assistant";
+    if k == 0 || !assistant(&messages[k - 1]) {
+        return k;
+    }
+    let joined = base.message_boundaries[k - 1]
+        .wrapped_len
+        .checked_sub(1)
+        .and_then(|row| base.wrapped_copy_offsets.get(row))
+        == Some(&2);
+    if joined || messages.get(k).is_some_and(assistant) {
+        while k > 0 && assistant(&messages[k - 1]) {
+            k -= 1;
+        }
+    }
+    k
+}
+
 pub(super) fn prepare_body_incremental(
     app: &dyn TuiState,
     width: u16,
@@ -1421,6 +1446,11 @@ pub(super) fn prepare_body_incremental(
     prev_msg_count: usize,
 ) -> Arc<PreparedMessages> {
     let messages = app.display_messages();
+    let cut = assistant_frame_cut(&prev, messages, prev_msg_count);
+    if cut < prev_msg_count {
+        truncate_prepared_to_boundary(Arc::make_mut(&mut prev), cut);
+    }
+    let prev_msg_count = cut;
     let new_messages = &messages[prev_msg_count..];
     if new_messages.is_empty() {
         return prev;
