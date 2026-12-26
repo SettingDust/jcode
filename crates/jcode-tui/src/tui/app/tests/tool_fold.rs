@@ -103,7 +103,7 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "read +1");
     assert!(!render_and_snap(&app, &mut terminal).contains("output-beta"));
     assert_eq!(app.display_messages.last().unwrap().content, "output-beta");
-    app.push_display_message(DisplayMessage::system("separator"));
+    app.push_display_message(DisplayMessage::assistant("separator"));
     long.tool_data.as_mut().unwrap().intent = Some("Long details".into());
     app.push_display_message(long);
     render_and_snap(&app, &mut terminal);
@@ -131,4 +131,49 @@ fn tool_fold_frame_opens_group_then_result() {
         opened.contains("Check sources") && opened.matches("Public answer").count() == 1,
         "{opened}"
     );
+    // History snapshots include assistant tool names; live events do not.
+    let mut edit = result("duplicate");
+    let tc = edit.tool_data.as_mut().unwrap();
+    tc.name = "edit".into();
+    tc.intent = Some("change source".into());
+    tc.input = serde_json::json!({"file_path":"fold.txt","old_string":"beforeXYZ","new_string":"afterXYZ"});
+    edit.content = "Edited fold.txt".into();
+    app.diff_mode = crate::config::DiffDisplayMode::Inline;
+    app.display_messages = vec![
+        DisplayMessage::user("start here"),
+        result("duplicate"),
+        DisplayMessage::system("reconnected now"),
+        DisplayMessage::assistant(jcode_tui_markdown::reasoning_line_markup("First plan"))
+            .with_tool_calls(vec!["edit".into()]),
+        edit,
+        DisplayMessage::assistant(format!("{markup}\nReply visible")),
+        result("separate"),
+    ];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    let restored = render_and_snap(&app, &mut terminal);
+    assert_eq!(restored.matches('\u{eab6}').count(), 2, "{restored}");
+    assert!(
+        restored.contains("Reply visible")
+            && !restored.contains("fold.txt")
+            && !restored.contains("reconnected now")
+    );
+    click(&mut app, &terminal, "read +1");
+    let rows = render_and_snap(&app, &mut terminal);
+    assert!(
+        rows.contains("reconnected now")
+            && rows.contains("fold.txt")
+            && rows.contains("First plan")
+            && rows.contains("Check sources"),
+        "{rows}"
+    );
+    click(&mut app, &terminal, "fold.txt");
+    let diff = render_and_snap(&app, &mut terminal);
+    assert!(
+        diff.contains("afterXYZ") && !diff.contains("output-duplicate"),
+        "{diff}"
+    );
+    click(&mut app, &terminal, "read +1");
+    let closed = render_and_snap(&app, &mut terminal);
+    assert!(!closed.contains("afterXYZ") && closed.contains("Reply visible"));
 }

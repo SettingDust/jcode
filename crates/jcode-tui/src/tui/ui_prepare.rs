@@ -1174,9 +1174,7 @@ pub(super) fn build_body_from_base(
     // A new or changed result can change the preceding group's header/count.
     let mut k = k;
     if app.tool_folds().is_some() {
-        while k > 0 && tool_fold::candidate(&messages[k - 1]) {
-            k -= 1;
-        }
+        k = tool_fold::rewind(messages, k);
     }
     // Prepend (suffix) reuse: when older compacted history is loaded in, the
     // new transcript is `new head + unchanged old messages`, so the prefix

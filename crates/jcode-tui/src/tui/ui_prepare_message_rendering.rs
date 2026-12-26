@@ -21,14 +21,15 @@ pub(super) fn render_message_into(
     let folded = tool_fold::render(ctx, acc, msg_global_idx);
     let answer = folded.then(|| tool_fold::answer(msg)).flatten();
     if (folded && answer.is_none())
-        || super::super::messages::is_swarm_await_started(msg)
-        || super::super::messages::is_routine_swarm_await_result(msg)
-        || (role == "tool"
-            && crate::config::config().display.pin_todos
-            && msg
-                .tool_data
-                .as_ref()
-                .is_some_and(|tool| tools_ui::canonical_tool_name(&tool.name) == "todo"))
+        || (!acc.tool_run.1
+            && (super::super::messages::is_swarm_await_started(msg)
+                || super::super::messages::is_routine_swarm_await_result(msg)
+                || (role == "tool"
+                    && crate::config::config().display.pin_todos
+                    && msg
+                        .tool_data
+                        .as_ref()
+                        .is_some_and(|tool| tools_ui::canonical_tool_name(&tool.name) == "todo"))))
     {
         // Hidden messages still occupy a position in the transcript cache.
         // Without this zero-length boundary, incremental updates compare later

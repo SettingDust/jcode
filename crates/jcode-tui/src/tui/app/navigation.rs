@@ -1718,10 +1718,24 @@ impl App {
             } else {
                 // A large result used to scroll the header off screen on click.
                 let rows = crate::tui::ui::rows_below_fold(mouse.row);
-                if (!group || msg.effective_role() != "tool")
-                    && !self.auto_scroll_paused
-                    && msg.content.lines().take(rows + 1).count() > rows
-                {
+                let long = if group {
+                    let tail = &self.display_messages[index..];
+                    let count = crate::tui::ui::prepare::tool_fold::run_len(tail);
+                    tail[..count]
+                        .iter()
+                        .map(|item| {
+                            if item.effective_role() == "tool" {
+                                1
+                            } else {
+                                item.content.lines().take(rows + 1).count().max(1)
+                            }
+                        })
+                        .sum::<usize>()
+                        > rows
+                } else {
+                    msg.content.lines().take(rows + 1).count() > rows
+                };
+                if !self.auto_scroll_paused && long {
                     self.scroll_offset = crate::tui::ui::last_resolved_chat_scroll();
                     self.tool_fold_pause = Some((index, self.scroll_offset));
                     self.auto_scroll_paused = true;

@@ -48,13 +48,17 @@ pub(super) fn refresh(
             }
             // Anchors and card insertion/removal can move subsequent rows.
             // Let the existing tail builder regenerate all affected indexes.
-            if ctx.anchored_images.by_tool.contains_key(&tool.id)
+            if app.tool_folds().is_some()
+                || ctx.anchored_images.by_tool.contains_key(&tool.id)
                 || !refresh_tool(&mut body, &ctx, msg, index)
             {
                 keep = index;
                 break;
             }
         }
+    }
+    if app.tool_folds().is_some() && (keep < base.msg_count || keep < messages.len()) {
+        keep = tool_fold::rewind(messages, keep);
     }
     if keep < base.msg_count {
         truncate_prepared_to_boundary(Arc::make_mut(&mut body), keep);
