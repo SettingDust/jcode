@@ -29,6 +29,16 @@ fn scrolled_header_rule_reserves_one_row_without_hiding_the_transcript() {
 }
 
 #[test]
+fn sticky_rule_counts_once_after_pinned_todos() {
+    use super::prompt_preview::top_band_height;
+
+    assert_eq!(top_band_height(2, 3, 80, 7), 6);
+    assert_eq!(top_band_height(2, 0, 80, 7), 3);
+    assert_eq!(top_band_height(2, 3, 80, 6), 5);
+    assert_eq!(top_band_height(0, 3, 80, 7), 3);
+}
+
+#[test]
 fn ctrl_l_preview_measurement_ignores_global_prompt_number_width() {
     let prompts = vec!["x".repeat(16).into()];
     assert_eq!(

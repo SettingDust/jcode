@@ -265,33 +265,30 @@ pub(super) fn draw_messages(
     } else {
         0u16
     };
-    let pinned_todo_lines = pinned_todo_band.len() as u16;
-    let prompt_preview_lines = prompt_preview::preview_band_height(
+    // Keep the rule in the measured band for scrolling and copy mapping,
+    // but place todo rows immediately after the prompt, before the rule.
+    let pinned_todo_lines = pinned_todo_band_rows;
+    let todo_y = render_area.y.saturating_add(preview_rows);
+    let top_band_lines = prompt_preview::top_band_height(
         preview_rows,
+        pinned_todo_lines,
         text_render_area.width,
-        render_area.height.saturating_sub(pinned_todo_lines),
+        render_area.height,
     );
     publish_pinned_todo_scroll((pinned_todo_band_rows > 0).then(|| Rect {
         x: text_render_area.x,
-        y: render_area.y.saturating_add(prompt_preview_lines),
+        y: todo_y,
         width: text_render_area.width,
         height: pinned_todo_band_rows,
     }));
     set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
         Rect {
             x: text_render_area.x,
-            y: render_area
-                .y
-                .saturating_add(prompt_preview_lines)
-                .saturating_add(line as u16),
+            y: todo_y.saturating_add(line as u16),
             width: text_render_area.width,
             height: 1,
         }
     }));
-    // Total synthetic rows reserved at the top of the viewport (previous-prompt
-    // preview first, then the todo band, then transcript content).
-    let top_band_lines = pinned_todo_lines + prompt_preview_lines;
-
     let content_area = Rect {
         x: text_render_area.x,
         y: render_area.y.saturating_add(top_band_lines),
@@ -1156,7 +1153,7 @@ pub(super) fn draw_messages(
     if pinned_todo_lines > 0 {
         let band_area = Rect {
             x: content_area.x,
-            y: render_area.y.saturating_add(prompt_preview_lines),
+            y: todo_y,
             width: content_area.width,
             height: pinned_todo_lines.min(render_area.height),
         };
@@ -1237,10 +1234,10 @@ pub(super) fn draw_messages(
         }
     }
 
-    if prompt_preview_lines > preview_rows {
+    if top_band_lines > preview_rows + pinned_todo_lines {
         let rule = Rect::new(
             content_area.x,
-            render_area.y.saturating_add(preview_rows),
+            todo_y.saturating_add(pinned_todo_lines),
             content_area.width.saturating_sub(1),
             1,
         );

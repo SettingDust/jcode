@@ -201,6 +201,10 @@ pub(super) fn preview_band_height(rows: u16, width: u16, available: u16) -> u16 
     rows + u16::from(rows > 0 && width > 1 && available.saturating_sub(rows) >= 2)
 }
 
+pub(super) fn top_band_height(rows: u16, todos: u16, width: u16, height: u16) -> u16 {
+    todos + preview_band_height(rows, width, height.saturating_sub(todos))
+}
+
 pub(super) fn compute_max_scroll_with_prompt_preview(
     total_lines: usize,
     wrapped_user_prompt_starts: &[usize],
@@ -228,9 +232,8 @@ pub(super) fn compute_max_scroll_with_prompt_preview(
         } else {
             0
         };
-        let available = area.height.saturating_sub(pinned_todo_lines);
-        let band = preview_band_height(prompt_preview_lines, area.width, available);
-        let content_height = available.saturating_sub(band) as usize;
+        let band = top_band_height(prompt_preview_lines, pinned_todo_lines, area.width, area.height);
+        let content_height = area.height.saturating_sub(band) as usize;
         let adjusted = total_lines.saturating_sub(content_height);
         if adjusted == max_scroll {
             break;
