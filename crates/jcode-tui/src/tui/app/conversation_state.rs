@@ -28,6 +28,7 @@ impl App {
 
     pub(super) fn format_compaction_strategy_label(trigger: &str) -> &'static str {
         match trigger {
+            _ if trigger.starts_with("hierarchical") => "hierarchical",
             "manual" => "manual",
             "proactive" => "proactive",
             "semantic" => "semantic",
@@ -105,8 +106,14 @@ impl App {
         // simply omitted, and with no counts at all the message count is used.
         match (event.pre_tokens, event.post_tokens) {
             (Some(pre), Some(post)) => {
+                let net = if pre > 0 {
+                    let saved = i128::from(pre) - i128::from(post);
+                    format!(", net reclaimed {:.1}%", saved as f64 / pre as f64 * 100.0)
+                } else {
+                    String::new()
+                };
                 format!(
-                    "📦 Compacted ({strategy}): {} → {}",
+                    "📦 Compacted ({strategy}): {} → {}{net}",
                     usage(pre),
                     usage(post)
                 )
@@ -892,18 +899,27 @@ mod tests {
             assert_eq!(
                 App::format_compaction_complete_message(&event, 200_000),
                 format!(
-                    "📦 Compacted ({method}): ~180,000 tokens (90.0%) → ~40,000 tokens (20.0%)"
+                    "📦 Compacted ({method}): ~180,000 tokens (90.0%) → ~40,000 tokens (20.0%), net reclaimed 77.8%"
                 )
             );
         }
-        event.trigger = "hard_compact".to_string();
+        event.trigger = "hierarchical:reactive".to_string();
         assert_eq!(
-            App::format_compaction_complete_message(&event, 200_000),
-            "📦 Compacted (emergency): ~180,000 tokens (90.0%) → ~40,000 tokens (20.0%)"
+            App::format_compaction_started_message(&event.trigger),
+            "📦 Compacting context (hierarchical)"
         );
         assert_eq!(
             App::format_compaction_complete_message(&event, 0),
-            "📦 Compacted (emergency): ~180,000 tokens → ~40,000 tokens"
+            "📦 Compacted (hierarchical): ~180,000 tokens → ~40,000 tokens, net reclaimed 77.8%"
+        );
+        event.trigger = "hard_compact".to_string();
+        assert_eq!(
+            App::format_compaction_complete_message(&event, 200_000),
+            "📦 Compacted (emergency): ~180,000 tokens (90.0%) → ~40,000 tokens (20.0%), net reclaimed 77.8%"
+        );
+        assert_eq!(
+            App::format_compaction_complete_message(&event, 0),
+            "📦 Compacted (emergency): ~180,000 tokens → ~40,000 tokens, net reclaimed 77.8%"
         );
         event.pre_tokens = None;
         event.post_tokens = None;
