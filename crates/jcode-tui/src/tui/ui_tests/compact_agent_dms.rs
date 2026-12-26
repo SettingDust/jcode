@@ -192,7 +192,7 @@ fn compact_dm_single_and_group_have_only_one_total_and_badge() {
         assert_eq!(
             rows[0].trim(),
             format!(
-                "{label} · {icons} · {} ⊞",
+                "{label} · {icons} · {} ",
                 crate::util::format_approx_token_count(total)
             )
         );
@@ -231,7 +231,7 @@ fn compact_dm_prepend_merges_with_existing_first_dm() {
     let rows = token_rows(&body);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].matches(" tok").count(), 1);
-    assert_eq!(rows[0].matches('⊞').count(), 1);
+    assert_eq!(rows[0].matches('').count(), 1);
     assert!(rows[0].contains("DMs ·"));
     assert!(rows[0].contains(crate::id::session_icon("fox")));
     assert!(rows[0].contains(crate::id::session_icon("sheep")));
@@ -253,7 +253,7 @@ fn compact_dm_consecutive_append_matches_full_prepare() {
         let rows = token_rows(&body);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].matches(" tok").count(), 1);
-        assert_eq!(rows[0].matches('⊞').count(), 1);
+        assert_eq!(rows[0].matches('').count(), 1);
         assert!(rows[0].contains("DMs ·"));
         assert!(rows[0].contains(crate::id::session_icon(sender)));
         assert!(!wrapped_row_texts(&body).join("\n").contains("private"));

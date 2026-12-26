@@ -91,15 +91,15 @@ pub fn status_glyph(status: &str, spinner_frame: usize) -> &'static str {
 /// dedicated swarm strip retains animated status glyphs for live motion.
 fn card_status_glyph(status: &str) -> &'static str {
     match status {
-        "running" | "streaming" | "thinking" => "●",
-        "completed" | "done" => "✓",
-        "ready" => "•",
-        "waiting" => "◷",
-        "blocked" | "waiting_network" => "⏸",
-        "failed" | "crashed" => "✗",
-        "stopped" => "◼",
-        "spawned" => "·",
-        _ => "•",
+        "running" | "streaming" | "thinking" => "",
+        "completed" | "done" => "",
+        "ready" => "",
+        "waiting" => "",
+        "blocked" | "waiting_network" => "",
+        "failed" | "crashed" => "",
+        "stopped" => "",
+        "spawned" => "",
+        _ => "",
     }
 }
 
@@ -384,7 +384,7 @@ pub fn render_swarm_chat_cards(members: &[GalleryMember], width: usize) -> Vec<L
     for member in sort_members_for_display(members) {
         let accent = status_accent(&member.status);
         let lead = format!(
-            "    {} {} ",
+            "{} {} ",
             member.icon.as_deref().unwrap_or("🐝"),
             card_status_glyph(&member.status)
         );

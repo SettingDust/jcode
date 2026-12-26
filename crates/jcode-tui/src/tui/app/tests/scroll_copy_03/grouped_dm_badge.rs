@@ -31,7 +31,7 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
     let mut badges = Vec::new();
     for row in 0..area.height {
         for col in 0..area.width {
-            if buffer[(col, row)].symbol() == "⊞" {
+            if buffer[(col, row)].symbol() == "" {
                 badges.push((col, row));
             }
         }
@@ -70,7 +70,7 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
     let mut collapse_badges = Vec::new();
     for row in 0..area.height {
         for col in 0..area.width {
-            if buffer[(col, row)].symbol() == "⊟" {
+            if buffer[(col, row)].symbol() == "" {
                 collapse_badges.push((col, row));
             }
         }
@@ -91,12 +91,12 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
         !collapsed_again.contains("private agent message"),
         "{collapsed_again}"
     );
-    assert_eq!(collapsed_again.matches('⊞').count(), 1, "{collapsed_again}");
+    assert_eq!(collapsed_again.matches('').count(), 1, "{collapsed_again}");
 }
 
 /// End-to-end: a swarm notification carrying a sender-provided tldr renders
-/// collapsed (shared token row + `⊞` badge, body hidden) through a REAL draw,
-/// and a left click on the badge expands it in place (body visible, `⊟`
+/// collapsed (shared token row + `` badge, body hidden) through a REAL draw,
+/// and a left click on the badge expands it in place (body visible, ``
 /// badge). Exercises the full path: collapsible encoding -> body render ->
 /// live copy-viewport snapshot -> `swarm_expand_target_from_screen` ->
 /// `toggle_swarm_message_expand`.
@@ -129,7 +129,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         "collapsed DM must show only token usage:\n{collapsed}"
     );
     assert!(
-        collapsed.contains("⊞"),
+        collapsed.contains(""),
         "collapsed card must show the expand badge:\n{collapsed}"
     );
     assert!(
@@ -146,7 +146,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         for col in 0..area.width {
             line.push_str(buf[(col, row)].symbol());
         }
-        if let Some(byte) = line.find("⊞") {
+        if let Some(byte) = line.find("") {
             let col = line[..byte].chars().count() as u16;
             badge = Some((col, row));
             break 'rows;
@@ -195,7 +195,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         "expanded card must show the body:\n{expanded}"
     );
     assert!(
-        expanded.contains("⊟"),
+        expanded.contains(""),
         "expanded card must show the collapse badge:\n{expanded}"
     );
 
@@ -208,7 +208,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         for col in 0..area.width {
             line.push_str(buf[(col, row)].symbol());
         }
-        if let Some(byte) = line.find("⊟") {
+        if let Some(byte) = line.find("") {
             let col = line[..byte].chars().count() as u16;
             collapse_badge = Some((col, row));
             break 'rows2;

@@ -470,7 +470,7 @@ fn chat_card_is_stable_while_live_card_shows_details() {
     let all = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
     assert_eq!(lines.len(), 1, "chat summary must remain one line: {all}");
     assert!(
-        all.contains("🦕 ● reviewer"),
+        all.contains("🦕  reviewer"),
         "assigned agent emoji missing: {all}"
     );
     assert!(
@@ -542,7 +542,7 @@ fn chat_card_metadata_degrades_and_is_width_bounded() {
     let mut bare = member("plain", "running", None, &[]);
     bare.icon = Some("🦕".to_string());
     let bare_line = plain_line(&render_swarm_chat_cards(std::slice::from_ref(&bare), 100)[0]);
-    assert_eq!(bare_line.trim(), "🦕 ● plain · Working");
+    assert_eq!(bare_line.trim_end(), "🦕  plain · Working");
 }
 
 #[test]

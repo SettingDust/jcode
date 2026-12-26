@@ -1585,7 +1585,9 @@ fn push_todo_status_pips<'a>(
                 counts.2 + 1,
             )
         });
-    push_todo_count_pips(spans, completed, in_progress, self_active, total, max_pips);
+    push_todo_count_pips(
+        spans, completed, in_progress, self_active, total, max_pips, ["●", "●", "○"],
+    );
 }
 
 fn push_todo_count_pips(
@@ -1595,6 +1597,7 @@ fn push_todo_count_pips(
     self_active: usize,
     total: usize,
     max_pips: usize,
+    [done, active, open]: [&'static str; 3],
 ) {
     if total == 0 || max_pips == 0 {
         return;
@@ -1623,7 +1626,7 @@ fn push_todo_count_pips(
     };
 
     for _ in 0..done_pips {
-        spans.push(Span::styled("●", Style::default().fg(rgb(100, 180, 100))));
+        spans.push(Span::styled(done, Style::default().fg(rgb(100, 180, 100))));
     }
     let self_pips = if self_active == 0 || in_progress == 0 {
         0
@@ -1633,13 +1636,13 @@ fn push_todo_count_pips(
             .min(active_pips)
     };
     for _ in 0..self_pips {
-        spans.push(Span::styled("●", Style::default().fg(rgb(255, 200, 100))));
+        spans.push(Span::styled(active, Style::default().fg(rgb(255, 200, 100))));
     }
     for _ in self_pips..active_pips {
-        spans.push(Span::styled("●", Style::default().fg(asap_color())));
+        spans.push(Span::styled(active, Style::default().fg(asap_color())));
     }
     for _ in 0..open_pips {
-        spans.push(Span::styled("○", Style::default().fg(rgb(90, 90, 105))));
+        spans.push(Span::styled(open, Style::default().fg(rgb(90, 90, 105))));
     }
 }
 
@@ -3336,8 +3339,8 @@ fn swarm_notification_style(title: Option<&str>) -> (&'static str, Color, Color)
 
 /// Trailing badge text appended to a collapsed swarm tldr line. Kept as
 /// constants so click hit-testing and rendering stay in sync.
-pub(crate) const SWARM_EXPAND_BADGE: &str = "⊞";
-pub(crate) const SWARM_COLLAPSE_BADGE: &str = "⊟";
+pub(crate) const SWARM_EXPAND_BADGE: &str = "";
+pub(crate) const SWARM_COLLAPSE_BADGE: &str = "";
 pub(crate) const SWARM_DIFF_EXPAND_BADGE: &str = "▸ diff";
 pub(crate) const SWARM_DIFF_COLLAPSE_BADGE: &str = "▾ hide";
 pub(crate) const SWARM_AGENT_SNAPSHOT_TITLE: &str = "swarm-agent-snapshot";
@@ -3568,6 +3571,8 @@ fn render_completion_lane_body(
     render_completion_lanes(body, width, prose_color, false)
 }
 
+const AGENT_PROGRESS: [&str; 3] = ["", "", ""];
+
 fn render_completion_lanes(
     body: &str,
     width: usize,
@@ -3632,6 +3637,7 @@ fn render_completion_lanes(
                 0,
                 total,
                 width.saturating_sub(used),
+                AGENT_PROGRESS,
             );
             lines.push(super::truncate_line_with_ellipsis_to_width(
                 &Line::from(spans),
@@ -3653,6 +3659,7 @@ fn render_completion_lanes(
                 0,
                 1,
                 1,
+                AGENT_PROGRESS,
             );
             spans.push(Span::styled(
                 format!(" {text}"),
