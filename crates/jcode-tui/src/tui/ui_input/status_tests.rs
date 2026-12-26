@@ -112,17 +112,15 @@ fn image_tags_are_colored_without_changing_input_geometry() {
             input,
             input.len(),
             width,
-            "1",
             "> ",
             Color::White,
-            3,
+            2,
             &|kind, number| matches!((kind, number), ("image", 1) | ("video", 22)),
         );
         let segments = wrap_input_segments(input, width);
         let mut highlighted = String::new();
         for (index, line) in lines.iter().enumerate() {
-            let prefix = if index == 0 { 2 } else { 1 };
-            let spans = &line.spans[prefix..];
+            let spans = &line.spans[1..];
             assert_eq!(
                 spans
                     .iter()
@@ -146,9 +144,9 @@ fn image_tags_are_colored_without_changing_input_geometry() {
 #[test]
 fn malformed_image_tags_remain_plain_text() {
     let input = "[image ] [image x] [video 1 [image ２] [video x]";
-    let (lines, _, _) = wrap_input_text(input, 0, 80, "1", "> ", Color::White, 3);
+    let (lines, _, _) = wrap_input_text(input, 0, 80, "> ", Color::White, 2);
     assert!(
-        lines[0].spans[2..]
+        lines[0].spans[1..]
             .iter()
             .all(|span| span.style == Style::default())
     );
@@ -158,7 +156,7 @@ fn malformed_image_tags_remain_plain_text() {
 fn image_tags_warn_when_payload_is_missing() {
     let input = "[image 1] [image 2] [image 0] [image 999999999999999999999999999999]";
     let (lines, _, _) =
-        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|_, number| {
+        wrap_input_text_with_images(input, 0, 100, "> ", Color::White, 2, &|_, number| {
             number == 2
         });
     let tags: Vec<_> = lines[0]
@@ -963,10 +961,9 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         "fix",
         3,
         100,
-        "1",
         "> ",
         Color::White,
-        3,
+        2,
         &|_, _| false,
         Some(("the bug", style)),
     );

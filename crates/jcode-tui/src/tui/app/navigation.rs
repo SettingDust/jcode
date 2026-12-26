@@ -1544,7 +1544,6 @@ impl App {
                 input_ui::input_cursor_pos_from_screen(
                     self,
                     area,
-                    input_ui::next_input_prompt_number(self),
                     mouse.column,
                     mouse.row,
                 )

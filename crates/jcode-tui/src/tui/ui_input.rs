@@ -263,7 +263,7 @@ pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
 
 pub(super) fn input_prompt(app: &dyn TuiState) -> (&'static str, Color) {
     if app.login_input_hint().is_some() {
-        return (" login> ", accent_color());
+        return ("login> ", accent_color());
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
     if mode.is_shell() {
@@ -277,9 +277,9 @@ pub(super) fn input_prompt(app: &dyn TuiState) -> (&'static str, Color) {
     }
 }
 
-pub(crate) fn input_prompt_len(app: &dyn TuiState, next_prompt: usize) -> usize {
+pub(crate) fn input_prompt_len(app: &dyn TuiState) -> usize {
     let (prompt_char, _) = input_prompt(app);
-    next_prompt.to_string().chars().count() + prompt_char.chars().count()
+    unicode_width::UnicodeWidthStr::width(prompt_char)
 }
 
 pub(crate) fn next_input_prompt_number(app: &dyn TuiState) -> usize {
@@ -288,26 +288,20 @@ pub(crate) fn next_input_prompt_number(app: &dyn TuiState) -> usize {
         .saturating_add(1)
 }
 
-pub(super) fn wrapped_input_line_count(
-    app: &dyn TuiState,
-    area_width: u16,
-    next_prompt: usize,
-) -> usize {
+pub(super) fn wrapped_input_line_count(app: &dyn TuiState, area_width: u16) -> usize {
     let reserved_width = send_mode_reserved_width(app);
-    let prompt_len = input_prompt_len(app, next_prompt);
+    let prompt_len = input_prompt_len(app);
     let line_width = (area_width as usize).saturating_sub(prompt_len + reserved_width);
     if line_width == 0 {
         return 1;
     }
 
-    let num_str = next_prompt.to_string();
     let (prompt_char, caret_color) = input_prompt(app);
     let preview = app.voice_composer_preview();
     let (lines, _, _) = wrap_input_text_with_ghost(
         app.input(),
         app.cursor_pos(),
         line_width,
-        &num_str,
         prompt_char,
         caret_color,
         prompt_len,
@@ -1746,10 +1740,9 @@ fn overscroll_context_percentage(used: usize, limit: usize) -> Span<'static> {
 /// The idle resume composer uses the live input wrapper, but never reads the
 /// currently open session's draft, queue, selection, or cursor state.
 #[cfg(test)]
-pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usize) {
-    let number = next_prompt.to_string();
+pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect) {
     let prompt = "> ";
-    let prompt_len = number.len() + prompt.len();
+    let prompt_len = prompt.len();
     let line_width = (area.width as usize).saturating_sub(prompt_len);
     if area.height == 0 || line_width == 0 {
         return;
@@ -1758,7 +1751,6 @@ pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usi
         "",
         0,
         line_width,
-        &number,
         prompt,
         user_color(),
         prompt_len,
@@ -1934,7 +1926,6 @@ fn char_offset_for_clicked_column(text: &str, target_col: usize, display_width: 
 pub(crate) fn input_cursor_pos_from_screen(
     app: &dyn TuiState,
     area: Rect,
-    next_prompt: usize,
     column: u16,
     row: u16,
 ) -> Option<usize> {
@@ -1944,7 +1935,7 @@ pub(crate) fn input_cursor_pos_from_screen(
 
     let input_text = app.input();
     let reserved_width = send_mode_reserved_width(app);
-    let prompt_len = input_prompt_len(app, next_prompt);
+    let prompt_len = input_prompt_len(app);
     let line_width = (area.width as usize).saturating_sub(prompt_len + reserved_width);
     if line_width == 0 {
         return Some(app.cursor_pos().min(input_text.len()));
@@ -2008,7 +1999,6 @@ pub(crate) fn wrap_input_text<'a>(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
-    num_str: &str,
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
@@ -2017,7 +2007,6 @@ pub(crate) fn wrap_input_text<'a>(
         input,
         cursor_pos,
         line_width,
-        num_str,
         prompt_char,
         caret_color,
         prompt_len,
@@ -2026,12 +2015,10 @@ pub(crate) fn wrap_input_text<'a>(
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 fn wrap_input_text_with_images<'a>(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
-    num_str: &str,
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
@@ -2041,7 +2028,6 @@ fn wrap_input_text_with_images<'a>(
         input,
         cursor_pos,
         line_width,
-        num_str,
         prompt_char,
         caret_color,
         prompt_len,
@@ -2058,7 +2044,6 @@ fn wrap_input_text_with_ghost<'a>(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
-    num_str: &str,
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
@@ -2108,11 +2093,7 @@ fn wrap_input_text_with_ghost<'a>(
         }
 
         let mut spans = if idx == 0 {
-            let num_color = rainbow_prompt_color(0);
-            vec![
-                Span::styled(num_str.to_string(), Style::default().fg(num_color)),
-                Span::styled(prompt_char.to_string(), Style::default().fg(caret_color)),
-            ]
+            vec![Span::styled(prompt_char, Style::default().fg(caret_color))]
         } else {
             vec![Span::raw(" ".repeat(prompt_len))]
         };
@@ -2173,12 +2154,8 @@ use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 /// The usable text width of one composer row, i.e. the width used by
 /// `wrap_input_segments` when the composer is rendered into `area_width`.
 /// Returns `None` when there is no room for text.
-pub(crate) fn composer_line_width(
-    app: &dyn TuiState,
-    area_width: u16,
-    next_prompt: usize,
-) -> Option<usize> {
-    let prompt_len = input_prompt_len(app, next_prompt);
+pub(crate) fn composer_line_width(app: &dyn TuiState, area_width: u16) -> Option<usize> {
+    let prompt_len = input_prompt_len(app);
     let reserved = send_mode_reserved_width(app);
     let width = (area_width as usize).saturating_sub(prompt_len + reserved);
     (width > 0).then_some(width)

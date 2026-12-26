@@ -127,25 +127,6 @@ pub(super) fn selected_info(
     data
 }
 
-#[cfg(test)]
-fn next_prompt_number(session: &SessionInfo, extras: Option<&PreviewExtras>) -> usize {
-    let visible_users = session
-        .messages_preview
-        .iter()
-        .filter(|message| message.role == "user" && !message.content.trim().is_empty())
-        .count();
-    let preview_users = extras
-        .map_or(0, |extras| extras.hidden_prompts)
-        .saturating_add(visible_users);
-    // The index count already includes prompts outside the preview window.
-    // Use the window as a lower bound when an index snapshot is stale, not as
-    // an additional offset that would count hidden prompts twice.
-    session
-        .user_message_count
-        .max(preview_users)
-        .saturating_add(1)
-}
-
 /// Draw only the image rows intersecting the scrolling transcript. Raster
 /// images retain their original fit box when partially scrolled off screen.
 #[cfg(test)]
@@ -265,11 +246,7 @@ pub(super) fn draw(
             height: 1,
             ..transcript
         };
-        super::super::ui::input_ui::draw_preview_input(
-            frame,
-            input_area,
-            next_prompt_number(session, extras),
-        );
+        super::super::ui::input_ui::draw_preview_input(frame, input_area);
         transcript.height -= 1;
     }
     // The live idle layout keeps a status row immediately above the composer.

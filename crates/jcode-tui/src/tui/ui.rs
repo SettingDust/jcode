@@ -2942,10 +2942,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         .min(usize::from(chat_area.height)) as u16;
     let input_width = chat_area.width;
 
-    // Count user messages to show next prompt number
-    let next_prompt = input_ui::next_input_prompt_number(app);
-    let user_count = next_prompt.saturating_sub(1);
-
     // Dashboard evidence belongs outside the scrollable transcript, in place
     // of the editable prompt. Reserve exactly the rows we will paint.
     let replay_banner = app
@@ -2954,8 +2950,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let (base_input_height, hint_line_height) = if let Some(rows) = &replay_banner {
         (rows.len() as u16, 0)
     } else {
-        let lines =
-            input_ui::wrapped_input_line_count(app, input_width, next_prompt + pending_count);
+        let lines = input_ui::wrapped_input_line_count(app, input_width);
         (lines.min(10) as u16, input_ui::input_hint_line_height(app))
     };
     let inline_block_height: u16 = inline_ui_height(app);
@@ -3468,13 +3463,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     if let Some(rows) = replay_banner {
         frame.render_widget(Paragraph::new(rows), input_area);
     } else {
-        input_ui::draw_input(
-            frame,
-            app,
-            input_area,
-            user_count + pending_count + 1,
-            &mut debug_capture,
-        );
+        input_ui::draw_input(frame, app, input_area, &mut debug_capture);
     }
     if queue_area.height > 0 {
         if let Some(ref mut capture) = debug_capture {
@@ -3484,7 +3473,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             frame,
             app,
             queue_area,
-            user_count + 1,
+            input_ui::next_input_prompt_number(app),
             Alignment::Left,
             queue_hint.unwrap_or(0),
         );

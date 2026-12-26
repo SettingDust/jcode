@@ -789,8 +789,7 @@ fn test_mouse_click_in_input_moves_cursor_to_clicked_position() {
 
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
     let input_area = layout.input_area.expect("input area");
-    let next_prompt = crate::tui::ui::input_ui::next_input_prompt_number(&app);
-    let prompt_len = crate::tui::ui::input_ui::input_prompt_len(&app, next_prompt) as u16;
+    let prompt_len = crate::tui::ui::input_ui::input_prompt_len(&app) as u16;
 
     let handled = app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1016,8 +1015,7 @@ fn test_mouse_click_in_input_switches_focus_from_side_panel() {
 
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
     let input_area = layout.input_area.expect("input area");
-    let next_prompt = crate::tui::ui::input_ui::next_input_prompt_number(&app);
-    let prompt_len = crate::tui::ui::input_ui::input_prompt_len(&app, next_prompt) as u16;
+    let prompt_len = crate::tui::ui::input_ui::input_prompt_len(&app) as u16;
 
     let handled = app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1043,7 +1041,7 @@ fn test_mouse_click_in_wrapped_input_moves_cursor_to_second_visual_line() {
     app.push_display_message(DisplayMessage::assistant("seed transcript"));
     app.diagram_mode = crate::config::DiagramDisplayMode::None;
     app.diagram_pane_enabled = false;
-    app.input = "abcdefghij".to_string();
+    app.input = "abcdefghijkl".to_string();
     app.cursor_pos = 0;
     app.set_centered(false);
     app.session.short_name = Some("test".to_string());
@@ -1062,10 +1060,8 @@ fn test_mouse_click_in_wrapped_input_moves_cursor_to_second_visual_line() {
         modifiers: KeyModifiers::empty(),
     });
 
-    // The idle composer no longer reserves space for the old send-mode glyph,
-    // so this 11-column input wraps after eight characters. Column four on the
-    // second visual line is one character into that segment.
-    assert_eq!(app.cursor_pos, 9);
+    // Nine characters fit after "> ". Column four is two cells into the next row.
+    assert_eq!(app.cursor_pos, 11);
 }
 
 /// End-to-end: a real left-click on an inline image's label line maps the

@@ -431,15 +431,13 @@ pub(in super::super) fn draw_input(
     frame: &mut Frame,
     app: &dyn TuiState,
     area: Rect,
-    next_prompt: usize,
     debug_capture: &mut Option<FrameCaptureBuilder>,
 ) -> Option<Position> {
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
 
     let (prompt_char, caret_color) = input_prompt(app);
-    let num_str = format!("{}", next_prompt);
-    let prompt_len = input_prompt_len(app, next_prompt);
+    let prompt_len = input_prompt_len(app);
     let reserved_width = send_mode_reserved_width(app);
     let line_width = (area.width as usize).saturating_sub(prompt_len + reserved_width);
 
@@ -464,7 +462,6 @@ pub(in super::super) fn draw_input(
         display_input_text,
         display_cursor_pos,
         line_width,
-        &num_str,
         prompt_char,
         caret_color,
         prompt_len,

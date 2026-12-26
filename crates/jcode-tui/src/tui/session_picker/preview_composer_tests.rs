@@ -40,58 +40,27 @@ fn session() -> SessionInfo {
     }
 }
 
-fn message(role: &str, content: &str) -> PreviewMessage {
-    PreviewMessage {
-        role: role.into(),
-        content: content.into(),
-        tool_calls: vec![],
-        tool_data: None,
-        duration_secs: None,
-        title: None,
-        timestamp: None,
-    }
-}
-
-#[test]
-fn numbering_uses_full_user_count_without_double_counting_hidden_window() {
-    let mut session = session();
-    session.messages_preview = vec![message("user", "last prompt")];
-    let extras = PreviewExtras {
-        hidden_prompts: 7,
-        ..Default::default()
-    };
-    assert_eq!(next_prompt_number(&session, Some(&extras)), 9);
-    assert_eq!(next_prompt_number(&session, None), 9);
-    session.user_message_count = 0;
-    session.messages_preview.push(message("assistant", "reply"));
-    session.messages_preview.push(message("user", "   "));
-    assert_eq!(next_prompt_number(&session, Some(&extras)), 9);
-    session.user_message_count = usize::MAX;
-    assert_eq!(next_prompt_number(&session, Some(&extras)), usize::MAX);
-}
-
 #[test]
 fn preview_composer_matches_live_wrapper_styles_and_narrow_width_behavior() {
-    for width in [0, 1, 3, 4, 8, 80] {
+    for width in [0, 1, 2, 3, 4, 8, 80] {
         let mut actual = Terminal::new(TestBackend::new(84, 2)).unwrap();
         let mut expected = Terminal::new(TestBackend::new(84, 2)).unwrap();
         let area = Rect::new(2, 1, width, 1);
         actual
             .draw(|frame| {
-                crate::tui::ui::input_ui::draw_preview_input(frame, area, 9);
+                crate::tui::ui::input_ui::draw_preview_input(frame, area);
             })
             .unwrap();
         expected
             .draw(|frame| {
-                if width > 3 {
+                if width > 2 {
                     let (lines, _, _) = crate::tui::ui::input_ui::wrap_input_text(
                         "",
                         0,
-                        width as usize - 3,
-                        "9",
+                        width as usize - 2,
                         "> ",
                         jcode_tui_style::theme::user_color(),
-                        3,
+                        2,
                     );
                     frame.render_widget(Paragraph::new(lines), area);
                 }
@@ -122,7 +91,7 @@ fn preview_reserves_idle_status_composer_and_footer_without_losing_last_transcri
                 if height >= 8 {
                     assert_eq!(transcript.bottom(), area.bottom() - 3);
                     let cell = &frame.buffer_mut()[(area.x, area.bottom() - 2)];
-                    assert_eq!(cell.symbol(), "9");
+                    assert_eq!(cell.symbol(), ">");
                 }
             })
             .unwrap();

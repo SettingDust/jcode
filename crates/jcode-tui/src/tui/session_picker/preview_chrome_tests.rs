@@ -57,7 +57,6 @@ fn chrome_matches_shared_idle_composer_and_overscroll_buffers() {
                 crate::tui::ui::input_ui::draw_preview_input(
                     frame,
                     Rect::new(0, 10, width, 1),
-                    next_prompt_number(&session, None),
                 );
                 frame.render_widget(
                     Paragraph::new(crate::tui::ui::input_ui::preview_overscroll_line(
