@@ -1704,6 +1704,21 @@ impl App {
         }
 
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
+            && let Some((index, group)) = crate::tui::ui::tool_fold_target(mouse.column, mouse.row)
+            && let Some(tc) = self
+                .display_messages
+                .get(index)
+                .and_then(|msg| msg.tool_data.as_ref())
+        {
+            let key = (tc.id.clone(), group);
+            if !self.expanded_tools.remove(&key) {
+                self.expanded_tools.insert(key);
+            }
+            self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
+            finish_mouse_event!(false, "toggle_tool_fold");
+        }
+
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
             && self.try_toggle_swarm_expand_at(mouse.column, mouse.row)
         {
             finish_mouse_event!(false, "toggle_swarm_expand");

@@ -2139,6 +2139,9 @@ impl crate::tui::TuiState for App {
             .copied()
             .unwrap_or_default()
     }
+    fn tool_folds(&self) -> Option<&std::collections::HashSet<(String, bool)>> {
+        Some(&self.expanded_tools)
+    }
     fn expanded_images_version(&self) -> u64 {
         self.expanded_images_version
     }

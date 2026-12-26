@@ -2472,6 +2472,30 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     prepared.message_index_at_line(point.abs_line)
 }
 
+/// Only the disclosure triangles are controls. Keep parameters selectable.
+pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
+    let point = copy_point_from_screen(column, row)?;
+    if point.pane != crate::tui::CopySelectionPane::Chat {
+        return None;
+    }
+    let snapshot = copy_snapshot_for_pane(point.pane)?;
+    let CopyViewportData::ChatFrame { prepared } = &snapshot.data else {
+        return None;
+    };
+    let text = snapshot.wrapped_plain_line(point.abs_line)?;
+    let group = if text.starts_with("▸ ") || text.starts_with("▾ ") {
+        true
+    } else if text.starts_with("  ▸ ") || text.starts_with("  ▾ ") {
+        false
+    } else {
+        return None;
+    };
+    if point.column >= if group { 2 } else { 4 } {
+        return None;
+    }
+    Some((prepared.message_index_at_line(point.abs_line)?, group))
+}
+
 /// If a screen click landed on the rendered body of an inline image (its
 /// placeholder rows), return the image id so the caller can cycle that image's
 /// size. Together with the label-line hit-test this makes the whole picture

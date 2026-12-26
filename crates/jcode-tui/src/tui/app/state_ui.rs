@@ -235,6 +235,7 @@ impl App {
         self.remote_side_pane_images.clear();
         self.invalidate_side_pane_images_signature();
         self.expanded_images.clear();
+        self.expanded_tools.clear();
         self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
     }
 

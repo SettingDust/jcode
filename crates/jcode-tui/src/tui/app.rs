@@ -1654,6 +1654,7 @@ pub struct App {
     // `inline_images_visible` toggle does.
     expanded_images: std::collections::HashMap<u64, super::ui::inline_image_ui::ImageExpandLevel>,
     expanded_images_version: u64,
+    expanded_tools: std::collections::HashSet<(String, bool)>,
     // Auto-hide deadline for the pinned image side pane only.
     pinned_images_auto_hide_deadline: Option<Instant>,
     pinned_images_seen_count: usize,

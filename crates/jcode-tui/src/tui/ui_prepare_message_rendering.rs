@@ -18,7 +18,8 @@ pub(super) fn render_message_into(
     let role = msg.effective_role();
     // Keep routine await notices and pinned todo tool messages in
     // display_messages for history fidelity, but omit their transcript cards.
-    if super::super::messages::is_swarm_await_started(msg)
+    if (role == "tool" && tool_fold::render(ctx, acc, msg_global_idx))
+        || super::super::messages::is_swarm_await_started(msg)
         || super::super::messages::is_routine_swarm_await_result(msg)
         || (role == "tool"
             && crate::config::config().display.pin_todos

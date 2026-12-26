@@ -9,6 +9,8 @@ mod live_rows;
 use assistant_aux::*;
 #[path = "ui_prepare_message_rendering.rs"]
 mod message_rendering;
+#[path = "ui_prepare/tool_fold.rs"]
+mod tool_fold;
 use message_rendering::render_message_into;
 
 use super::*;
@@ -1169,6 +1171,13 @@ pub(super) fn build_body_from_base(
         return (prev, "prefix_exact");
     }
 
+    // A new or changed result can change the preceding group's header/count.
+    let mut k = k;
+    if app.tool_folds().is_some() {
+        while k > 0 && messages[k - 1].effective_role() == "tool" {
+            k -= 1;
+        }
+    }
     // Prepend (suffix) reuse: when older compacted history is loaded in, the
     // new transcript is `new head + unchanged old messages`, so the prefix
     // match above collapses (the compacted-history marker at index 0 changes
@@ -1181,7 +1190,8 @@ pub(super) fn build_body_from_base(
     let s = matching_suffix_len(prev.as_ref(), messages)
         .min(base_msgs.saturating_sub(1))
         .min(msg_count.saturating_sub(1));
-    if s > k {
+    if s > k && !(app.tool_folds().is_some() && messages[msg_count - s].effective_role() == "tool")
+    {
         let drop_msgs = base_msgs - s;
         let head_count = msg_count - s;
         if suffix_reuse_compatible(
@@ -1356,6 +1366,8 @@ mod viewport_preview_tests;
 /// recording a per-message boundary table for prefix reuse.
 #[derive(Default)]
 struct BodyAcc {
+    // Exclusive end and expansion state of the current contiguous tool run.
+    tool_run: (usize, bool),
     lines: Vec<Line<'static>>,
     raw_plain_lines: Vec<String>,
     line_raw_overrides: Vec<Option<WrappedLineMap>>,

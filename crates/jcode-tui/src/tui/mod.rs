@@ -1200,7 +1200,11 @@ pub trait TuiState {
     fn image_expand_level(&self, _image_id: u64) -> ImageExpandLevel {
         ImageExpandLevel::Fit
     }
-    /// Monotonic counter bumped whenever any image's expand level changes, so
+    /// None for non-interactive transcript renderers.
+    fn tool_folds(&self) -> Option<&std::collections::HashSet<(String, bool)>> {
+        None
+    }
+    /// Monotonic counter bumped whenever any image or tool expansion changes, so
     /// prepared-frame caches that embed anchored image geometry invalidate.
     fn expanded_images_version(&self) -> u64 {
         0
