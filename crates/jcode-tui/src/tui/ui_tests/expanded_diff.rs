@@ -41,6 +41,7 @@ fn expanded_diff_full_terminal_preserves_indentation_gutters_and_long_source() {
                         .and_then(|(_, rest)| rest.split_once("│ "))
                         .map(|(_, rest)| rest.trim_end().trim_end_matches('│').trim_end())
                 })
+                .flat_map(|row| row.split(" │ ").map(str::trim_end))
                 .collect();
             assert!(rows.iter().any(|row| row.contains("╭─ diff")), "{rows:#?}");
             assert!(rows.iter().any(|row| row.contains("╰─")), "{rows:#?}");

@@ -441,6 +441,7 @@ pub(super) fn copy_selection_metrics_from_raw_lines(
 
     let mut chars = 0usize;
     let mut lines = 0usize;
+    let mut last_start = 0;
     for raw_line in start.raw_line..=end.raw_line {
         let gutter = match frame_chrome_at(&chrome, raw_line) {
             Some(FrameChrome::Border) if multi_line => continue,
@@ -450,6 +451,7 @@ pub(super) fn copy_selection_metrics_from_raw_lines(
         if lines > 0 {
             chars += 1; // the joining '\n'
         }
+        last_start = chars;
         lines += 1;
         let text = snapshot.raw_plain_line(raw_line)?;
         if raw_line != start.raw_line && raw_line != end.raw_line {
@@ -475,6 +477,10 @@ pub(super) fn copy_selection_metrics_from_raw_lines(
         chars += semantic_slice(text, start_col, end_col).chars().count();
     }
 
+    // str::lines omits a trailing empty row.
+    if lines > 1 && chars == last_start {
+        lines -= 1;
+    }
     Some((chars, lines.max(1)))
 }
 
