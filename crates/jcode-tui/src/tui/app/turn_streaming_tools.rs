@@ -21,7 +21,8 @@ impl PendingStreamingTools {
     #[cfg(test)]
     pub(super) fn drain(&mut self) -> impl Iterator<Item = ToolCall> + '_ {
         self.calls.drain(..).map(|(mut tool, input)| {
-            tool.input = ToolCall::parse_streamed_input_to_object(&input);
+            tool.input =
+                ToolCall::parse_streamed_input_with_diagnostics(&input, crate::logging::warn);
             tool.refresh_intent_from_input();
             tool
         })

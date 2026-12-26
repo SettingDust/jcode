@@ -720,6 +720,15 @@ impl ToolCall {
     }
 
     pub fn parse_streamed_input_to_object(input: &str) -> serde_json::Value {
+        Self::parse_streamed_input_with_diagnostics(input, |_| {})
+    }
+
+    /// Report malformed JSON without logging argument values. Valid non-object
+    /// JSON (including explicit null) is handled separately by `validation_error`.
+    pub fn parse_streamed_input_with_diagnostics(
+        input: &str,
+        warn: impl FnOnce(&str),
+    ) -> serde_json::Value {
         let trimmed = input.trim();
         // No argument text at all is how providers stream a no-argument call.
         if trimmed.is_empty() {
@@ -731,7 +740,24 @@ impl ToolCall {
         // tool with missing arguments and hid the malformed call from
         // `validation_error`, so the model never got a schema correction and
         // could repeat the same bad call indefinitely.
-        serde_json::from_str::<serde_json::Value>(trimmed).unwrap_or(serde_json::Value::Null)
+        use serde::Deserialize;
+
+        let mut parser = serde_json::Deserializer::from_str(trimmed);
+        let (error, detail) = match serde_json::Value::deserialize(&mut parser) {
+            Ok(value) => match parser.end() {
+                Ok(()) => return value,
+                Err(error) => (error, " (trailing characters)"),
+            },
+            Err(error) => (error, ""),
+        };
+        // Never forward arbitrary deserializer messages to the log.
+        warn(&format!(
+            "Invalid streamed tool arguments: {:?}{detail} at line {} column {}",
+            error.classify(),
+            error.line(),
+            error.column()
+        ));
+        serde_json::Value::Null
     }
 
     pub fn validation_error(&self) -> Option<String> {
@@ -1020,6 +1046,37 @@ pub fn replace_text_suffix(text: &mut String, old_text: &str, new_text: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_input_diagnostics_distinguish_trailing_json_from_truncation() {
+        for (input, expected) in [
+            (
+                "{\"secret\":1}\n{\"secret\":1}",
+                "Syntax (trailing characters) at line 2 column 1",
+            ),
+            ("{\"secret\":", "Eof at line 1 column 10"),
+        ] {
+            let mut diagnostic = String::new();
+            let parsed = ToolCall::parse_streamed_input_with_diagnostics(input, |warning| {
+                diagnostic.push_str(warning);
+            });
+            assert!(parsed.is_null());
+            assert_eq!(
+                diagnostic,
+                format!("Invalid streamed tool arguments: {expected}")
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_input_diagnostics_ignore_empty_and_well_formed_inputs() {
+        for input in ["  ", "null", "[]", "42", r#"{"command":"ok"}"#] {
+            let parsed = ToolCall::parse_streamed_input_with_diagnostics(input, |_| {
+                panic!("unexpected JSON diagnostic");
+            });
+            assert_eq!(parsed, ToolCall::parse_streamed_input_to_object(input));
+        }
+    }
 
     #[test]
     fn suffix_correction_preserves_unicode_prefix_and_rejects_stale_snapshots() {

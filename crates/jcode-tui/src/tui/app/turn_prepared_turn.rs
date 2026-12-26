@@ -9,7 +9,7 @@ impl PendingStreamingTools {
             None => self.calls.len().checked_sub(1)?,
         };
         let (mut tool, input) = self.calls.remove(index);
-        tool.input = ToolCall::parse_streamed_input_to_object(&input);
+        tool.input = ToolCall::parse_streamed_input_with_diagnostics(&input, crate::logging::warn);
         tool.refresh_intent_from_input();
         Some(tool)
     }

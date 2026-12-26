@@ -505,19 +505,16 @@ impl Agent {
                             .and_then(|id| streaming_tools.remove(id))
                         {
                             // Parse the accumulated JSON
-                            let tool_input =
-                                ToolCall::parse_streamed_input_to_object(&current_tool_input);
+                            let tool_input = ToolCall::parse_streamed_input_with_diagnostics(
+                                &current_tool_input,
+                                crate::logging::warn,
+                            );
                             tool.input = tool_input.clone();
                             tool.intent = ToolCall::intent_from_input(&tool_input);
 
                             if trace {
                                 if current_tool_input.trim().is_empty() {
                                     eprintln!("[trace] tool_input {} (empty)", tool.name);
-                                } else if tool_input == serde_json::Value::Null {
-                                    eprintln!(
-                                        "[trace] tool_input {} (raw) {}",
-                                        tool.name, current_tool_input
-                                    );
                                 } else {
                                     let pretty = serde_json::to_string_pretty(&tool_input)
                                         .unwrap_or_else(|_| tool_input.to_string());

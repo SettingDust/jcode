@@ -251,6 +251,119 @@ fn tool_call_arguments_split_across_events_are_not_truncated() {
     assert_eq!(parsed["content"], "hi");
 }
 
+fn tool_stream_events(choices: Vec<Value>) -> Vec<StreamEvent> {
+    let mut stream = test_stream();
+    for choice in choices {
+        let frame = serde_json::json!({"choices":[choice]});
+        stream.buffer.push_str(&format!("data: {frame}\n\n"));
+    }
+    stream.buffer.push_str("data: [DONE]\n\n");
+    futures::executor::block_on(stream.map(Result::unwrap).collect())
+}
+
+#[test]
+fn magpie_final_message_does_not_duplicate_streamed_arguments() {
+    use serde_json::json;
+    let full = r#"{"command":"echo 11","intent":"test"}"#;
+    let call = json!({"index":0,"id":"call_test","type":"function",
+        "function":{"name":"bash","arguments":full}});
+    let mut start = call.clone();
+    start["function"]["arguments"] = json!("");
+    let mut choices = vec![json!({"delta":{"tool_calls":[start]}})];
+    for fragment in [r#"{"command":"echo "#, "1", "1", r#"","intent":"test"}"#] {
+        choices.push(json!({"delta":{"tool_calls":[{"index":0,"type":"",
+            "function":{"arguments":fragment}}]}}));
+    }
+    choices.push(json!({"message":{"role":"assistant","tool_calls":[call]},
+        "finish_reason":"tool_calls"}));
+    let events = tool_stream_events(choices);
+    let args: String = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::ToolInputDeltaFor { id, delta } if id == "call_test" => {
+                Some(delta.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(args, full);
+    assert_eq!(
+        jcode_message_types::ToolCall::parse_streamed_input_to_object(&args)["command"],
+        "echo 11"
+    );
+    assert!(matches!(events.as_slice(), [
+            StreamEvent::ToolUseStart { .. },
+            _, _, _, _,
+            StreamEvent::ToolUseEndFor { id },
+            StreamEvent::MessageEnd { stop_reason: Some(reason) }
+        ] if id == "call_test" && reason == "tool_calls"));
+}
+
+#[test]
+fn parallel_message_snapshots_accept_missing_indices_and_complete_only_the_suffix() {
+    use serde_json::json;
+    let first = json!({"id":"a","function":{"name":"read","arguments":"{}"}});
+    let second = json!({"id":"b","function":{"name":"read","arguments":r#"{"path":"例"}"#}});
+    let events = tool_stream_events(vec![
+        json!({"delta":null,"message":{"tool_calls":[first,second]}}),
+    ]);
+    assert!(matches!(events.as_slice(), [
+            StreamEvent::ToolUseStart { .. },
+            StreamEvent::ToolInputDeltaFor { id: a, .. },
+            StreamEvent::ToolUseStart { .. },
+            StreamEvent::ToolInputDeltaFor { id: b, .. },
+            StreamEvent::ToolUseEndFor { .. },
+            StreamEvent::ToolUseEndFor { .. },
+            StreamEvent::MessageEnd { .. }
+        ] if a == "a" && b == "b"));
+    let mut prefix = second.clone();
+    prefix["index"] = json!(1);
+    prefix["function"]["arguments"] = json!(r#"{"path":"例"#);
+    let events = tool_stream_events(vec![
+        json!({"delta":{"tool_calls":[first,prefix]}}),
+        json!({"message":{"tool_calls":[second,first]}}),
+    ]);
+    let parts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::ToolInputDeltaFor { id, delta } => Some((id.as_str(), delta.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [("a", "{}"), ("b", r#"{"path":"例"#), ("b", r#""}"#)]
+    );
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::MessageEnd { .. })
+    ));
+}
+
+#[test]
+fn conflicting_message_aborts_without_finalizing_or_logging_arguments() {
+    use serde_json::json;
+    let call = json!({"index":0,"id":"a","function":{"name":"read","arguments":"{}"}});
+    for (pointer, value) in [
+        ("/index", json!(1)),
+        ("/id", json!("other")),
+        ("/function/name", json!("write")),
+        ("/function/arguments", json!(r#"{"path":"private"}"#)),
+    ] {
+        let mut conflict = call.clone();
+        *conflict.pointer_mut(pointer).unwrap() = value;
+        let events = tool_stream_events(vec![
+            json!({"delta":{"tool_calls":[call]}}),
+            json!({"message":{"tool_calls":[conflict]}}),
+        ]);
+        assert!(matches!(events.as_slice(), [
+                StreamEvent::ToolUseStart { .. },
+                StreamEvent::ToolInputDeltaFor { .. },
+                StreamEvent::Error { message, .. }
+            ] if message.contains("Conflicting tool call") && !message.contains("private")));
+    }
+}
+
 #[test]
 fn tool_call_markup_inside_structured_arguments_is_inert() {
     // #1702: a `write` whose content contains literal XML/DSML tool-call

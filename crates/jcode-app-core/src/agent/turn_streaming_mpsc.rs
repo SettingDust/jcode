@@ -841,8 +841,10 @@ impl Agent {
                             .as_ref()
                             .and_then(|id| streaming_tools.remove(id))
                         {
-                            tool.input =
-                                ToolCall::parse_streamed_input_to_object(&current_tool_input);
+                            tool.input = ToolCall::parse_streamed_input_with_diagnostics(
+                                &current_tool_input,
+                                crate::logging::warn,
+                            );
                             tool.refresh_intent_from_input();
 
                             let _ = event_tx.send(ServerEvent::ToolExec {

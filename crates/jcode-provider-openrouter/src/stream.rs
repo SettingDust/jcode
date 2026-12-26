@@ -65,6 +65,7 @@ pub struct OpenRouterStream {
     reasoning_buffer: String,
     finish_reason: Option<String>,
     message_end_emitted: bool,
+    tool_call_conflict: bool,
 }
 
 #[derive(Default)]
@@ -99,6 +100,7 @@ impl OpenRouterStream {
             reasoning_buffer: String::new(),
             finish_reason: None,
             message_end_emitted: false,
+            tool_call_conflict: false,
         }
     }
 
@@ -275,7 +277,55 @@ impl OpenRouterStream {
         }
     }
 
+    // Some Chat Completions proxies (e.g. Magpie) finish a delta stream
+    // with a full message. Only the suffix can still be emitted: the prefix
+    // has already been sent to the consumer and cannot be retracted.
+    fn apply_tool_call_snapshot(
+        &mut self,
+        position: usize,
+        explicit_index: Option<u64>,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments: Option<&str>,
+        signature: Option<&str>,
+    ) -> Result<()> {
+        let id = id.map(str::trim).filter(|s| !s.is_empty());
+        let name = name.map(str::trim).filter(|s| !s.is_empty());
+        // A full message normally omits indices. Match by ID first, even
+        // if parallel calls appear in a different order in the snapshot.
+        let by_id = id.and_then(|id| {
+            self.tool_call_accumulators
+                .iter()
+                .find_map(|(&index, call)| (call.id == id).then_some(index))
+        });
+        let index = explicit_index.or(by_id).unwrap_or(position as u64);
+        anyhow::ensure!(
+            by_id.is_none_or(|known| known == index),
+            "Conflicting tool call index in final message at index {index}"
+        );
+        let mut suffix = arguments;
+        if let Some(call) = self.tool_call_accumulators.get(&index) {
+            anyhow::ensure!(
+                id.is_none_or(|id| call.id.is_empty() || id == call.id)
+                    && name.is_none_or(|name| call.name.is_empty() || name == call.name),
+                "Conflicting tool call identity in final message at index {index}"
+            );
+            if let Some(full) = arguments {
+                suffix = Some(full.strip_prefix(&call.arguments).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Conflicting tool call arguments in final message at index {index}"
+                    )
+                })?);
+            }
+        }
+        self.apply_tool_call_delta(index, id, name, suffix, signature);
+        Ok(())
+    }
+
     fn parse_next_event(&mut self) -> Option<StreamEvent> {
+        if self.tool_call_conflict {
+            return None;
+        }
         if let Some(event) = self.pending.pop_front() {
             return Some(event);
         }
@@ -423,7 +473,8 @@ impl OpenRouterStream {
             // Parse choices
             if let Some(choices) = parsed.get("choices").and_then(|c| c.as_array()) {
                 for choice in choices {
-                    if let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) {
+                    let chunk = choice.get("delta").filter(|value| !value.is_null());
+                    if let Some(delta) = chunk.or_else(|| choice.get("message")) {
                         if let Some(reasoning_content) = delta
                             .get("reasoning_content")
                             .or_else(|| delta.get("reasoning"))
@@ -464,8 +515,8 @@ impl OpenRouterStream {
                         // Tool calls
                         if let Some(tool_calls) = delta.get("tool_calls").and_then(|t| t.as_array())
                         {
-                            for tc in tool_calls {
-                                let index = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0);
+                            for (position, tc) in tool_calls.iter().enumerate() {
+                                let index = tc.get("index").and_then(Value::as_u64);
                                 let function = tc.get("function");
                                 // Compatible APIs may send a complete JSON value
                                 // instead of the usual string fragment. Preserve
@@ -478,18 +529,36 @@ impl OpenRouterStream {
                                             None => std::borrow::Cow::Owned(value.to_string()),
                                         }
                                     });
-                                self.apply_tool_call_delta(
+                                let id = tc.get("id").and_then(Value::as_str);
+                                let name =
+                                    function.and_then(|f| f.get("name")).and_then(Value::as_str);
+                                let signature = tc
+                                    .pointer("/extra_content/google/thought_signature")
+                                    .and_then(Value::as_str);
+                                if chunk.is_some() {
+                                    self.apply_tool_call_delta(
+                                        index.unwrap_or(0),
+                                        id,
+                                        name,
+                                        arguments.as_deref(),
+                                        signature,
+                                    );
+                                } else if let Err(error) = self.apply_tool_call_snapshot(
+                                    position,
                                     index,
-                                    tc.get("id").and_then(|i| i.as_str()),
-                                    function
-                                        .and_then(|f| f.get("name"))
-                                        .and_then(|n| n.as_str()),
+                                    id,
+                                    name,
                                     arguments.as_deref(),
-                                    tc.get("extra_content")
-                                        .and_then(|value| value.get("google"))
-                                        .and_then(|value| value.get("thought_signature"))
-                                        .and_then(|value| value.as_str()),
-                                );
+                                    signature,
+                                ) {
+                                    // Do not finalize a conflicting call at [DONE] or EOF,
+                                    // even if the consumer continues polling after Error.
+                                    self.tool_call_conflict = true;
+                                    return Some(StreamEvent::Error {
+                                        message: error.to_string(),
+                                        retry_after_secs: None,
+                                    });
+                                }
                             }
                         }
                     }
@@ -582,6 +651,9 @@ impl Stream for OpenRouterStream {
         loop {
             if let Some(event) = self.parse_next_event() {
                 return Poll::Ready(Some(Ok(event)));
+            }
+            if self.tool_call_conflict {
+                return Poll::Ready(None);
             }
 
             match self.inner.as_mut().poll_next(cx) {
