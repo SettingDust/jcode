@@ -509,6 +509,7 @@ pub(super) fn prepare_messages(
 
     let key = FullPrepCacheKey {
         compact_thinking: crate::config::config().display.compact_thinking,
+        always_visible_tools: crate::config::config().display.always_visible_tools.clone(),
         width,
         height,
         diff_mode: app.diff_mode(),
@@ -1016,6 +1017,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
 
     let key = BodyCacheKey {
         compact_thinking: crate::config::config().display.compact_thinking,
+        always_visible_tools: crate::config::config().display.always_visible_tools.clone(),
         width,
         diff_mode: app.diff_mode(),
         // Pinning changes which tool messages participate in the transcript.

@@ -33,6 +33,8 @@ pub struct DisplayConfig {
     /// Remove blank rows before thinking activity (default: false).
     /// Applies to retained, embedded assistant, and live-streaming reasoning.
     pub compact_thinking: bool,
+    /// Tool names excluded from automatic folding. An empty list disables exclusions.
+    pub always_visible_tools: Vec<String>,
     /// How to display reasoning/thinking content (off/full/current).
     /// When unset, falls back to `show_thinking` (true => full, false => off).
     #[serde(
@@ -221,6 +223,7 @@ impl Default for DisplayConfig {
             centered: false,
             show_thinking: true,
             compact_thinking: false,
+            always_visible_tools: vec!["write".into(), "edit".into(), "apply_patch".into()],
             reasoning_display: Some(ReasoningDisplayMode::Full),
             diagram_mode: DiagramDisplayMode::default(),
             markdown_spacing: MarkdownSpacingMode::default(),
@@ -386,6 +389,18 @@ mod tests {
         let missing: DisplayConfig = serde_json::from_str("{}").expect("display config");
         assert!(missing.show_thinking);
         assert_eq!(missing.reasoning_display(), ReasoningDisplayMode::Full);
+    }
+
+    #[test]
+    fn always_visible_tools_defaults_and_overrides() {
+        let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.always_visible_tools, ["write", "edit", "apply_patch"]);
+        let custom: DisplayConfig =
+            serde_json::from_str(r#"{"always_visible_tools":["read"]}"#).unwrap();
+        assert_eq!(custom.always_visible_tools, ["read"]);
+        let disabled: DisplayConfig =
+            serde_json::from_str(r#"{"always_visible_tools":[]}"#).unwrap();
+        assert!(disabled.always_visible_tools.is_empty());
     }
 
     #[test]

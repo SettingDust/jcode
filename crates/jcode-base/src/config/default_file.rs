@@ -216,6 +216,9 @@ usage_display = "left"
 # Show thinking/reasoning content (default: true)
 show_thinking = true
 
+# Keep these tools visible when folding tool calls. Set to [] to disable exclusions.
+always_visible_tools = ["write", "edit", "apply_patch"]
+
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript

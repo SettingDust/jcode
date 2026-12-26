@@ -7,6 +7,7 @@ fn test_body_cache_state_keeps_multiple_width_entries() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,
@@ -90,6 +91,12 @@ fn test_body_cache_state_keeps_multiple_width_entries() {
         assert!(cache.get_exact(&compact_key).is_none());
         assert!(cache.best_incremental_base(&compact_key, 4).is_none());
         assert!(cache.take_best_incremental_base(&compact_key).is_none());
+        let tools_key = BodyCacheKey {
+            always_visible_tools: vec!["write".into()],
+            ..key_a.clone()
+        };
+        assert!(cache.get_exact(&tools_key).is_none());
+        assert!(cache.best_incremental_base(&tools_key, 4).is_none());
         let link_urls_key = BodyCacheKey {
             show_link_urls: true,
             ..key_a.clone()
@@ -110,6 +117,7 @@ fn test_body_cache_state_does_not_reuse_a_different_mermaid_aspect_profile() {
         diagram_mode: crate::config::DiagramDisplayMode::None,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: Some(1500),
         pin_images: true,
         inline_images_visible: true,
@@ -146,6 +154,7 @@ fn test_body_cache_state_evicts_oldest_entries() {
             diagram_mode: crate::config::DiagramDisplayMode::Pinned,
             centered: false,
             compact_thinking: false,
+            always_visible_tools: Vec::new(),
             mermaid_aspect_bucket: None,
             pin_images: true,
             inline_images_visible: true,
@@ -190,6 +199,7 @@ fn test_body_cache_state_accepts_large_single_entry_within_total_budget() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,
@@ -240,6 +250,7 @@ fn test_body_cache_state_retains_oversized_hot_entry() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,
@@ -274,6 +285,7 @@ fn test_body_cache_state_keeps_two_oversized_width_entries_hot() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,
@@ -315,6 +327,7 @@ fn test_body_cache_state_uses_oversized_hot_entry_as_incremental_base() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,
@@ -570,6 +583,7 @@ fn test_full_prep_cache_state_keeps_multiple_width_entries() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: false,
         streaming_text_len: 0,
@@ -652,6 +666,11 @@ fn test_full_prep_cache_state_keeps_multiple_width_entries() {
         }
         assert!(cache.get_exact(&key_a).is_some());
         assert!(cache.get_exact(&compact_key).is_none());
+        let tools_key = FullPrepCacheKey {
+            always_visible_tools: vec!["write".into()],
+            ..key_a.clone()
+        };
+        assert!(cache.get_exact(&tools_key).is_none());
         let link_urls_key = FullPrepCacheKey {
             show_link_urls: true,
             ..key_a.clone()
@@ -671,6 +690,7 @@ fn test_full_prep_cache_state_does_not_reuse_a_different_mermaid_aspect_profile(
         diagram_mode: crate::config::DiagramDisplayMode::None,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: Some(1500),
         is_processing: false,
         streaming_text_len: 0,
@@ -709,6 +729,7 @@ fn test_full_prep_cache_state_evicts_oldest_entries() {
             diagram_mode: crate::config::DiagramDisplayMode::Pinned,
             centered: false,
             compact_thinking: false,
+            always_visible_tools: Vec::new(),
             mermaid_aspect_bucket: None,
             is_processing: false,
             streaming_text_len: 0,
@@ -757,6 +778,7 @@ fn test_full_prep_cache_state_accepts_large_single_entry_within_total_budget() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: false,
         streaming_text_len: 0,
@@ -810,6 +832,7 @@ fn test_full_prep_cache_state_retains_oversized_hot_entry() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: true,
         streaming_text_len: 4096,
@@ -848,6 +871,7 @@ fn test_full_prep_cache_state_keeps_two_oversized_width_entries_hot() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: true,
         streaming_text_len: 4096,
@@ -1077,6 +1101,7 @@ fn test_full_prep_cache_drops_superseded_streaming_frames() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: streaming_text_len > 0,
         streaming_text_len,
@@ -1136,6 +1161,7 @@ fn test_body_cache_drops_superseded_message_versions() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         pin_images: true,
         inline_images_visible: true,

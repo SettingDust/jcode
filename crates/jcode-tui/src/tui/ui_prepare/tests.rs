@@ -123,6 +123,7 @@ fn header_invalidation_discards_composed_account_quota_frames() {
         diagram_mode: crate::config::DiagramDisplayMode::Pinned,
         centered: false,
         compact_thinking: false,
+        always_visible_tools: Vec::new(),
         mermaid_aspect_bucket: None,
         is_processing: false,
         streaming_text_len: 0,

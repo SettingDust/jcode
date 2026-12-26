@@ -897,6 +897,7 @@ struct BodyCacheKey {
     diagram_mode: crate::config::DiagramDisplayMode,
     centered: bool,
     compact_thinking: bool,
+    always_visible_tools: Vec<String>,
     /// Mermaid render geometry depends on the scoped transcript/pane aspect
     /// profile as well as width. A vertical terminal resize can change this
     /// bucket without changing `width`, so it must invalidate the prepared body.
@@ -1095,6 +1096,7 @@ struct FullPrepCacheKey {
     diagram_mode: crate::config::DiagramDisplayMode,
     centered: bool,
     compact_thinking: bool,
+    always_visible_tools: Vec<String>,
     /// The scoped Mermaid profile can also change when pane geometry changes
     /// while the transcript rectangle stays the same.
     mermaid_aspect_bucket: Option<u16>,
