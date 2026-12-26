@@ -449,3 +449,31 @@ fn assert_compact_reminder_live(reminder: &str) {
         assert_eq!(app.display_messages().last().unwrap().role, "user");
     }
 }
+
+#[test]
+fn completion_echo_is_hidden_live_and_on_restore_only_for_matching_reports() {
+    use crate::tui::DisplayMessage;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let report = "Agent jaguar completed their work.\n\nFinal response:\nTests passed.";
+    let echo = format!("{report}\n\nIntegrate results. Continue actionable work or stop idle workers.");
+    let notice = || DisplayMessage::swarm("Swarm · jaguar", report);
+    app.push_display_message(notice());
+    let before = app.display_messages().len();
+    handle_server_event(
+        &mut app,
+        soft_interrupt_injected(&echo, Some("system")),
+        &mut remote,
+    );
+    assert_eq!(app.display_messages().len(), before);
+    app.replace_display_messages(vec![notice(), DisplayMessage::system(echo.clone())]);
+    assert_eq!(app.display_messages().len(), 1);
+    assert_eq!(app.display_messages()[0].content, report);
+    for other in [echo.replace("passed", "failed"), echo.replace("jaguar", "owl"), report.into()] {
+        app.replace_display_messages(vec![notice(), DisplayMessage::system(other)]);
+        assert_eq!(app.display_messages().len(), 2);
+    }
+}

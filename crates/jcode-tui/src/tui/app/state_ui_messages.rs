@@ -171,6 +171,11 @@ impl App {
         if self.try_collapse_reload_notice(&message) {
             return;
         }
+        if self.display_messages.last().is_some_and(|previous| {
+            super::remote_notifications::completion_echo(previous, &message)
+        }) {
+            return;
+        }
         if self.try_coalesce_repeated_display_message(&message) {
             return;
         }
@@ -235,6 +240,9 @@ impl App {
             }
         }
         compact_display_messages_for_storage(&mut messages);
+        messages.dedup_by(|later, earlier| {
+            super::remote_notifications::completion_echo(earlier, later)
+        });
         self.display_messages = messages;
         self.attempt_committed_assistant_messages = 0;
         self.sync_compacted_history_lazy_from_display_messages();
