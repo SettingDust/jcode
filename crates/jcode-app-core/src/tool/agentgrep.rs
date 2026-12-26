@@ -75,6 +75,7 @@ fn spawn_cancellable_search(
     })
 }
 
+mod anchors;
 mod args;
 mod context;
 
@@ -241,7 +242,7 @@ impl Tool for AgentGrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search code/filenames. Prefer this tool over shell commands. Defaults to grep mode."
+        "Search code/filenames. Prefer this tool over shell commands. Defaults to grep mode. Complete grep lines use anchor:lineno|text."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -460,10 +461,14 @@ fn execute_linked_agentgrep(
             // header still reports the true total, so the caller sees that more
             // matches exist and can raise the cap deliberately.
             let max_regions = params.max_regions.or(Some(DEFAULT_GREP_MAX_REGIONS));
-            Ok(
-                ToolOutput::new(render_grep_output(&result, &args, max_regions))
-                    .with_title("agentgrep grep"),
-            )
+            Ok(ToolOutput::new(anchors::render_grep(
+                &result,
+                &args,
+                max_regions,
+                &root,
+                ctx,
+            ))
+            .with_title("agentgrep grep"))
         }
         "find" => {
             let args = build_find_args(params, ctx)?;

@@ -208,27 +208,27 @@ async fn read_tool_supports_start_line_and_end_line() {
         .expect("read execution should succeed");
 
     assert!(
-        output.output.contains("2\ttwo"),
+        output.output.contains(":2|two"),
         "output={:?}",
         output.output
     );
     assert!(
-        output.output.contains("3\tthree"),
+        output.output.contains(":3|three"),
         "output={:?}",
         output.output
     );
     assert!(
-        output.output.contains("4\tfour"),
+        output.output.contains(":4|four"),
         "output={:?}",
         output.output
     );
     assert!(
-        !output.output.contains("1\tone"),
+        !output.output.contains(":1|one"),
         "output={:?}",
         output.output
     );
     assert!(
-        !output.output.contains("5\tfive"),
+        !output.output.contains(":5|five"),
         "output={:?}",
         output.output
     );
@@ -280,17 +280,17 @@ async fn read_tool_supports_start_line_with_limit() {
         .expect("read execution should succeed");
 
     assert!(
-        output.output.contains("2\ttwo"),
+        output.output.contains(":2|two"),
         "output={:?}",
         output.output
     );
     assert!(
-        output.output.contains("3\tthree"),
+        output.output.contains(":3|three"),
         "output={:?}",
         output.output
     );
     assert!(
-        !output.output.contains("4\tfour"),
+        !output.output.contains(":4|four"),
         "output={:?}",
         output.output
     );
@@ -322,17 +322,17 @@ async fn read_tool_prefers_end_line_over_limit() {
         .expect("read execution should succeed");
 
     assert!(
-        output.output.contains("2\ttwo"),
+        output.output.contains(":2|two"),
         "output={:?}",
         output.output
     );
     assert!(
-        output.output.contains("3\tthree"),
+        output.output.contains(":3|three"),
         "output={:?}",
         output.output
     );
     assert!(
-        !output.output.contains("4\tfour"),
+        !output.output.contains(":4|four"),
         "output={:?}",
         output.output
     );
@@ -439,4 +439,42 @@ async fn read_tool_refuses_undecodable_image_without_image_block() {
         "{}",
         output.output
     );
+}
+
+#[tokio::test]
+async fn read_anchors_use_full_text_and_absolute_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.txt");
+    let text = "one\r\n\r\n  三|x\r\n";
+    std::fs::write(&path, text).unwrap();
+    let ctx = make_ctx(dir.path().into());
+    let result = ReadTool::new()
+        .execute(
+            json!({"file_path":"sample.txt", "start_line":2}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+    let anchors = crate::tool::hashline::serve_many(&ctx.session_id, &path, text, &[1, 2]);
+    assert!(anchors.iter().all(|anchor| !anchor.is_empty()));
+    assert_eq!(
+        result.output,
+        format!("{}:2|\n{}:3|  三|x\n", anchors[0], anchors[1])
+    );
+}
+
+#[tokio::test]
+async fn read_preview_does_not_consume_next_lines_anchor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preview.txt");
+    let text = format!("{}\nnext\n", "x".repeat(MAX_LINE_LEN + 1));
+    std::fs::write(&path, &text).unwrap();
+    let ctx = make_ctx(dir.path().into());
+    let result = ReadTool::new()
+        .execute(json!({"file_path":"preview.txt"}), ctx.clone())
+        .await
+        .unwrap();
+    let anchors = crate::tool::hashline::serve_many(&ctx.session_id, &path, &text, &[1]);
+    assert!(result.output.starts_with("[line 1] "));
+    assert!(result.output.ends_with(&format!("{}:2|next\n", anchors[0])));
 }

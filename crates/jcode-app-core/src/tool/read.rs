@@ -122,7 +122,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read text, images, PDFs, or videos (up to 16 MiB on supported models)."
+        "Read text, images, PDFs, or videos (up to 16 MiB on supported models). Complete text lines use anchor:lineno|text."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -197,38 +197,48 @@ impl Tool for ReadTool {
         // Read file
         let content = tokio::fs::read_to_string(&path).await?;
 
-        // Single-pass: count lines while building output
-        let mut output = String::with_capacity(range.limit.min(2000) * 80);
-        let mut total_lines = 0usize;
+        let mut lines = content.lines().enumerate();
+        let visible: Vec<_> = lines
+            .by_ref()
+            .skip(range.offset)
+            .take(range.limit)
+            .collect();
+        let total_lines = visible
+            .last()
+            .map_or_else(|| content.lines().count(), |(i, _)| i + 1 + lines.count());
+        let end = (range.offset + range.limit).min(total_lines);
+        let indices: Vec<_> = visible
+            .iter()
+            .filter_map(|&(i, line)| (line.len() <= MAX_LINE_LEN).then_some(i))
+            .collect();
+        let anchors = if indices.is_empty() {
+            Vec::new()
+        } else {
+            crate::tool::hashline::serve_many(
+                &ctx.session_id,
+                &std::path::absolute(&path)?,
+                &content,
+                &indices,
+            )
+        };
+        let mut output = String::with_capacity(indices.len().min(2000) * 80);
         let mut truncated_line_count = 0usize;
-        let end_exclusive = range.offset + range.limit;
-        {
+        let mut anchors = anchors.into_iter();
+        for (i, line) in visible {
             use std::fmt::Write;
-            for (i, line) in content.lines().enumerate() {
-                total_lines = i + 1;
-                if i < range.offset {
-                    continue;
-                }
-                if i >= end_exclusive {
-                    // Still need to count remaining lines
-                    continue;
-                }
-                let line_num = i + 1;
-                if line.len() > MAX_LINE_LEN {
-                    truncated_line_count += 1;
-                    let _ = writeln!(
-                        output,
-                        "{:>5}\t{}...",
-                        line_num,
-                        crate::util::truncate_str(line, MAX_LINE_LEN)
-                    );
-                } else {
-                    let _ = writeln!(output, "{:>5}\t{}", line_num, line);
-                }
+            let line_num = i + 1;
+            if line.len() > MAX_LINE_LEN {
+                truncated_line_count += 1;
+                let _ = writeln!(
+                    output,
+                    "[line {line_num}] {}...",
+                    crate::util::truncate_str(line, MAX_LINE_LEN)
+                );
+            } else {
+                let anchor = anchors.next().unwrap_or_default();
+                let _ = writeln!(output, "{anchor}:{line_num}|{line}");
             }
         }
-
-        let end = end_exclusive.min(total_lines);
 
         // Publish file touch event for swarm coordination
         Bus::global().publish(BusEvent::FileTouch(FileTouch {

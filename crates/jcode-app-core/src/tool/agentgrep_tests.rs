@@ -1191,3 +1191,51 @@ fn grep_defaults_to_a_bounded_match_count() {
         DEFAULT_GREP_MAX_REGIONS
     );
 }
+
+#[test]
+fn grep_anchors_only_visible_complete_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.txt");
+    let text = format!(
+        "before\r\n  needle | 中文\r\nneedle {}\r\nneedle omitted\r\n",
+        "x".repeat(600)
+    );
+    fs::write(&path, &text).unwrap();
+    let ctx = test_ctx(dir.path());
+    let params = AgentGrepInput {
+        path: Some("sample.txt".into()),
+        ..grep_input("needle", Some(2))
+    };
+    let output = execute_linked_agentgrep(&params, &ctx, None)
+        .unwrap()
+        .output;
+    let anchor = crate::tool::hashline::serve_many(&ctx.session_id, &path, &text, &[1]);
+    assert!(!anchor[0].is_empty());
+    assert!(
+        output.contains(&format!("{}:2|  needle | 中文", anchor[0])),
+        "{output}"
+    );
+    assert!(output.contains("      - @ 3 needle "), "{output}");
+    assert!(!output.contains("needle omitted"), "{output}");
+    assert!(output.contains("1 more matches omitted"), "{output}");
+}
+
+#[test]
+fn grep_checks_each_file_against_current_source_and_preserves_paths_only() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(dir.path().join(name), "first\nneedle\n").unwrap();
+    }
+    let ctx = test_ctx(dir.path());
+    let mut args = build_grep_args(&grep_input("needle", None), &ctx).unwrap();
+    let result = run_grep(dir.path(), &args).unwrap();
+    fs::write(dir.path().join("a.txt"), "first\nchanged\n").unwrap();
+    let output = anchors::render_grep(&result, &args, None, dir.path(), &ctx);
+    assert_eq!(output.matches(":2|needle").count(), 1, "{output}");
+    assert_eq!(output.matches("      - @ 2 needle").count(), 1, "{output}");
+    args.paths_only = true;
+    assert_eq!(
+        anchors::render_grep(&result, &args, None, dir.path(), &ctx),
+        render_grep_output(&result, &args, None)
+    );
+}
