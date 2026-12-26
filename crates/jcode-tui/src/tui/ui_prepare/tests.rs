@@ -172,6 +172,13 @@ fn centered_mode_centers_unstructured_messages_and_preserves_structured_left_blo
 }
 
 #[test]
+fn meta_ends_tool_fold() {
+    let meta = DisplayMessage::meta("1.2s · ↑12 ↓34");
+    assert!(!tool_fold::candidate(&meta));
+    assert_eq!(tool_fold::run_len(&[DisplayMessage::assistant(""), meta]), 1);
+}
+
+#[test]
 fn prepare_body_preserves_multiline_user_prompt_lines() {
     let mut lines = Vec::new();
     let mut raw_plain_lines = Vec::new();
@@ -194,7 +201,7 @@ fn prepare_body_preserves_multiline_user_prompt_lines() {
     let plain: Vec<String> = lines.iter().map(ui::line_plain_text).collect();
 
     assert_eq!(plain.len(), 4);
-    assert_eq!(plain[0], "1› first line");
+    assert_eq!(plain[0], "1 first line");
     assert_eq!(plain[1], "   second line");
     assert_eq!(plain[2], "   ");
     assert_eq!(plain[3], "   third line");

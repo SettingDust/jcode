@@ -97,7 +97,7 @@ fn prompt_preview_lines_uncached(
     lines.push(
         Line::from(vec![
             Span::styled(number, style.fg(dim_color())),
-            Span::styled("› ", style.fg(user_color())),
+            Span::styled(crate::tui::ui::prepare::USER_MARKER, style.fg(user_color())),
             Span::styled(head, style.fg(user_text())),
         ])
         .alignment(align),

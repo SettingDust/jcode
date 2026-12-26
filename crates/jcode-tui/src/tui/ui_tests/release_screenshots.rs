@@ -74,7 +74,7 @@ fn dump(name: &str, app: &TestState) {
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect::<String>()
     };
-    let start = (0..H).find(|&y| text_row(y).contains("1›")).unwrap_or(0);
+    let start = (0..H).find(|&y| text_row(y).contains("1")).unwrap_or(0);
     let end = (0..H)
         .rev()
         .find(|&y| !text_row(y).trim().is_empty())

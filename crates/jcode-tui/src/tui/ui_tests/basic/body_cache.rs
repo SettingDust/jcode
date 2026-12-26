@@ -478,8 +478,8 @@ fn test_prepare_body_swarm_await_wake_is_not_a_numbered_prompt() {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(!text.contains("🐝 Swarm await"), "{text}");
-            assert!(text.contains("1› first prompt"), "{text}");
-            assert!(text.contains("2› second prompt"), "{text}");
+            assert!(text.contains("1 first prompt"), "{text}");
+            assert!(text.contains("2 second prompt"), "{text}");
             assert!(!text.contains("worker transcript"), "{text}");
             assert!(!text.contains("Swarm await finished"), "{text}");
             assert_eq!(prepared.user_prompt_texts.len(), 2);
@@ -559,7 +559,7 @@ fn test_prepare_body_incremental_applies_compaction_prompt_offset() {
     let prompt_number_for = |prep: &PreparedMessages, content: &str| -> Option<usize> {
         for line in &prep.wrapped_lines {
             let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            if let Some((prefix, rest)) = text.split_once("› ")
+            if let Some((prefix, rest)) = text.split_once(" ")
                 && rest.starts_with(content)
             {
                 return prefix.trim().parse::<usize>().ok();

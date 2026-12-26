@@ -149,6 +149,8 @@ fn todo_change_lines(
     super::todo_changes::render_todo_change_lines(prev.as_deref(), &next, width)
 }
 
+pub(super) const USER_MARKER: &str = " ";
+
 #[expect(
     clippy::too_many_arguments,
     reason = "User prompt rendering updates the prepared-line side tables together"
@@ -165,7 +167,7 @@ fn push_user_prompt_lines(
     align: ratatui::layout::Alignment,
 ) {
     let prefix_width = unicode_width::UnicodeWidthStr::width(prompt_num.to_string().as_str())
-        + unicode_width::UnicodeWidthStr::width("› ");
+        + unicode_width::UnicodeWidthStr::width(USER_MARKER);
     // Callers supply already projected user-facing content.
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     for (line_idx, content_line) in normalized.split('\n').enumerate() {
@@ -184,7 +186,7 @@ fn push_user_prompt_lines(
                     format!("{}", prompt_num),
                     user_prompt_number_style(num_color),
                 ),
-                Span::styled("› ", user_prompt_accent_style()),
+                Span::styled(USER_MARKER, user_prompt_accent_style()),
             ]
         } else {
             vec![Span::styled(

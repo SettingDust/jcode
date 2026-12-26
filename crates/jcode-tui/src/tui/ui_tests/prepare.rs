@@ -772,6 +772,7 @@ fn test_prepare_messages_centers_meta_footer_in_centered_mode() {
         .find(|line| extract_line_text(line).contains("↑12 ↓34"))
         .expect("missing meta footer line");
 
+    assert!(extract_line_text(footer).contains(" 1.2s · ↑12 ↓34"));
     assert_eq!(
         footer.alignment,
         Some(Alignment::Center),

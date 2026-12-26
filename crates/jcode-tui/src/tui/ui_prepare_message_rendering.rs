@@ -171,13 +171,11 @@ pub(super) fn render_message_into(
             let raw_line = acc.raw_plain_lines.len();
             acc.raw_plain_lines.push(content.clone());
             let raw_width = ui::line_display_width(&content);
-            let prefix_width = if centered {
-                0
-            } else {
-                unicode_width::UnicodeWidthStr::width("  ")
-            };
+            // Keep the clock outside the selectable metrics text.
+            let prefix = if centered { " " } else { "   " };
+            let prefix_width = ui::line_display_width(prefix);
             let line = Line::from(vec![
-                Span::raw(if centered { "" } else { "  " }),
+                Span::styled(prefix, Style::default().fg(dim_color())),
                 Span::styled(content, Style::default().fg(dim_color())),
             ])
             .alignment(align);
