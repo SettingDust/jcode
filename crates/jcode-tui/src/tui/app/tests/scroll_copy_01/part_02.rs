@@ -3,7 +3,10 @@ fn prepare_open_process(app: &mut App, index: usize) {
     use crate::tui::ui::prepare::tool_fold::key;
 
     let msg = &app.display_messages[index];
-    app.expanded_tools.insert(key(msg, index, true).unwrap());
+    let Some(group) = key(msg, index, true) else {
+        return;
+    };
+    app.expanded_tools.insert(group);
     if msg.tool_data.is_some() {
         app.expanded_tools.insert(key(msg, index, false).unwrap());
     }

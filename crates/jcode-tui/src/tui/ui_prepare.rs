@@ -1338,6 +1338,7 @@ mod viewport_preview_tests;
 struct BodyAcc {
     // Exclusive end and expansion state of the current contiguous tool run.
     tool_run: (usize, bool),
+    frames: Vec<(std::ops::Range<usize>, Style)>,
     lines: Vec<Line<'static>>,
     raw_plain_lines: Vec<String>,
     line_raw_overrides: Vec<Option<WrappedLineMap>>,
@@ -1363,7 +1364,8 @@ struct BodyAcc {
 
 impl BodyAcc {
     fn wrap(self, width: u16) -> PreparedMessages {
-        wrap_lines_with_map(
+        wrap_framed_lines(
+            &self.frames,
             self.lines,
             self.raw_plain_lines,
             &self.line_raw_overrides,
@@ -2328,6 +2330,34 @@ fn shrink_wrapped_lines(wrapped_lines: &mut Vec<Line<'static>>) {
 )]
 fn wrap_lines_with_map(
     lines: Vec<Line<'static>>,
+    raw_plain_lines: Vec<String>,
+    line_raw_overrides: &[Option<WrappedLineMap>],
+    line_copy_offsets: &[usize],
+    user_line_indices: &[usize],
+    user_prompt_texts: &[Arc<str>],
+    width: u16,
+    edit_ranges: &[(usize, String, usize, usize, bool)],
+    copy_ranges: &[RawCopyTarget],
+    segments: &[(u64, usize, usize, usize)],
+) -> PreparedMessages {
+    wrap_framed_lines(
+        &[],
+        lines,
+        raw_plain_lines,
+        line_raw_overrides,
+        line_copy_offsets,
+        user_line_indices,
+        user_prompt_texts,
+        width,
+        edit_ranges,
+        copy_ranges,
+        segments,
+    )
+}
+
+fn wrap_framed_lines(
+    frames: &[(std::ops::Range<usize>, Style)],
+    lines: Vec<Line<'static>>,
     mut raw_plain_lines: Vec<String>,
     line_raw_overrides: &[Option<WrappedLineMap>],
     line_copy_offsets: &[usize],
@@ -2352,6 +2382,7 @@ fn wrap_lines_with_map(
         }
     }
     let mut wrapped_idx = 0usize;
+    let mut frames = frames.iter().peekable();
 
     let mut raw_to_wrapped: Vec<usize> = Vec::with_capacity(lines.len() + 1);
 
@@ -2370,7 +2401,21 @@ fn wrap_lines_with_map(
         raw_to_wrapped.push(wrapped_idx);
         let is_user_line = user_line_mask.get(orig_idx).copied().unwrap_or(false);
         let wrap_width = if is_user_line { user_width } else { full_width };
-        let new_lines = markdown::wrap_line(line, wrap_width);
+        while frames
+            .peek()
+            .is_some_and(|(range, _)| orig_idx >= range.end)
+        {
+            frames.next();
+        }
+        let frame = frames.peek().filter(|(range, _)| range.contains(&orig_idx));
+        let mut new_lines = markdown::wrap_line(
+            line,
+            if frame.is_some() {
+                user_width.saturating_sub(4).max(1)
+            } else {
+                wrap_width
+            },
+        );
         let count = new_lines.len();
         let first_copy_offset = line_copy_offsets.get(orig_idx).copied().unwrap_or(0);
         // Same invariant as `wrap_lines`: the row widths sum to the source span
@@ -2414,6 +2459,26 @@ fn wrap_lines_with_map(
             }
         }
 
+        // Add the frame after wrapping so it never becomes part of the copied text.
+        if let Some((range, style)) = frame {
+            for (n, row) in new_lines.iter_mut().enumerate() {
+                if orig_idx == range.start || orig_idx + 1 == range.end {
+                    let (l, r) = if orig_idx == range.start {
+                        ("╭", "╮")
+                    } else {
+                        ("╰", "╯")
+                    };
+                    *row = Line::styled(format!("{l}{}{r}", "─".repeat(user_width - 2)), *style);
+                } else {
+                    let pad = user_width.saturating_sub(3 + row.width());
+                    row.spans.insert(0, Span::styled("│ ", *style));
+                    row.spans
+                        .push(Span::styled(format!("{}│", " ".repeat(pad)), *style));
+                    row.alignment = Some(ratatui::layout::Alignment::Left);
+                    wrapped_copy_offsets[wrapped_idx + n] += 2;
+                }
+            }
+        }
         wrapped_lines.extend(new_lines);
         wrapped_idx += count;
     }

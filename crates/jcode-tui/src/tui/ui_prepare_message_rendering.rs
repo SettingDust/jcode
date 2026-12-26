@@ -73,6 +73,10 @@ pub(super) fn render_message_into(
                     &visible
                 }
             };
+            let start = acc.lines.len();
+            if width >= 16 {
+                acc.push_blank();
+            }
             push_user_prompt_lines(
                 &mut acc.lines,
                 &mut acc.raw_plain_lines,
@@ -82,6 +86,11 @@ pub(super) fn render_message_into(
                 prompt_text,
                 align,
             );
+            if width >= 16 {
+                acc.push_blank();
+                acc.frames
+                    .push((start..acc.lines.len(), Style::default().fg(user_color())));
+            }
             if !crate::session::is_attached_image_label_text(&msg.content) {
                 let ordinal = acc.anchor_prompt_ordinal;
                 acc.anchor_prompt_ordinal += 1;
@@ -270,11 +279,22 @@ pub(super) fn render_message_into(
             }
         }
         "system" => {
-            let content_width = width.saturating_sub(4);
+            let framed =
+                width >= 16 && !messages::is_kv_cache_footer(msg) && !msg.content.trim().is_empty();
+            let start = acc.lines.len();
+            if framed {
+                acc.push_blank();
+            }
+            let content_width = width.saturating_sub(if framed { 6 } else { 4 });
             let cached =
                 get_cached_message_lines(msg, content_width, diff_mode, render_system_message);
             for line in cached {
                 acc.push_auto(align_if_unset(line, align));
+            }
+            if framed {
+                acc.push_blank();
+                acc.frames
+                    .push((start..acc.lines.len(), Style::default().fg(dim_color())));
             }
         }
         // Terminal-style clear spacer (Ctrl+L): N blank rows that push the

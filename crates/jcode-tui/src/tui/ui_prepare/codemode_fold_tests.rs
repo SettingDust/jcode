@@ -7,14 +7,10 @@ fn codemode_fold_preserves_output_and_repeated_calls() {
     let output = format!("{body}\n[codemode calls] {data}");
     let (original, calls) = codemode_calls(&output).unwrap();
     assert_eq!(original, body);
-    let rows = calls.rows(|i| i == 1);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(child_header(&rows[0]), Some(0));
-    assert_eq!(child_header(&rows[1]), Some(1));
-    assert_eq!(child_header(&rows[2]), None);
-    assert!(rows[0].contains(FOLD_CLOSED));
-    assert!(rows[1].contains(FOLD_OPEN));
-    assert!(rows[2].contains("timing unavailable"));
+    assert_eq!(calls.names, ["read", "read"]);
+    assert!(child_header(&format!("    {FOLD_CLOSED}  read  a.txt")));
+    assert!(!child_header("      │ read"));
+    assert_eq!(script_body(body), "console:\nhello\nresult:\n42");
     assert_ne!(child_key(1, "id", 0), child_key(1, "id", 1));
     assert_ne!(child_key(1, "id", 0), child_key(2, "id", 0));
     assert!(codemode_calls(body).is_none());
@@ -23,14 +19,15 @@ fn codemode_fold_preserves_output_and_repeated_calls() {
 }
 
 #[test]
-fn codemode_fold_reports_omitted_calls() {
-    let calls = Calls {
-        names: vec!["bash".into(); 32],
-        total: 42,
-        previews: vec![],
-        activity: vec![Some(("error".into(), 17))],
-    };
-    let rows = calls.rows(|i| i == 0);
-    assert!(rows[1].contains("error · 17 ms"));
-    assert_eq!(rows.last().unwrap(), "    +10 more");
+fn codemode_fold_only_removes_script_metadata() {
+    assert_eq!(
+        script_body("[codemode] result:\n42\n\n[1 tool call, 0.2s, stored: a]"),
+        "42"
+    );
+    assert_eq!(script_body("result: undefined\n\n[1 tool call, 0.1s]"), "");
+    assert_eq!(script_body("result:\n[42]"), "[42]");
+    assert!(always_visible("functions.apply_patch"));
+    assert!(always_visible("Edit"));
+    assert!(always_visible("write"));
+    assert!(!always_visible("read"));
 }

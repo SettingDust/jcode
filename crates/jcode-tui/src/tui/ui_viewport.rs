@@ -818,8 +818,7 @@ pub(super) fn draw_messages(
             if prepared.message_index_at_line(scroll + offset) == Some(index)
                 && match child {
                     Some(n) => {
-                        super::prepare::tool_fold::child_header(&super::line_plain_text(line))
-                            == Some(n)
+                        super::prepare::tool_fold::child_at(&prepared, scroll + offset) == Some(n)
                     }
                     None => super::fold_header(&super::line_plain_text(line)) == Some(group),
                 }
@@ -1132,21 +1131,6 @@ pub(super) fn draw_messages(
         }
     }
 
-    let right_x = render_area.x + render_area.width.saturating_sub(1);
-    for &line_idx in &wrapped_user_indices[visible_user_start..visible_user_end] {
-        if line_idx >= scroll && line_idx < scroll + visible_height {
-            let screen_y = content_area.y + (line_idx - scroll) as u16;
-            let bar_area = Rect {
-                x: right_x,
-                y: screen_y,
-                width: 1,
-                height: 1,
-            };
-            let bar = Paragraph::new(Span::styled("│", Style::default().fg(user_color())));
-            frame.render_widget(bar, bar_area);
-        }
-    }
-
     if !show_native_scrollbar && scroll > 0 {
         let indicator = format!("↑{}", scroll);
         let indicator_area = Rect {
@@ -1189,7 +1173,10 @@ pub(super) fn draw_messages(
                 .into_iter()
                 .map(|(_, text)| {
                     let mut line = Line::from(vec![
-                        Span::styled(crate::tui::ui::prepare::USER_MARKER, dim_style.fg(user_color()).bg(user_bg())),
+                        Span::styled(
+                            crate::tui::ui::prepare::USER_MARKER,
+                            dim_style.fg(user_color()).bg(user_bg()),
+                        ),
                         Span::styled(text, dim_style.fg(user_text()).bg(user_bg())),
                     ]);
                     if line.width() > width {

@@ -156,30 +156,28 @@ fn tool_fold_frame_opens_group_then_result() {
     app.expanded_tools.clear();
     app.bump_display_messages_version();
     let restored = render_and_snap(&app, &mut terminal);
-    assert_eq!(restored.matches('\u{eab6}').count(), 2, "{restored}");
     assert!(
         restored.contains("Reply visible")
-            && !restored.contains("fold.txt")
-            && !restored.contains("reconnected now")
+            && restored.contains("afterXYZ")
+            && !restored.contains("reconnected now"),
+        "{restored}"
     );
-    click(&mut app, &terminal, "read +1");
+    assert!(
+        restored.contains('╭') && restored.contains('╰'),
+        "{restored}"
+    );
+    click(&mut app, &terminal, "Thinking ·");
     let rows = render_and_snap(&app, &mut terminal);
     assert!(
         rows.contains("reconnected now")
-            && rows.contains("fold.txt")
+            && rows.contains("afterXYZ")
             && rows.contains("First plan")
-            && rows.contains("Check sources"),
+            && !rows.contains("output-duplicate"),
         "{rows}"
     );
-    click(&mut app, &terminal, "fold.txt");
-    let diff = render_and_snap(&app, &mut terminal);
-    assert!(
-        diff.contains("afterXYZ") && !diff.contains("output-duplicate"),
-        "{diff}"
-    );
-    click(&mut app, &terminal, "read +1");
+    click(&mut app, &terminal, "Thinking ·");
     let closed = render_and_snap(&app, &mut terminal);
-    assert!(!closed.contains("afterXYZ") && closed.contains("Reply visible"));
+    assert!(closed.contains("afterXYZ") && closed.contains("Reply visible"));
     let mut nested = result("nested");
     let tc = nested.tool_data.as_mut().unwrap();
     tc.name = "codemode".into();
@@ -197,25 +195,52 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(
-        tree.contains("#2")
+        !tree.contains("#2")
             && tree.contains("inspect second")
             && !tree.contains("missingChildFile")
             && !tree.contains("[codemode calls]"),
         "{tree}"
     );
-    click(&mut app, &terminal, "#2");
+    click(&mut app, &terminal, "inspect second");
     let child = render_and_snap(&app, &mut terminal);
     assert!(
-        child.contains("error · 17 ms")
+        child.contains("17 ms")
             && child.contains("missingChildFile")
             && !child.contains("hiddenSibling")
             && !child.contains("returned · 5 ms")
             && child.contains("result: 42"),
         "{child}"
     );
-    click(&mut app, &terminal, "#2");
+    click(&mut app, &terminal, "inspect second");
     let tree = render_and_snap(&app, &mut terminal);
-    assert!(tree.contains("#1") && !tree.contains("17 ms"));
+    assert!(tree.contains("a.txt") && !tree.contains("17 ms"));
+    let mut mixed = result("mixed");
+    mixed.tool_data.as_mut().unwrap().name = "codemode".into();
+    mixed.content = format!(
+        "[codemode] result:\n42\n\n[2 tool calls, 0.1s]\n[codemode calls] {}",
+        serde_json::json!({
+            "names": ["edit", "read"], "total":2, "activity":[["returned",1],["returned",2]],
+            "previews":[{"input":{"file_path":"nested.txt","old_string":"oldLine","new_string":"newLine"},"output":"Edited nested.txt","truncated":false},
+            {"input":{"file_path":"next.txt"},"output":"nestedOutput","truncated":false}]
+        })
+    );
+    app.display_messages = vec![result("before"), mixed, result("after")];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(
+        tree.contains("newLine")
+            && tree.contains("next.txt")
+            && !tree.contains("nestedOutput")
+            && !tree.contains("[2 tool calls"),
+        "{tree}"
+    );
+    click(&mut app, &terminal, "next.txt");
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(
+        tree.contains("newLine") && tree.contains("nestedOutput"),
+        "{tree}"
+    );
     app.display_messages = vec![
         result("a"),
         DisplayMessage::system("Continuing all interrupted sessions..."),
@@ -227,6 +252,10 @@ fn tool_fold_frame_opens_group_then_result() {
     app.bump_display_messages_version();
     let screen = render_and_snap(&app, &mut terminal);
     assert_eq!(screen.matches('\u{eab6}').count(), 2, "{screen}");
+    assert!(
+        screen.matches('╭').count() >= 2 && screen.matches('╰').count() >= 2,
+        "{screen}"
+    );
     for notice in [
         "Continuing all interrupted sessions",
         "server_busy",

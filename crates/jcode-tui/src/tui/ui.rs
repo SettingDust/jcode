@@ -2504,8 +2504,10 @@ pub(crate) fn tool_fold_child(column: u16, row: u16) -> Option<usize> {
         return None;
     }
     let snapshot = copy_snapshot_for_pane(point.pane)?;
-    let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    prepare::tool_fold::child_header(&text)
+    let CopyViewportData::ChatFrame { prepared } = &snapshot.data else {
+        return None;
+    };
+    prepare::tool_fold::child_at(prepared, point.abs_line)
 }
 
 /// The entire header is clickable; drag selection takes priority on release.
@@ -2519,8 +2521,9 @@ pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
         return None;
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let group =
-        fold_header(&text).or_else(|| prepare::tool_fold::child_header(&text).map(|_| false))?;
+    let group = fold_header(&text).or_else(|| {
+        (prepare::tool_fold::child_header(&text) && !text.starts_with("    • ")).then_some(false)
+    })?;
     Some((prepared.message_index_at_line(point.abs_line)?, group))
 }
 

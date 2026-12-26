@@ -19,7 +19,33 @@ fn thought(msg: &DisplayMessage) -> bool {
         || (msg.effective_role() == "assistant" && msg.content.lines().any(marked))
 }
 
+fn always_visible(name: &str) -> bool {
+    let name = tools_ui::canonical_tool_name(name);
+    crate::config::config()
+        .display
+        .always_visible_tools
+        .iter()
+        .any(|item| {
+            let item = item.trim();
+            item.eq_ignore_ascii_case(name)
+                || (name == "apply_patch" && item.eq_ignore_ascii_case("apply patch"))
+        })
+}
+
+fn pinned(msg: &DisplayMessage) -> bool {
+    msg.effective_role() == "tool"
+        && msg.tool_data.as_ref().is_some_and(|tc| {
+            always_visible(&tc.name)
+                || (tools_ui::canonical_tool_name(&tc.name) == "codemode"
+                    && codemode_calls(&msg.content)
+                        .is_some_and(|(_, calls)| calls.names.iter().any(|n| always_visible(n))))
+        })
+}
+
 pub(super) fn candidate(msg: &DisplayMessage) -> bool {
+    if pinned(msg) {
+        return false;
+    }
     match msg.effective_role() {
         "assistant" => msg.content.trim().is_empty() || thought(msg),
         "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" => false,
@@ -95,6 +121,56 @@ fn row(acc: &mut BodyAcc, width: u16, text: String) {
     ));
 }
 
+fn tool_row(
+    acc: &mut BodyAcc,
+    width: u16,
+    tc: &crate::message::ToolCall,
+    prefix: String,
+    failed: bool,
+    elapsed: Option<u64>,
+) {
+    let dim = Style::default().fg(dim_color());
+    let tone = if failed { Color::Red } else { accent_color() };
+    let mut spans = vec![
+        Span::styled(prefix, dim),
+        Span::styled(
+            format!(
+                "{} {}",
+                icon(tools_ui::canonical_tool_name(&tc.name)),
+                tc.name.replace(char::is_control, " ")
+            ),
+            Style::default().fg(tone),
+        ),
+    ];
+    if failed {
+        spans.push(Span::styled(" ", Style::default().fg(tone)));
+    }
+    let intent = tc.intent.as_deref().unwrap_or("").trim();
+    if !intent.is_empty() {
+        spans.push(Span::raw(format!(
+            "  {}",
+            intent.replace(char::is_control, " ")
+        )));
+    }
+    let budget = (width as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>() + 3);
+    if budget > 3 {
+        let summary = tools_ui::get_tool_summary_with_budget(tc, budget, Some(budget));
+        if !summary.trim().is_empty() && summary.trim() != intent {
+            spans.push(Span::styled(
+                format!("  {}", summary.trim().replace(char::is_control, " ")),
+                dim,
+            ));
+        }
+    }
+    if let Some(ms) = elapsed {
+        spans.push(Span::styled(format!("  · {ms} ms"), dim));
+    }
+    acc.push_auto(jcode_tui_render::truncate_line_with_ellipsis_to_width(
+        &Line::from(spans),
+        width.saturating_sub(1) as usize,
+    ));
+}
+
 fn icon(name: &str) -> &'static str {
     match name {
         "edit" | "write" | "apply_patch" | "patch" => "",
@@ -140,15 +216,30 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
     Some((body, calls))
 }
 
-pub(crate) fn child_header(text: &str) -> Option<usize> {
-    let text = text.strip_prefix("    ")?;
-    let text = text
-        .strip_prefix(FOLD_OPEN)
-        .or_else(|| text.strip_prefix(FOLD_CLOSED))?;
-    let (_, number) = text.split_once("  #")?;
+pub(crate) fn child_header(text: &str) -> bool {
+    text.strip_prefix("    ").is_some_and(|tail| {
+        tail.starts_with(FOLD_OPEN) || tail.starts_with(FOLD_CLOSED) || tail.starts_with("• ")
+    })
+}
 
-    let n = number.split_whitespace().next()?.parse::<usize>().ok()?;
-    (1..=32).contains(&n).then(|| n - 1)
+// Count sibling rows within this message only. Summaries may contain arbitrary
+// numbers, paths and punctuation, and can be truncated by the viewport.
+pub(crate) fn child_at(frame: &PreparedChatFrame, line: usize) -> Option<usize> {
+    if !child_header(&frame.wrapped_plain_line(line)?) {
+        return None;
+    }
+    let owner = frame.message_index_at_line(line)?;
+    Some(
+        (0..line)
+            .rev()
+            .take_while(|&i| frame.message_index_at_line(i) == Some(owner))
+            .filter(|&i| {
+                frame
+                    .wrapped_plain_line(i)
+                    .is_some_and(|s| child_header(&s))
+            })
+            .count(),
+    )
 }
 
 fn child_key(index: usize, id: &str, child: usize) -> (String, bool) {
@@ -169,31 +260,32 @@ pub(crate) fn target_key(
         return None;
     }
     let (_, calls) = codemode_calls(&msg.content)?;
-    calls.names.get(child)?;
+    if always_visible(calls.names.get(child)?) {
+        return None;
+    }
     Some(child_key(index, &tc.id, child))
 }
 
-impl Calls {
-    fn rows(&self, expanded: impl Fn(usize) -> bool) -> Vec<String> {
-        let mut rows = Vec::new();
-        for (i, name) in self.names.iter().enumerate() {
-            let open = expanded(i);
-            let arrow = if open { FOLD_OPEN } else { FOLD_CLOSED };
-            rows.push(format!("    {arrow} {} {name}  #{}", icon(name), i + 1));
-            if open {
-                let detail = match self.activity.get(i).and_then(Option::as_ref) {
-                    Some((status, ms)) => format!("{status} · {ms} ms"),
-                    None => "dispatched · timing unavailable".into(),
-                };
-                rows.push(format!("      │ {detail}"));
-            }
+fn script_body(body: &str) -> &str {
+    let body = body
+        .trim()
+        .strip_prefix("[codemode] ")
+        .unwrap_or(body.trim());
+    let body = match body.rsplit_once("\n\n[") {
+        Some((text, footer))
+            if footer.ends_with(']')
+                && footer
+                    .split_once(" tool call")
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_ok()) =>
+        {
+            text
         }
-        let more = self.total - self.names.len();
-        if more > 0 {
-            rows.push(format!("    +{more} more"));
-        }
-        rows
+        _ => body,
+    };
+    if body == "result: undefined" {
+        return "";
     }
+    body.strip_prefix("result:\n").unwrap_or(body)
 }
 
 pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bool {
@@ -207,10 +299,17 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             return !(acc.tool_run.1 && open.contains(&key(prev, i - 1, false).unwrap()));
         }
     }
-    if !candidate(msg) {
+    let fixed = pinned(msg);
+    if fixed {
+        acc.tool_run = (i + 1, true);
+        let tc = msg.tool_data.as_ref().unwrap();
+        if tools_ui::is_edit_tool_name(&tc.name) || ctx.anchored_images.by_tool.contains_key(&tc.id)
+        {
+            return false;
+        }
+    } else if !candidate(msg) {
         return false;
-    }
-    if i >= acc.tool_run.0 {
+    } else if i >= acc.tool_run.0 {
         let count = run_len(&ctx.messages[i..]);
         if count == 0 {
             return false;
@@ -283,28 +382,21 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
     let Some(tc) = msg.tool_data.as_ref() else {
         return false;
     };
-    let details = open.contains(&key(msg, i, false).unwrap());
-    let arrow = if details { FOLD_OPEN } else { FOLD_CLOSED };
-    let summary =
-        tools_ui::get_tool_summary_with_budget(tc, ctx.width as usize, Some(ctx.width as usize));
-    let intent = tc
-        .intent
-        .as_deref()
-        .filter(|v| !v.is_empty() && *v != summary)
-        .unwrap_or("");
-    row(
+    let details = fixed || open.contains(&key(msg, i, false).unwrap());
+    let arrow = if fixed {
+        "•"
+    } else if details {
+        FOLD_OPEN
+    } else {
+        FOLD_CLOSED
+    };
+    tool_row(
         acc,
         ctx.width,
-        format!(
-            "  {arrow} {}{} {}  {intent}  {summary}",
-            if tools_ui::ToolStatus::new(Some(tc), &msg.content).failed() {
-                " "
-            } else {
-                ""
-            },
-            icon(&tc.name),
-            tc.name
-        ),
+        tc,
+        format!("  {arrow} "),
+        tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
+        None,
     );
     if details {
         // Child folds share the parent message boundary.
@@ -312,13 +404,33 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             .then(|| codemode_calls(&msg.content))
             .flatten();
         let content: &str = if let Some((body, calls)) = calls {
-            for text in calls.rows(|child| open.contains(&child_key(i, &tc.id, child))) {
-                let Some(child) = child_header(&text) else {
-                    row(acc, ctx.width, text);
-                    continue;
+            for (child, name) in calls.names.iter().enumerate() {
+                let pinned = always_visible(name);
+                let expanded = pinned || open.contains(&child_key(i, &tc.id, child));
+                let arrow = if pinned {
+                    "•"
+                } else if expanded {
+                    FOLD_OPEN
+                } else {
+                    FOLD_CLOSED
                 };
+                let activity = calls.activity.get(child).and_then(Option::as_ref);
+                let failed = activity.is_some_and(|(s, _)| s == "error");
+                let badge = match activity {
+                    Some((s, _)) if s == "background" => " ◷",
+                    _ if failed => " ",
+                    _ => "",
+                };
+                let text = format!("    {arrow} {} {name}{badge}", icon(name));
                 let Some(Some(preview)) = calls.previews.get(child) else {
                     row(acc, ctx.width, text);
+                    if expanded {
+                        let detail = activity.map_or_else(
+                            || "timing unavailable".into(),
+                            |(s, ms)| format!("{s} · {ms} ms"),
+                        );
+                        row(acc, ctx.width, format!("      │ {detail}"));
+                    }
                     continue;
                 };
                 let mut sub = tc.clone();
@@ -331,25 +443,23 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 let width = ctx.width.saturating_sub(6).max(1);
-                let summary = tools_ui::get_tool_summary_with_budget(
-                    &sub,
-                    width as usize,
-                    Some(width as usize),
-                );
-                let intent = sub
-                    .intent
-                    .as_deref()
-                    .filter(|s| *s != summary)
-                    .unwrap_or_default();
-                let failed =
-                    matches!(calls.activity.get(child), Some(Some((s, _))) if s == "error");
-                let warning = if failed { " " } else { "" };
-                row(
-                    acc,
-                    ctx.width,
-                    format!("{text}  {warning}{intent}  {summary}"),
-                );
-                if !open.contains(&child_key(i, &tc.id, child)) {
+                let inline_edit = pinned && tools_ui::is_edit_tool_name(name);
+                if !inline_edit {
+                    let background = if activity.is_some_and(|(s, _)| s == "background") {
+                        "◷ "
+                    } else {
+                        ""
+                    };
+                    tool_row(
+                        acc,
+                        ctx.width,
+                        &sub,
+                        format!("    {arrow} {background}"),
+                        failed,
+                        activity.filter(|_| expanded).map(|(_, ms)| *ms),
+                    );
+                }
+                if !expanded {
                     continue;
                 }
                 if preview.truncated {
@@ -369,7 +479,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     }
                     continue;
                 }
-                let mut result = msg.clone();
+                let mut result = DisplayMessage::tool(String::new(), sub);
                 result.duration_secs = calls
                     .activity
                     .get(child)
@@ -380,17 +490,31 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 } else {
                     preview.output.clone()
                 };
-                result.tool_data = Some(sub);
                 let status = tools_ui::ToolStatus::new(result.tool_data.as_ref(), &result.content);
-                for mut line in messages::render_tool_message_with_status(
+                for (n, mut line) in messages::render_tool_message_with_status(
                     &result,
                     width,
                     ctx.diff_mode,
                     &status,
-                ) {
-                    line.spans.insert(0, Span::raw("      "));
+                )
+                .into_iter()
+                .enumerate()
+                {
+                    let indent = if n == 0 && inline_edit {
+                        "    • "
+                    } else {
+                        "      "
+                    };
+                    line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line);
                 }
+            }
+            if calls.total > calls.names.len() {
+                row(
+                    acc,
+                    ctx.width,
+                    format!("    +{} more", calls.total - calls.names.len()),
+                );
             }
             if tools_ui::ToolStatus::new(Some(tc), body).failed() {
                 let mut result = msg.clone();
@@ -405,7 +529,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 }
                 return true;
             }
-            body
+            script_body(body)
         } else {
             &msg.content
         };

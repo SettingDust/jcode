@@ -45,14 +45,14 @@ fn shifted_frame_shares_prompt_and_copy_payloads() {
         (PreparedSectionKind::Header, Arc::new(header)),
         (PreparedSectionKind::Body, body.clone()),
     ]);
-    assert_eq!(frame.wrapped_user_prompt_starts, [1]);
+    assert_eq!(frame.wrapped_user_prompt_starts, [2]);
     assert_eq!(frame.user_prompt_texts[0].as_ref(), prompt);
     assert!(Arc::ptr_eq(
         &frame.user_prompt_texts[0],
         &body.user_prompt_texts[0]
     ));
-    assert_eq!(frame.raw_plain_line(1), Some("first 界"));
-    assert_eq!(frame.raw_plain_line(2), Some("  second"));
+    assert_eq!(frame.raw_plain_line(2), Some("first 界"));
+    assert_eq!(frame.raw_plain_line(3), Some("  second"));
 
     let source = &body.copy_targets[0];
     let target = &frame.copy_targets[0];

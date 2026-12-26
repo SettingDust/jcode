@@ -176,7 +176,10 @@ fn centered_mode_centers_unstructured_messages_and_preserves_structured_left_blo
 fn meta_ends_tool_fold() {
     let meta = DisplayMessage::meta("1.2s · ↑12 ↓34");
     assert!(!tool_fold::candidate(&meta));
-    assert_eq!(tool_fold::run_len(&[DisplayMessage::assistant(""), meta]), 1);
+    assert_eq!(
+        tool_fold::run_len(&[DisplayMessage::assistant(""), meta]),
+        1
+    );
 }
 
 #[test]
@@ -518,4 +521,29 @@ fn wrapping_a_streaming_reply_in_two_parts_matches_wrapping_it_whole() {
             }
         }
     }
+}
+
+#[test]
+fn user_prompt_frame_preserves_wrapped_source_and_copy_offsets() {
+    let mut acc = BodyAcc::default();
+    acc.push_blank();
+    push_user_prompt_lines(
+        &mut acc.lines,
+        &mut acc.raw_plain_lines,
+        &mut acc.line_raw_overrides,
+        &mut acc.line_copy_offsets,
+        &mut acc.user_line_indices,
+        "中文测试 abcdefghijklmnop\nnext",
+        ratatui::layout::Alignment::Left,
+    );
+    acc.push_blank();
+    acc.frames.push((0..acc.lines.len(), Style::default()));
+    let prepared = acc.wrap(20);
+    assert!(prepared.wrapped_lines.len() > 4);
+    assert!(prepared.wrapped_lines.iter().all(|row| row.width() == 18));
+    assert_eq!(prepared.wrapped_copy_offsets[1], 4);
+    assert_eq!(
+        prepared.raw_plain_lines.as_slice(),
+        ["", "中文测试 abcdefghijklmnop", "next", ""]
+    );
 }
