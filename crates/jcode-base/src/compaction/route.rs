@@ -1,0 +1,95 @@
+use super::*;
+
+pub(super) fn resolve(
+    provider: Arc<dyn Provider>,
+    model: Option<&str>,
+) -> anyhow::Result<Arc<dyn Provider>> {
+    let current = provider.model();
+    let target = model.map(str::trim).unwrap_or(&current);
+    anyhow::ensure!(!target.is_empty(), "Compaction model cannot be empty");
+    let isolated = provider.fork();
+    anyhow::ensure!(
+        !Arc::ptr_eq(&provider, &isolated),
+        "Provider cannot isolate compaction requests"
+    );
+    let check_route = || -> Result<()> {
+        anyhow::ensure!(
+            isolated.name() == provider.name()
+                && isolated.runtime_display_name() == provider.runtime_display_name()
+                && isolated.serving_provider() == provider.serving_provider()
+                && isolated.credential_mode() == provider.credential_mode(),
+            "Compaction cannot switch provider or credential mode"
+        );
+        anyhow::ensure!(
+            !isolated.owns_agent_loop() && !isolated.relays_remote_agent_activity(),
+            "Compaction requires an inference-only provider"
+        );
+        Ok(())
+    };
+    check_route()?;
+    isolated.set_session_id(&format!("compaction-{}", uuid::Uuid::new_v4()));
+    if target != current {
+        // Only the active provider's switching list, never the global catalog.
+        anyhow::ensure!(
+            !target.contains([':', '@'])
+                && isolated.available_models_for_switching().iter().any(|m| m == target),
+            "Compaction model is not available on the current provider"
+        );
+        isolated.set_model(target)?;
+    }
+    check_route()?;
+    anyhow::ensure!(isolated.model() == target, "Provider did not select the requested compaction model");
+    isolated.ensure_inference_ready()?;
+    Ok(isolated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Fake(Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl Provider for Fake {
+        async fn complete(&self, _: &[Message], _: &[crate::message::ToolDefinition], _: &str, _: Option<&str>) -> Result<crate::provider::EventStream> {
+            unreachable!()
+        }
+        fn name(&self) -> &str {
+            if self.model() == "redirect" { "other" } else { "local" }
+        }
+        fn model(&self) -> String { self.0.lock().unwrap().clone() }
+        fn fork(&self) -> Arc<dyn Provider> { Arc::new(Self(Mutex::new(self.model()))) }
+        fn available_models(&self) -> Vec<&'static str> { vec!["small", "redirect", "ignored"] }
+        fn set_model(&self, model: &str) -> Result<()> {
+            if model != "ignored" { *self.0.lock().unwrap() = model.into(); }
+            Ok(())
+        }
+    }
+
+    fn chat() -> Arc<dyn Provider> { Arc::new(Fake(Mutex::new("chat".into()))) }
+
+    #[test]
+    fn default_forks_chat() {
+        let p = chat();
+        let fork = resolve(p.clone(), None).unwrap();
+        assert!(!Arc::ptr_eq(&p, &fork));
+        assert_eq!(fork.model(), "chat");
+    }
+
+    #[test]
+    fn switches_only_fork() {
+        let p = chat();
+        assert_eq!(resolve(p.clone(), Some("small")).unwrap().model(), "small");
+        assert_eq!(p.model(), "chat");
+    }
+
+    #[test]
+    fn rejects_invalid_or_redirected_model() {
+        let p = chat();
+        for model in [" ", "unknown", "other:small", "redirect", "ignored"] {
+            assert!(resolve(p.clone(), Some(model)).is_err());
+            assert_eq!(p.model(), "chat");
+        }
+    }
+}
