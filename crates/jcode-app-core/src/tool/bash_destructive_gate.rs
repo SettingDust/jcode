@@ -66,11 +66,11 @@ fn destructive_command_refusal(
 /// Lives beside the gate so the schema and the policy that reads it stay in
 /// sync, and so bash.rs stays inside the code-size budget.
 pub(super) fn bash_parameters_schema() -> serde_json::Value {
-    let cmd_desc = if cfg!(windows) {
-        "The Windows command to execute via cmd.exe. Use cmd.exe syntax and quoting, not Bash syntax."
-    } else {
-        "The bash command to execute. Put large temp files under `$JCODE_SCRATCH_DIR`, not `/tmp`."
-    };
+    #[cfg(windows)]
+    let cmd_desc = windows_command_description(super::fastsh_path().is_some());
+    #[cfg(not(windows))]
+    let cmd_desc =
+        "The bash command to execute. Put large temp files under `$JCODE_SCRATCH_DIR`, not `/tmp`.";
     serde_json::json!({
         "type": "object",
         "required": ["command"],
@@ -106,6 +106,27 @@ pub(super) fn bash_parameters_schema() -> serde_json::Value {
             }
         }
     })
+}
+
+#[cfg(windows)]
+fn windows_command_description(fastsh: bool) -> &'static str {
+    if fastsh {
+        "Use the fastsh POSIX shell subset and POSIX quoting. Use forward slashes for Windows paths, e.g. 'C:/Program Files/app'."
+    } else {
+        "The Windows command to execute via cmd.exe. Use cmd.exe syntax and quoting, not Bash syntax."
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn fastsh_command_description_matches_backend() {
+    let desc = windows_command_description(true);
+    assert!(desc.contains("fastsh POSIX") && desc.contains("C:/"));
+    assert!(windows_command_description(false).contains("cmd.exe"));
+    assert_eq!(
+        bash_parameters_schema()["properties"]["command"]["description"],
+        windows_command_description(super::fastsh_path().is_some())
+    );
 }
 
 #[cfg(all(test, not(windows)))]

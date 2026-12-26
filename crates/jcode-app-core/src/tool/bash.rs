@@ -713,9 +713,28 @@ impl Drop for ProcessGroupKillGuard {
     }
 }
 
-fn build_shell_command(cmd_str: &str) -> TokioCommand {
-    #[cfg(windows)]
-    {
+#[cfg(windows)]
+fn fastsh_path() -> Option<std::path::PathBuf> {
+    let local = std::env::var_os("USERPROFILE")
+        .map(|home| std::path::PathBuf::from(home).join(".local/bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    local
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("fastsh.exe"))
+        .find(|path| path.is_file())
+}
+
+#[cfg(windows)]
+fn windows_shell_command(cmd_str: &str, fastsh: Option<&Path>) -> TokioCommand {
+    if let Some(path) = fastsh {
+        let mut cmd = TokioCommand::new(path);
+        // Jcode manages timeouts. Keep the script intact even if it starts with '-'.
+        cmd.args(["run", "--quiet", "--no-stdin", "--", cmd_str]);
+        jcode_env::apply_tokio(&mut cmd);
+        cmd
+    } else {
         let mut cmd = TokioCommand::new("cmd.exe");
         // cmd.exe does not use the standard C runtime argument-decoding rules.
         // Passing the command through `arg` makes Rust escape nested quotes for
@@ -731,6 +750,57 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
             .raw_arg(format!("\"{cmd_str}\""));
         jcode_env::apply_tokio(&mut cmd);
         cmd
+    }
+}
+
+#[cfg(all(test, windows))]
+mod fastsh_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_script_as_one_argument() {
+        let script = "--help\nprintf '%s' \"two words\"";
+        let path = Path::new(r"C:Program Filesastsh.exe");
+        let cmd = windows_shell_command(script, Some(path));
+        assert_eq!(cmd.as_std().get_program(), path.as_os_str());
+        assert!(
+            cmd.as_std()
+                .get_args()
+                .eq(["run", "--quiet", "--no-stdin", "--", script].map(std::ffi::OsStr::new))
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_fastsh_uses_cmd() {
+        let out = windows_shell_command(r#"echo "two words"&exit /b 9"#, None)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(9));
+        assert_eq!(out.stdout, b"\"two words\"\r\n");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires fastsh.exe"]
+    async fn installed_fastsh_preserves_cwd_output_and_status() {
+        fastsh_path().expect("fastsh.exe in ~/.local/bin or on PATH");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sample file"), b"raw").unwrap();
+        let out = build_shell_command("cat 'sample file'; printf error >&2; exit 7")
+            .current_dir(dir.path())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(7));
+        assert_eq!(out.stdout, b"raw");
+        assert_eq!(out.stderr, b"error");
+    }
+}
+
+fn build_shell_command(cmd_str: &str) -> TokioCommand {
+    #[cfg(windows)]
+    {
+        windows_shell_command(cmd_str, fastsh_path().as_deref())
     }
     #[cfg(not(windows))]
     {
@@ -893,6 +963,10 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
+        #[cfg(windows)]
+        if fastsh_path().is_some() {
+            return "Run the fastsh POSIX shell subset. Use Windows paths like C:/src. Use agentgrep for code/file searches. Keep output focused.";
+        }
         if cfg!(windows) {
             WINDOWS_SHELL_TOOL_DESCRIPTION
         } else {
