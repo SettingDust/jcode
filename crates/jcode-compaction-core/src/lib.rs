@@ -1,4 +1,7 @@
 #![deny(unsafe_code)]
+mod hierarchical;
+pub use hierarchical::hierarchical_ranges;
+
 use jcode_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
