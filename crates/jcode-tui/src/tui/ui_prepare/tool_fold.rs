@@ -66,7 +66,15 @@ fn ends_run(msg: &DisplayMessage) -> bool {
 
 pub(crate) fn run_len(messages: &[DisplayMessage]) -> usize {
     let mut n = 0;
-    for msg in messages.iter().take_while(|m| candidate(m)) {
+    for msg in messages {
+        if n > 0 && messages::is_kv_cache_footer(msg) && messages[n - 1].effective_role() == "tool"
+        {
+            n += 1;
+            continue;
+        }
+        if !candidate(msg) {
+            break;
+        }
         n += 1;
         if ends_run(msg) {
             break;
@@ -76,7 +84,10 @@ pub(crate) fn run_len(messages: &[DisplayMessage]) -> usize {
 }
 
 pub(super) fn rewind(messages: &[DisplayMessage], mut at: usize) -> usize {
-    while at > 0 && candidate(&messages[at - 1]) && !ends_run(&messages[at - 1]) {
+    while at > 0
+        && (candidate(&messages[at - 1]) || messages::is_kv_cache_footer(&messages[at - 1]))
+        && !ends_run(&messages[at - 1])
+    {
         at -= 1;
     }
     at
@@ -290,23 +301,38 @@ fn script_body(body: &str) -> &str {
     body.strip_prefix("result:\n").unwrap_or(body)
 }
 
-pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bool {
+pub(super) fn render(
+    ctx: &BodyRenderCtx<'_>,
+    acc: &mut BodyAcc,
+    i: usize,
+    native: &mut Option<DisplayMessage>,
+) -> bool {
     let Some(open) = ctx.app.and_then(|app| app.tool_folds()) else {
         return false;
     };
     let msg = &ctx.messages[i];
     if messages::is_kv_cache_footer(msg) && i > 0 {
         let prev = &ctx.messages[i - 1];
-        if prev.effective_role() == "tool" && prev.tool_data.is_some() && candidate(prev) {
-            return !(acc.tool_run.1 && open.contains(&key(prev, i - 1, false).unwrap()));
+        if prev.effective_role() == "tool" && prev.tool_data.is_some() {
+            if pinned(prev)
+                || (acc.tool_run.1 && key(prev, i - 1, false).is_some_and(|k| open.contains(&k)))
+            {
+                for mut line in
+                    render_system_message(msg, ctx.width.saturating_sub(6), ctx.diff_mode)
+                {
+                    line.spans.insert(0, Span::raw("    "));
+                    acc.push_auto(line);
+                }
+            }
+            return true;
         }
     }
+    let mut grouped = i < acc.tool_run.0;
     let fixed = pinned(msg);
     if fixed {
         acc.tool_run = (i + 1, true);
         let tc = msg.tool_data.as_ref().unwrap();
-        if tools_ui::is_edit_tool_name(&tc.name) || ctx.anchored_images.by_tool.contains_key(&tc.id)
-        {
+        if ctx.anchored_images.by_tool.contains_key(&tc.id) {
             return false;
         }
     } else if !candidate(msg) {
@@ -317,7 +343,10 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             return false;
         }
         let run = &ctx.messages[i..i + count];
-        let single = count == 1 && msg.effective_role() == "tool" && msg.tool_data.is_some();
+        let single = (count == 1 || (count == 2 && messages::is_kv_cache_footer(&run[1])))
+            && msg.effective_role() == "tool"
+            && msg.tool_data.is_some();
+        grouped = !single;
         let expanded = single || open.contains(&key(msg, i, true).unwrap());
         acc.tool_run = (i + count, expanded);
         let arrow = if expanded { FOLD_OPEN } else { FOLD_CLOSED };
@@ -355,7 +384,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
         };
         let alert = if failed { "\u{f071} Error · " } else { "" };
         if !single {
-            row(acc, ctx.width, format!("{arrow} {alert}{label}"));
+            row(acc, ctx.width, format!("{arrow}  {alert}{label}"));
         }
     }
     if !acc.tool_run.1 {
@@ -384,6 +413,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
     let Some(tc) = msg.tool_data.as_ref() else {
         return false;
     };
+    let indent = if grouped && !fixed { "  " } else { "" };
     let details = fixed || open.contains(&key(msg, i, false).unwrap());
     let arrow = if fixed {
         "•"
@@ -401,7 +431,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             acc,
             ctx.width,
             tc,
-            format!("  {arrow} "),
+            format!("{indent}{arrow} "),
             tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
             None,
         );
@@ -440,7 +470,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     _ => "",
                 };
                 let prefix = if single {
-                    format!("  {arrow}  codemode · ")
+                    format!("{indent}{arrow} codemode · ")
                 } else {
                     format!("    {arrow} ")
                 };
@@ -470,8 +500,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 let width = ctx.width.saturating_sub(if single { 4 } else { 6 }).max(1);
-                let inline_edit = pinned && tools_ui::is_edit_tool_name(name);
-                if !inline_edit {
+                {
                     let background = if activity.is_some_and(|(s, _)| s == "background") {
                         "◷ "
                     } else {
@@ -491,6 +520,26 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 }
                 if preview.truncated {
                     row(acc, ctx.width, "      … output truncated".into());
+                }
+                if single
+                    && (tools_ui::is_edit_tool_name(&sub.name)
+                        || matches!(
+                            tools_ui::canonical_tool_name(&sub.name),
+                            "swarm" | "schedule" | "todo"
+                        )
+                        || failed)
+                {
+                    let mut inner = DisplayMessage::tool(
+                        if failed {
+                            format!("Error: {}", preview.output)
+                        } else {
+                            preview.output.clone()
+                        },
+                        sub,
+                    );
+                    inner.duration_secs = activity.map(|(_, ms)| *ms as f32 / 1000.0);
+                    *native = Some(inner);
+                    return false;
                 }
                 if !tools_ui::is_edit_tool_name(&sub.name)
                     && !matches!(
@@ -519,33 +568,13 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     preview.output.clone()
                 };
                 let status = tools_ui::ToolStatus::new(result.tool_data.as_ref(), &result.content);
-                for (n, mut line) in messages::render_tool_message_with_status(
+                for mut line in messages::render_tool_message_with_status(
                     &result,
                     width,
                     ctx.diff_mode,
                     &status,
-                )
-                .into_iter()
-                .enumerate()
-                {
-                    if n == 0 && single && inline_edit {
-                        line.spans.insert(
-                            0,
-                            Span::styled(prefix.clone(), Style::default().fg(dim_color())),
-                        );
-                        acc.push_auto(jcode_tui_render::truncate_line_with_ellipsis_to_width(
-                            &line,
-                            ctx.width.saturating_sub(1) as usize,
-                        ));
-                        continue;
-                    }
-                    let indent = if single {
-                        "    "
-                    } else if n == 0 && inline_edit {
-                        "    • "
-                    } else {
-                        "      "
-                    };
+                ) {
+                    let indent = "      ";
                     line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line);
                 }
@@ -573,19 +602,10 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 }
                 return true;
             }
-            let script = script_body(body);
-            if single
-                && calls
-                    .previews
-                    .first()
-                    .and_then(Option::as_ref)
-                    .is_some_and(|p| {
-                        script.strip_prefix("result: ").unwrap_or(script).trim() == p.output.trim()
-                    })
-            {
+            if single && calls.previews.first().is_some_and(Option::is_some) {
                 return true;
             }
-            script
+            script_body(body)
         } else {
             &msg.content
         };

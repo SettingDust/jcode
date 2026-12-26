@@ -2507,7 +2507,7 @@ fn fold_header(text: &str) -> Option<bool> {
     let tail = label
         .strip_prefix(FOLD_CLOSED)
         .or_else(|| label.strip_prefix(FOLD_OPEN))?;
-    tail.starts_with(' ').then_some(group)
+    tail.starts_with(' ').then_some(group && tail.starts_with("  "))
 }
 
 pub(crate) fn rows_below_fold(row: u16) -> usize {

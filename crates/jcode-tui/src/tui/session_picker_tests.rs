@@ -1858,8 +1858,8 @@ fn test_preview_sticky_prompt_header_appears_after_scrolling() {
         .map(|x| buffer[(x, header_y)].symbol())
         .collect();
     assert!(
-        header_row.starts_with("  user prompt number "),
-        "expected one gutter cell and the user icon after scrolling:\nrow={header_row:?}"
+        header_row.starts_with(" user prompt number "),
+        "expected flush-left user icon after scrolling:\nrow={header_row:?}"
     );
 }
 
@@ -1953,8 +1953,8 @@ fn test_preview_sticky_prompt_header_survives_async_preview_load() {
         .map(|x| buffer[(x, header_y)].symbol())
         .collect();
     assert!(
-        header_row.starts_with("  user prompt number "),
-        "expected one gutter cell and the user icon after an async preview load:\nrow={header_row:?}"
+        header_row.starts_with(" user prompt number "),
+        "expected flush-left user icon after an async preview load:\nrow={header_row:?}"
     );
 }
 

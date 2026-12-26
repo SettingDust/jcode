@@ -22,6 +22,7 @@ fn tool_fold_frame_opens_group_then_result() {
     app.push_display_message(DisplayMessage::assistant(summary));
     app.push_display_message(result("alpha"));
     render_and_snap(&app, &mut terminal);
+    app.push_display_message(DisplayMessage::system("KV cache miss: test"));
     app.push_display_message(result("beta"));
     let closed = render_and_snap(&app, &mut terminal);
     assert!(
@@ -158,6 +159,7 @@ fn tool_fold_frame_opens_group_then_result() {
     let restored = render_and_snap(&app, &mut terminal);
     assert!(
         restored.contains("Reply visible")
+            && restored.contains("change source")
             && restored.contains("afterXYZ")
             && !restored.contains("reconnected now"),
         "{restored}"

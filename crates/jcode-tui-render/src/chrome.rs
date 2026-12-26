@@ -20,8 +20,8 @@ pub fn clear_area(frame: &mut Frame, area: Rect) {
     }
 }
 
-pub fn left_aligned_content_inset(width: u16, centered: bool) -> u16 {
-    if centered || width <= 1 { 0 } else { 1 }
+pub fn left_aligned_content_inset(_width: u16, _centered: bool) -> u16 {
+    0
 }
 
 pub fn centered_content_block_width(width: u16, max_width: usize) -> usize {

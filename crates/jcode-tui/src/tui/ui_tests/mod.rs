@@ -109,9 +109,9 @@ fn split_native_scrollbar_area_skips_tiny_regions() {
 }
 
 #[test]
-fn left_aligned_content_inset_only_applies_when_not_centered() {
+fn chat_blocks_start_at_viewport_edge() {
     assert_eq!(left_aligned_content_inset(40, true), 0);
-    assert_eq!(left_aligned_content_inset(40, false), 1);
+    assert_eq!(left_aligned_content_inset(40, false), 0);
     assert_eq!(left_aligned_content_inset(1, false), 0);
 }
 

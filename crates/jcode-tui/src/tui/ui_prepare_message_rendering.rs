@@ -21,7 +21,8 @@ pub(super) fn render_message_into(
     let role = msg.effective_role();
     // Keep routine await notices and pinned todo tool messages in
     // display_messages for history fidelity, but omit their transcript cards.
-    let folded = tool_fold::render(ctx, acc, msg_global_idx);
+    let mut native = None;
+    let folded = tool_fold::render(ctx, acc, msg_global_idx, &mut native);
     let answer = folded.then(|| tool_fold::answer(msg)).flatten();
     if (folded && answer.is_none())
         || (!acc.tool_run.1
@@ -52,10 +53,12 @@ pub(super) fn render_message_into(
         && assistant_frame(width, answer.as_ref().unwrap_or(msg))
         && msg_global_idx > 0
         && ctx.messages[msg_global_idx - 1].effective_role() == "assistant"
-        && acc.frames.last().is_some_and(|(range, _, label)| {
-            *label == ASSISTANT && range.end == acc.lines.len()
-        });
-    if !join_assistant && (acc.body_has_content || !acc.lines.is_empty())
+        && acc
+            .frames
+            .last()
+            .is_some_and(|(range, _, label)| *label == ASSISTANT && range.end == acc.lines.len());
+    if !join_assistant
+        && (acc.body_has_content || !acc.lines.is_empty())
         && super::super::messages::needs_message_separator(msg)
     {
         acc.push_blank();
@@ -230,6 +233,7 @@ pub(super) fn render_message_into(
             acc.line_copy_offsets.push(prefix_width);
         }
         "tool" => {
+            let msg = native.as_ref().unwrap_or(msg);
             let framed = width >= 20
                 && msg
                     .tool_data
