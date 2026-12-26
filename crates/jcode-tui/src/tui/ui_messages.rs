@@ -1282,7 +1282,7 @@ fn render_todo_card(
         (false, false) => width.saturating_sub(2) as usize,
     }
     .max(1);
-    let base_indent = if centered { "" } else { "  " };
+    let base_indent = if cap_width { "" } else { "  " };
     let inner_width = card_width.saturating_sub(base_indent.width()).max(1);
     // Long assessment prose is useful in a wide transcript, but wrapping it
     // with a hanging label quickly overwhelms the actual task list in a narrow

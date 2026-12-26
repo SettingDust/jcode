@@ -88,8 +88,11 @@ pub(super) fn render_message_into(
             );
             if width >= 16 {
                 acc.push_blank();
-                acc.frames
-                    .push((start..acc.lines.len(), Style::default().fg(user_color())));
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(user_color()),
+                    "User",
+                ));
             }
             if !crate::session::is_attached_image_label_text(&msg.content) {
                 let ordinal = acc.anchor_prompt_ordinal;
@@ -110,7 +113,14 @@ pub(super) fn render_message_into(
         }
         "assistant" => {
             let msg = answer.as_ref().unwrap_or(msg);
-            let content_width = width.saturating_sub(4);
+            let framed = width >= 20
+                && !msg.content.trim().is_empty()
+                && !msg.content.contains("```mermaid");
+            let start = acc.lines.len();
+            if framed {
+                acc.push_blank();
+            }
+            let content_width = width.saturating_sub(if framed { 6 } else { 4 });
             let cached =
                 get_cached_message_lines(msg, content_width, diff_mode, render_assistant_message);
             let message_copy_targets = assistant_message_copy_targets(&msg.content, &cached);
@@ -157,6 +167,14 @@ pub(super) fn render_message_into(
                     acc.push_auto(align_if_unset(line, align));
                 }
             }
+            if framed {
+                acc.push_blank();
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(accent_color()),
+                    " Assistant",
+                ));
+            }
         }
         "meta" => {
             let content = if msg_global_idx + 1 == ctx.messages.len() {
@@ -197,6 +215,24 @@ pub(super) fn render_message_into(
             acc.line_copy_offsets.push(prefix_width);
         }
         "tool" => {
+            let framed = width >= 20
+                && msg
+                    .tool_data
+                    .as_ref()
+                    .is_some_and(|tc| tools_ui::is_edit_tool_name(&tc.name))
+                && msg
+                    .tool_data
+                    .as_ref()
+                    .is_none_or(|tc| !ctx.anchored_images.by_tool.contains_key(&tc.id));
+            let start = acc.lines.len();
+            if framed {
+                acc.push_blank();
+            }
+            let width = if framed {
+                width.saturating_sub(6)
+            } else {
+                width
+            };
             let tool_start_line = acc.lines.len();
             // Both copy targets and the header need the raw output status. A
             // cache miss should not scan the entire result a second time.
@@ -277,6 +313,14 @@ pub(super) fn render_message_into(
                     }
                 }
             }
+            if framed {
+                acc.push_blank();
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(dim_color()),
+                    " Edit",
+                ));
+            }
         }
         "system" => {
             let framed =
@@ -293,8 +337,15 @@ pub(super) fn render_message_into(
             }
             if framed {
                 acc.push_blank();
-                acc.frames
-                    .push((start..acc.lines.len(), Style::default().fg(dim_color())));
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(dim_color()),
+                    if msg.title.as_deref() == Some("Todo completion") {
+                        " Tasks"
+                    } else {
+                        " System"
+                    },
+                ));
             }
         }
         // Terminal-style clear spacer (Ctrl+L): N blank rows that push the
@@ -416,7 +467,12 @@ pub(super) fn render_message_into(
             }
         }
         "todos" => {
-            let content_width = width.saturating_sub(4);
+            let start = acc.lines.len();
+            let framed = width >= 16;
+            if framed {
+                acc.push_blank();
+            }
+            let content_width = width.saturating_sub(if framed { 6 } else { 4 });
             let cached = get_cached_message_lines(
                 msg,
                 content_width,
@@ -425,6 +481,14 @@ pub(super) fn render_message_into(
             );
             for line in cached {
                 acc.push_auto(align_if_unset(line, align));
+            }
+            if framed {
+                acc.push_blank();
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(accent_color()),
+                    " Tasks",
+                ));
             }
         }
         "error" => {

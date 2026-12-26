@@ -537,7 +537,8 @@ fn user_prompt_frame_preserves_wrapped_source_and_copy_offsets() {
         ratatui::layout::Alignment::Left,
     );
     acc.push_blank();
-    acc.frames.push((0..acc.lines.len(), Style::default()));
+    acc.frames
+        .push((0..acc.lines.len(), Style::default(), " User"));
     let prepared = acc.wrap(20);
     assert!(prepared.wrapped_lines.len() > 4);
     assert!(prepared.wrapped_lines.iter().all(|row| row.width() == 18));

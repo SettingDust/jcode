@@ -36,7 +36,11 @@ fn expanded_diff_full_terminal_preserves_indentation_gutters_and_long_source() {
                 .collect();
             let diff_rows: Vec<&str> = rows
                 .iter()
-                .filter_map(|row| row.split_once("│ ").map(|(_, rest)| rest.trim_end()))
+                .filter_map(|row| {
+                    row.split_once("│ ")
+                        .and_then(|(_, rest)| rest.split_once("│ "))
+                        .map(|(_, rest)| rest.trim_end().trim_end_matches('│').trim_end())
+                })
                 .collect();
             assert!(rows.iter().any(|row| row.contains("╭─ diff")), "{rows:#?}");
             assert!(rows.iter().any(|row| row.contains("╰─")), "{rows:#?}");

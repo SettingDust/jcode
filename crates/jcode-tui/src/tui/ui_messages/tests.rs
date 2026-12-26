@@ -3362,7 +3362,7 @@ fn render_tool_message_failures_keep_normal_headers_and_muted_reasons() {
                 render_tool_message(&successful, 140, crate::config::DiffDisplayMode::Off);
             assert_eq!(
                 header.find('✗'),
-                extract_line_text(&success_lines[0]).find('✓')
+                extract_line_text(&success_lines[0]).find(['✓', ''])
             );
             assert_eq!(
                 extract_line_text(&lines[1]).find('╰').unwrap(),
@@ -3371,7 +3371,14 @@ fn render_tool_message_failures_keep_normal_headers_and_muted_reasons() {
             assert!(
                 extract_line_text(&success_lines[0])
                     .trim_start()
-                    .starts_with(&format!("✓ {name}"))
+                    .starts_with(&format!(
+                        "{} {name}",
+                        if tools_ui::is_edit_tool_name(name) {
+                            ""
+                        } else {
+                            "✓"
+                        }
+                    ))
             );
             assert!(
                 !success_lines

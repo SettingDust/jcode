@@ -72,7 +72,7 @@ fn test_prompt_preview_reserves_rows_without_overwriting_visible_history() {
     app.status = ProcessingStatus::Idle;
     app.session.short_name = Some("test".to_string());
 
-    let backend = ratatui::backend::TestBackend::new(40, 8);
+    let backend = ratatui::backend::TestBackend::new(40, 10);
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
 
     let text = render_and_snap(&app, &mut terminal);
@@ -89,6 +89,7 @@ fn test_prompt_preview_reserves_rows_without_overwriting_visible_history() {
     );
     let visible_history = text.lines().skip(2).collect::<Vec<_>>().join(" ");
     let normalized_history = visible_history
+        .replace('│', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

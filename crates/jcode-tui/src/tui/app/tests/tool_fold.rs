@@ -182,6 +182,25 @@ fn tool_fold_frame_opens_group_then_result() {
     let tc = nested.tool_data.as_mut().unwrap();
     tc.name = "codemode".into();
     tc.input = serde_json::json!({"code":"return 42"});
+    let mut one = nested.clone();
+    one.content = format!(
+        "result: privateValue\n[codemode calls] {}",
+        serde_json::json!({"names":["read"],"total":1,"previews":[{"input":{"file_path":"solo.txt","intent":"inspect solo"},"output":"privateValue","truncated":false}]})
+    );
+    app.display_messages = vec![one];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    let closed = render_and_snap(&app, &mut terminal);
+    assert!(
+        closed.contains("codemode ·")
+            && closed.contains("inspect solo")
+            && !closed.contains("privateValue"),
+        "{closed}"
+    );
+    click(&mut app, &terminal, "inspect solo");
+    let opened = render_and_snap(&app, &mut terminal);
+    assert_eq!(opened.matches("privateValue").count(), 1, "{opened}");
+    assert_eq!(opened.matches("inspect solo").count(), 1);
     nested.content = format!(
         "result: 42\n[codemode calls] {}",
         serde_json::json!({"names":["read","read"],"total":2,"activity":[["returned",5],["error",17]], "previews":[{"input":{"file_path":"a.txt"},"output":"hiddenSibling","truncated":false},{"input":{"file_path":"b.txt","intent":"inspect second"},"output":"missingChildFile","truncated":false}]})

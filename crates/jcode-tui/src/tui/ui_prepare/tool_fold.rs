@@ -48,7 +48,9 @@ pub(super) fn candidate(msg: &DisplayMessage) -> bool {
     }
     match msg.effective_role() {
         "assistant" => msg.content.trim().is_empty() || thought(msg),
-        "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" => false,
+        "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" | "todos" => {
+            false
+        }
         // A login prompt needs its interactive link before the user can continue.
         _ => !messages::is_oauth_login_progress_card(msg),
     }
@@ -390,19 +392,21 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
     } else {
         FOLD_CLOSED
     };
-    tool_row(
-        acc,
-        ctx.width,
-        tc,
-        format!("  {arrow} "),
-        tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
-        None,
-    );
-    if details {
-        // Child folds share the parent message boundary.
-        let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
-            .then(|| codemode_calls(&msg.content))
-            .flatten();
+    let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
+        .then(|| codemode_calls(&msg.content))
+        .flatten();
+    let single = calls.as_ref().is_some_and(|(_, calls)| calls.total == 1);
+    if !single {
+        tool_row(
+            acc,
+            ctx.width,
+            tc,
+            format!("  {arrow} "),
+            tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
+            None,
+        );
+    }
+    if details || single {
         let content: &str = if let Some((body, mut calls)) = calls {
             if calls.previews.is_empty()
                 && let Some(session) = ctx.app.and_then(|app| app.current_session_id())
@@ -414,8 +418,14 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             }
             for (child, name) in calls.names.iter().enumerate() {
                 let pinned = always_visible(name);
-                let expanded = pinned || open.contains(&child_key(i, &tc.id, child));
-                let arrow = if pinned {
+                let expanded = if single {
+                    details
+                } else {
+                    pinned || open.contains(&child_key(i, &tc.id, child))
+                };
+                let arrow = if single {
+                    arrow
+                } else if pinned {
                     "•"
                 } else if expanded {
                     FOLD_OPEN
@@ -429,7 +439,12 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     _ if failed => " ",
                     _ => "",
                 };
-                let text = format!("    {arrow} {} {name}{badge}", icon(name));
+                let prefix = if single {
+                    format!("  {arrow}  codemode · ")
+                } else {
+                    format!("    {arrow} ")
+                };
+                let text = format!("{prefix}{} {name}{badge}", icon(name));
                 let Some(Some(preview)) = calls.previews.get(child) else {
                     row(acc, ctx.width, text);
                     if expanded {
@@ -454,7 +469,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     .get("intent")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
-                let width = ctx.width.saturating_sub(6).max(1);
+                let width = ctx.width.saturating_sub(if single { 4 } else { 6 }).max(1);
                 let inline_edit = pinned && tools_ui::is_edit_tool_name(name);
                 if !inline_edit {
                     let background = if activity.is_some_and(|(s, _)| s == "background") {
@@ -466,7 +481,7 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                         acc,
                         ctx.width,
                         &sub,
-                        format!("    {arrow} {background}"),
+                        format!("{prefix}{background}"),
                         failed,
                         activity.filter(|_| expanded).map(|(_, ms)| *ms),
                     );
@@ -485,7 +500,8 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 {
                     for line in preview.output.lines() {
                         acc.push_auto(Line::from(format!(
-                            "      │ {}",
+                            "{}│ {}",
+                            if single { "    " } else { "      " },
                             line.replace(char::is_control, " ")
                         )));
                     }
@@ -512,7 +528,20 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 .into_iter()
                 .enumerate()
                 {
-                    let indent = if n == 0 && inline_edit {
+                    if n == 0 && single && inline_edit {
+                        line.spans.insert(
+                            0,
+                            Span::styled(prefix.clone(), Style::default().fg(dim_color())),
+                        );
+                        acc.push_auto(jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                            &line,
+                            ctx.width.saturating_sub(1) as usize,
+                        ));
+                        continue;
+                    }
+                    let indent = if single {
+                        "    "
+                    } else if n == 0 && inline_edit {
                         "    • "
                     } else {
                         "      "
@@ -520,6 +549,9 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                     line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line);
                 }
+            }
+            if !details {
+                return true;
             }
             if calls.total > calls.names.len() {
                 row(
@@ -541,7 +573,19 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
                 }
                 return true;
             }
-            script_body(body)
+            let script = script_body(body);
+            if single
+                && calls
+                    .previews
+                    .first()
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| {
+                        script.strip_prefix("result: ").unwrap_or(script).trim() == p.output.trim()
+                    })
+            {
+                return true;
+            }
+            script
         } else {
             &msg.content
         };

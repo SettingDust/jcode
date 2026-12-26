@@ -1345,7 +1345,7 @@ mod viewport_preview_tests;
 struct BodyAcc {
     // Exclusive end and expansion state of the current contiguous tool run.
     tool_run: (usize, bool),
-    frames: Vec<(std::ops::Range<usize>, Style)>,
+    frames: Vec<(std::ops::Range<usize>, Style, &'static str)>,
     lines: Vec<Line<'static>>,
     raw_plain_lines: Vec<String>,
     line_raw_overrides: Vec<Option<WrappedLineMap>>,
@@ -2363,7 +2363,7 @@ fn wrap_lines_with_map(
 }
 
 fn wrap_framed_lines(
-    frames: &[(std::ops::Range<usize>, Style)],
+    frames: &[(std::ops::Range<usize>, Style, &'static str)],
     lines: Vec<Line<'static>>,
     mut raw_plain_lines: Vec<String>,
     line_raw_overrides: &[Option<WrappedLineMap>],
@@ -2410,11 +2410,13 @@ fn wrap_framed_lines(
         let wrap_width = if is_user_line { user_width } else { full_width };
         while frames
             .peek()
-            .is_some_and(|(range, _)| orig_idx >= range.end)
+            .is_some_and(|(range, _, _)| orig_idx >= range.end)
         {
             frames.next();
         }
-        let frame = frames.peek().filter(|(range, _)| range.contains(&orig_idx));
+        let frame = frames
+            .peek()
+            .filter(|(range, _, _)| range.contains(&orig_idx));
         let mut new_lines = markdown::wrap_line(
             line,
             if frame.is_some() {
@@ -2467,7 +2469,7 @@ fn wrap_framed_lines(
         }
 
         // Add the frame after wrapping so it never becomes part of the copied text.
-        if let Some((range, style)) = frame {
+        if let Some((range, style, label)) = frame {
             for (n, row) in new_lines.iter_mut().enumerate() {
                 if orig_idx == range.start || orig_idx + 1 == range.end {
                     let (l, r) = if orig_idx == range.start {
@@ -2475,7 +2477,23 @@ fn wrap_framed_lines(
                     } else {
                         ("╰", "╯")
                     };
-                    *row = Line::styled(format!("{l}{}{r}", "─".repeat(user_width - 2)), *style);
+                    let title = if orig_idx == range.start && !label.is_empty() {
+                        format!("─ {label} ")
+                    } else {
+                        String::new()
+                    };
+                    let title = if ui::line_display_width(&title) + 3 <= user_width {
+                        title
+                    } else {
+                        String::new()
+                    };
+                    *row = Line::styled(
+                        format!(
+                            "{l}{title}{}{r}",
+                            "─".repeat(user_width - 2 - ui::line_display_width(&title))
+                        ),
+                        *style,
+                    );
                 } else {
                     let pad = user_width.saturating_sub(3 + row.width());
                     row.spans.insert(0, Span::styled("│ ", *style));

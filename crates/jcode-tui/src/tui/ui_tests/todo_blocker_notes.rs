@@ -72,6 +72,8 @@ fn blocker_footer_renders_immediately_above_input() {
         .iter()
         .position(|row| row.contains("composer-marker"))
         .unwrap();
+    assert!(rows[input_row - 1].starts_with('─'));
+    let input_row = input_row - 1;
     assert!(
         rows[input_row - 1].starts_with('✋')
             && rows[input_row - 1].contains("Needs you · Device check: Connect an iPhone"),
