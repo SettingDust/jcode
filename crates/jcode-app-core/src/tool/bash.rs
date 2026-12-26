@@ -757,6 +757,42 @@ fn windows_shell_command(cmd_str: &str, fastsh: Option<&Path>) -> TokioCommand {
 mod fastsh_tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires fastsh.exe"]
+    async fn installed_fastsh_background_status() {
+        fastsh_path().expect("requires fastsh.exe");
+        for (command, code, status) in [
+            ("echo 'Exit code: 17'; exit 0", 0, "completed"),
+            ("echo 'Exit code: 0'; exit 7", 7, "failed"),
+        ] {
+            let ctx = ToolContext {
+                session_id: "fastsh-background-test".into(),
+                message_id: "test-msg".into(),
+                tool_call_id: format!("test-call-{code}"),
+                working_dir: None,
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: crate::tool::ToolExecutionMode::Direct,
+            };
+            let result = BashTool::new()
+                .execute(json!({"command": command, "run_in_background": true}), ctx)
+                .await
+                .unwrap();
+            let meta = result.metadata.unwrap();
+            let id = meta["task_id"].as_str().unwrap();
+            let done = crate::background::global()
+                .wait(id, std::time::Duration::from_secs(10), false)
+                .await
+                .unwrap();
+            assert_eq!(done.task.exit_code, Some(code));
+            let bytes = std::fs::read(meta["status_file"].as_str().unwrap()).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved["task_id"], id);
+            assert_eq!(saved["status"], status);
+            assert_eq!(saved["exit_code"], code);
+        }
+    }
+
     #[test]
     fn preserves_script_as_one_argument() {
         let script = "--help\nprintf '%s' \"two words\"";
