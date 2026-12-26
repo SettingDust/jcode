@@ -310,39 +310,26 @@ impl App {
     pub(super) fn restore_input_for_reload(session_id: &str) -> Option<RestoredReloadInput> {
         let jcode_dir = crate::storage::jcode_dir().ok()?;
         let path = jcode_dir.join(format!("client-input-{}", session_id));
-        // Rename before reading. Windows can accept multiple deletion requests
-        // for the same open file from concurrent viewers.
-        static CLAIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let claim = path.with_file_name(format!(
-            ".reload-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_nanos(),
-            CLAIM.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        if let Err(error) = std::fs::rename(&path, &claim) {
+        // Keep the handle alive through removal. On Windows allow deletion but
+        // deny competing reads, including other viewers in different processes.
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_DELETE: u32 = 0x4;
+            options.share_mode(FILE_SHARE_DELETE);
+        }
+        let mut file = options.open(&path).ok()?;
+        let mut data = String::new();
+        std::io::Read::read_to_string(&mut file, &mut data).ok()?;
+        if let Err(error) = std::fs::remove_file(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 crate::logging::warn(&format!("Could not claim restored input file: {error}"));
             }
             return None;
         }
-
-        let data = match std::fs::read_to_string(&claim) {
-            Ok(data) => data,
-            Err(error) => {
-                // Restore the original name without overwriting a newer draft.
-                if std::fs::hard_link(&claim, &path).is_ok() {
-                    let _ = std::fs::remove_file(&claim);
-                }
-                crate::logging::warn(&format!("Could not read restored input file: {error}"));
-                return None;
-            }
-        };
-        if let Err(error) = std::fs::remove_file(&claim) {
-            crate::logging::warn(&format!("Could not remove claimed input file: {error}"));
-        }
+        drop(file);
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
             let input = value
                 .get("input")
