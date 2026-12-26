@@ -642,6 +642,15 @@ pub(super) fn live_processing_status_line(
     stale_secs: Option<f32>,
     spinner: &'static str,
 ) -> Line<'static> {
+    processing_status_line(status, stale_secs, spinner, false)
+}
+
+pub(super) fn processing_status_line(
+    status: &crate::protocol::SwarmLiveStatus,
+    stale_secs: Option<f32>,
+    spinner: &'static str,
+    compact: bool,
+) -> Line<'static> {
     let single_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let elapsed = format_elapsed(status.elapsed_ms as f32 / 1000.0);
     let normalized_detail = status
@@ -677,7 +686,11 @@ pub(super) fn live_processing_status_line(
         "serverless_wait" => vec![
             Span::styled(spinner, Style::default().fg(ai_color())),
             Span::styled(
-                format!(" waiting for serverless reply… {elapsed}"),
+                if compact {
+                    format!("  Wait {elapsed}")
+                } else {
+                    format!(" waiting for serverless reply… {elapsed}")
+                },
                 Style::default().fg(dim_color()),
             ),
         ],
@@ -713,7 +726,7 @@ pub(super) fn live_processing_status_line(
                     .unwrap_or("response received, waiting for server");
                 format!("{}…", single_line(step))
             } else {
-                "streaming…".to_string()
+                if compact { " Stream" } else { "streaming…" }.to_string()
             };
             let liveness =
                 streaming_liveness_label(elapsed.clone(), stale_secs, status.stream_message_ended);
@@ -725,7 +738,22 @@ pub(super) fn live_processing_status_line(
             streaming_status_spans(spinner, label, status.stream_message_ended, has_warning, "")
         }
         "sending" | "thinking" | "connecting" => {
-            let label = if status.phase == "connecting" {
+            let label = if compact {
+                let phase = if status.phase == "connecting" {
+                    status.connection_phase.as_deref().unwrap_or("connecting")
+                } else {
+                    status.phase.as_str()
+                };
+                match phase {
+                    "sending" | "sending_request" | "sending request" => " Send",
+                    "waiting_for_response" | "waiting for response" => " Wait",
+                    "streaming" => " Stream",
+                    "authenticating" => " Auth",
+                    "connecting" => " Connect",
+                    "thinking" => " Think",
+                    other => other,
+                }
+            } else if status.phase == "connecting" {
                 match status.connection_phase.as_deref().unwrap_or("connecting") {
                     "authenticating" => "refreshing auth",
                     "sending_request" => "sending context",
@@ -763,6 +791,7 @@ pub(super) fn live_processing_status_line(
             let glyph = match status.phase.as_str() {
                 "completed" | "done" => "✓",
                 "failed" | "crashed" => "✗",
+                "waiting" | "waiting_network" | "queued" if compact => "",
                 "waiting" => "◷",
                 "blocked" => "⊘",
                 _ => "◼",

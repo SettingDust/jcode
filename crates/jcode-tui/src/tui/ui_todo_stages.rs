@@ -314,7 +314,7 @@ pub(crate) fn agent_roster_spans(
 
 fn agent_state_mark(status: &str) -> Option<(&'static str, Color)> {
     match status {
-        "waiting" => Some(("◷", rgb(225, 165, 90))),
+        "waiting" => Some(("", rgb(225, 165, 90))),
         "failed" | "crashed" => Some(("✗", todo_failure_color())),
         "blocked" | "waiting_network" | "running_stale" => Some(("⏸", rgb(225, 165, 90))),
         "stopped" => Some(("◼", todo_meta_color())),
@@ -383,8 +383,19 @@ fn todo_pip_status(todo: &crate::todo::TodoItem) -> &str {
     }
 }
 
+const HEADER_PIPS: [&str; 3] = ["", "", ""];
+
 fn pip_span(todo: &crate::todo::TodoItem) -> Span<'static> {
-    status_pip_span(todo_pip_status(todo))
+    let status = todo_pip_status(todo);
+    let mut span = status_pip_span(status);
+    span.content = match status {
+        "completed" => HEADER_PIPS[0],
+        "in_progress" | "self_in_progress" => HEADER_PIPS[1],
+        "blocked" | "requires_user_auth" => return span,
+        _ => HEADER_PIPS[2],
+    }
+    .into();
+    span
 }
 
 fn status_pip_span(status: &str) -> Span<'static> {
@@ -451,7 +462,7 @@ pub(super) fn push_layout_pips(
     max_width: usize,
 ) {
     if stages.is_empty() {
-        push_todo_status_pips(spans, todos.iter().copied(), max_width);
+        push_todo_status_pips(spans, todos.iter().copied(), max_width, HEADER_PIPS);
         return;
     }
     let current = current_stage(stages, todos);
@@ -550,6 +561,7 @@ pub(super) fn push_layout_pips(
                 &mut out,
                 stage.item_indices().map(|i| todos[i]),
                 alloc[index],
+                HEADER_PIPS,
             );
         }
         if width_of(&out) <= max_width {
@@ -558,7 +570,7 @@ pub(super) fn push_layout_pips(
         }
     }
 
-    push_todo_status_pips(spans, todos.iter().copied(), max_width);
+    push_todo_status_pips(spans, todos.iter().copied(), max_width, HEADER_PIPS);
 }
 
 /// Agent emoji (with failure marks) and the live activity of the lane's
@@ -1154,10 +1166,11 @@ fn push_lane_status_lines_inner(
         }
         let mut row = vec![Span::raw("  ")];
         row.extend(
-            super::super::input_ui::live_processing_status_line(
+            super::super::input_ui::processing_status_line(
                 &live,
                 agent.activity_age_secs.map(|age| age as f32),
                 LIVE_DOT_SENTINEL,
+                true,
             )
             .spans,
         );

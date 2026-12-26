@@ -1235,7 +1235,7 @@ fn background_dependency_todo_card_clock_and_progress_are_width_safe() {
     ];
     let wide = render_todo_item_line_with_background(&todo, &[], &tasks, "", 160);
     let text = extract_line_text(&wide);
-    assert!(text.contains("◷"), "{text}");
+    assert!(text.contains(""), "{text}");
     assert!(!text.contains('○'), "{text}");
     assert!(text.contains("构建 🦀") && text.contains("tests"), "{text}");
     assert!(text.contains('▰') && text.contains('▱'), "{text}");
@@ -1252,7 +1252,7 @@ fn background_dependency_todo_card_clock_and_progress_are_width_safe() {
         "",
         80,
     ));
-    assert!(!resolved.contains("◷") && !resolved.contains('%'));
+    assert!(!resolved.contains("") && !resolved.contains('%'));
     assert!(resolved.contains('○'));
     for status in ["completed", "cancelled"] {
         let mut done = todo.clone();
@@ -1264,7 +1264,7 @@ fn background_dependency_todo_card_clock_and_progress_are_width_safe() {
             "",
             80,
         ));
-        assert!(!text.contains("◷") && !text.contains('%'));
+        assert!(!text.contains("") && !text.contains('%'));
     }
 }
 
@@ -1288,7 +1288,7 @@ fn complete_blocker_row_precedes_background_clock_and_preserves_reason() {
     let wide = render_todo_item_line_with_background(&todo, &[], &tasks, "", 240).to_string();
     assert!(wide.contains("✋"));
     assert!(!wide.contains("Only you can authorize"));
-    assert!(!wide.contains('◷'));
+    assert!(!wide.contains(''));
     assert!(!wide.contains('\n'));
     for width in 0..140 {
         let row = render_todo_item_line_with_background(&todo, &[], &tasks, "", width);
@@ -1298,7 +1298,7 @@ fn complete_blocker_row_precedes_background_clock_and_preserves_reason() {
     assert!(
         render_todo_item_line_with_background(&todo, &[], &tasks, "", 240)
             .to_string()
-            .contains('◷')
+            .contains('')
     );
     todo.waiting_on.clear();
     assert!(
@@ -1396,7 +1396,7 @@ fn background_dependency_indeterminate_progress_is_not_fabricated() {
         "",
         80,
     ));
-    assert!(text.contains("◷") && text.contains("running"));
+    assert!(text.contains("") && text.contains("running"));
     assert!(!text.contains('%'));
 }
 
@@ -1423,7 +1423,7 @@ fn background_dependency_clock_and_progress_render_in_flat_and_stage_cards() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            text.contains("◷") && text.contains("build") && text.contains('%'),
+            text.contains("") && text.contains("build") && text.contains('%'),
             "{text}"
         );
         for width in 20..100 {
@@ -1484,7 +1484,7 @@ fn render_todos_message_shows_grouped_card_with_status_glyphs() {
         .iter()
         .position(|line| extract_line_text(line).contains("Keep overall progress visible"))
         .unwrap();
-    assert_eq!(extract_line_text(&lines[intent_row + 1]).trim(), "●●○");
+    assert_eq!(extract_line_text(&lines[intent_row + 1]).trim(), "");
     let plain = lines
         .iter()
         .map(extract_line_text)
@@ -1814,7 +1814,7 @@ fn render_todos_message_hides_item_confidence_transitions() {
             .map(extract_line_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(text.trim(), "●", "{text}");
+        assert_eq!(text.trim(), "", "{text}");
         assert!(
             !text.contains("validated") && !text.contains("verified") && !text.contains('→'),
             "{text}"

@@ -1550,6 +1550,7 @@ fn push_todo_status_pips<'a>(
     spans: &mut Vec<Span<'static>>,
     todos: impl IntoIterator<Item = &'a crate::todo::TodoItem>,
     max_pips: usize,
+    glyphs: [&'static str; 3],
 ) {
     let todos: Vec<_> = todos.into_iter().collect();
     let self_active = todos
@@ -1586,7 +1587,7 @@ fn push_todo_status_pips<'a>(
             )
         });
     push_todo_count_pips(
-        spans, completed, in_progress, self_active, total, max_pips, ["●", "●", "○"],
+        spans, completed, in_progress, self_active, total, max_pips, glyphs,
     );
 }
 
@@ -2307,7 +2308,7 @@ fn render_todo_item_line_with_background(
         let mut line = render_todo_item_line(todo, agents, base_indent, inner_width);
         if let Some(note) = wait_note {
             line.spans.push(Span::styled(
-                format!("  ◷ {note}"),
+                format!("   {note}"),
                 Style::default().fg(todo_warning_color()),
             ));
             line = super::truncate_line_with_ellipsis_to_width(
@@ -2318,7 +2319,7 @@ fn render_todo_item_line_with_background(
         return line;
     }
     let mut spans = todo_card_item_spans(todo, false);
-    spans[1] = Span::styled("◷ ", Style::default().fg(todo_warning_color()));
+    spans[1] = Span::styled(" ", Style::default().fg(todo_warning_color()));
     if let Some(note) = wait_note {
         spans.push(Span::styled(
             format!("  {note}"),

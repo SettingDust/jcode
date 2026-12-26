@@ -152,7 +152,7 @@ fn pinned_worker_status_hides_duplicate_intent_but_keeps_connection_progress() {
     live.connection_phase = Some("authenticating".into());
     rows.clear();
     push_lane_status_lines(&mut rows, &[&item], &[worker], "", 160);
-    assert!(rows[0].to_string().contains("refreshing auth"));
+    assert!(rows[0].to_string().contains(" Auth"));
 }
 
 #[test]
@@ -209,6 +209,34 @@ fn live_telemetry_uses_one_compact_lane_row_without_task_summaries() {
         let rows = render(&[item.clone()], std::slice::from_ref(&worker), width);
         assert_eq!(rows.len(), 2, "one lane at width {width}: {rows:?}");
         assert_fits(&rows, width);
+    }
+}
+
+#[test]
+fn pinned_status_icons_cover_wire_labels_and_keep_columns() {
+    for icon in HEADER_PIPS {
+        assert_eq!(icon.width(), 1);
+    }
+    let item = assigned(todo("1", "Task", "in_progress", Some(1)), "fox");
+    let mut column = None;
+    for (phase, connection, label) in [
+        ("streaming", None, " Stream"),
+        ("connecting", Some("sending request"), " Send"),
+        ("connecting", Some("sending_request"), " Send"),
+        ("connecting", Some("waiting for response"), " Wait"),
+        ("thinking", None, " Think"),
+    ] {
+        let mut worker = agent("fox", "running", None, Some(1));
+        worker.live_status = Some(crate::protocol::SwarmLiveStatus {
+            phase: phase.into(),
+            connection_phase: connection.map(str::to_owned),
+            ..Default::default()
+        });
+        let rows = render(&[item.clone()], &[worker], 100);
+        let row = &rows[1];
+        let start = row.find(label).unwrap_or_else(|| panic!("{row}"));
+        let offset = row[..start].width();
+        assert_eq!(*column.get_or_insert(offset), offset);
     }
 }
 
@@ -627,7 +655,7 @@ fn explicit_waits_show_clock_reason_and_age_without_busy_or_quiet_indicators() {
         let mut item = assigned(todo("1", "Build project", "in_progress", stage), "fox");
         item.group = group.map(str::to_string);
         let text = render(&[item.clone()], std::slice::from_ref(&worker), 160).join("\n");
-        assert!(text.contains("◷"), "{text}");
+        assert!(text.contains(""), "{text}");
         assert!(text.contains("Waiting for build task · 3m"), "{text}");
         assert!(!text.contains("quiet"), "{text}");
         assert!(!text.contains(LIVE_DOT_SENTINEL), "{text}");
@@ -783,7 +811,7 @@ fn unstaged_list_renders_as_plain_checklist() {
         todo("3", "e2e", "pending", None),
     ];
     let rows = render(&todos, &[], 60);
-    assert!(rows[0].contains("●●○"), "plain pips expected: {rows:?}");
+    assert!(rows[0].contains(""), "plain pips expected: {rows:?}");
     assert!(!rows[0].contains("1 "), "no stage numbers: {rows:?}");
     assert!(rows[1].trim_start().starts_with("✓ read types"), "{rows:?}");
 }
@@ -800,7 +828,7 @@ fn header_labels_each_phase_with_its_pips() {
     eprintln!("{}", rows.join("\n"));
     assert_eq!(
         rows[0].trim(),
-        "phase 1 ●  phase 2 ●●  phase 3 ○",
+        "phase 1   phase 2   phase 3 ",
         "{rows:?}"
     );
     let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
@@ -842,7 +870,7 @@ fn each_lane_row_leads_with_dots_then_name_then_titles() {
     eprintln!("{}", rows.join("\n"));
     assert_fits(&rows, 100);
     let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
-    assert_eq!(trimmed[0], "phase 1 ●●○●●●  phase 2 ○○○");
+    assert_eq!(trimmed[0], "phase 1   phase 2 ");
     assert_eq!(
         &trimmed[1..],
         &[
@@ -872,7 +900,7 @@ fn narrow_rows_fold_finished_titles_and_never_wrap() {
             || parser.matches(", ").count() == 2,
         "{rows:?}"
     );
-    assert!(render(&grid_todos(), &[], 30)[0].contains("1 ●●○●●●  2 ○○○"));
+    assert!(render(&grid_todos(), &[], 30)[0].contains("1   2 "));
     let narrow_header = &render(&grid_todos(), &[], 18)[0];
     assert!(
         narrow_header.contains("1 ") && narrow_header.contains("2 "),
@@ -883,7 +911,7 @@ fn narrow_rows_fold_finished_titles_and_never_wrap() {
         "should compress dots instead of showing counts: {narrow_header}"
     );
     assert!(
-        narrow_header.contains('●') && narrow_header.contains('○'),
+        narrow_header.contains('') && narrow_header.contains(''),
         "{narrow_header}"
     );
 }
@@ -918,12 +946,12 @@ fn stage_pips_compress_proportionally_for_large_stages() {
         header.contains("1 ") && header.contains("2 ") && header.contains("3 "),
         "{header}"
     );
-    let total_dots = header.chars().filter(|&c| c == '●' || c == '○').count();
+    let total_dots = header.chars().filter(|&c| matches!(c, '' | '' | '')).count();
     assert!(
         total_dots >= 50,
         "should fill header with compressed dots, got {total_dots}: {header}"
     );
-    assert!(header.contains('●') && header.contains('○'), "{header}");
+    assert!(header.contains('') && header.contains(''), "{header}");
 }
 
 #[test]
@@ -1037,7 +1065,7 @@ fn finished_phases_keep_their_lanes() {
     }
     let rows = render(&todos, &[], 100);
     eprintln!("{}", rows.join("\n"));
-    assert_eq!(rows[0].trim(), "phase 1 ●●●●●●  phase 2 ●●●  phase 3 ○");
+    assert_eq!(rows[0].trim(), "phase 1   phase 2   phase 3 ");
     assert_eq!(rows.len(), 1 + 6, "every phase keeps its lanes: {rows:?}");
     assert!(rows.iter().any(|r| r.contains("Extract lexer")), "{rows:?}");
     assert!(rows.last().unwrap().contains("Wrap up"), "{rows:?}");

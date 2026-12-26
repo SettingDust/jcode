@@ -70,7 +70,7 @@ pub(super) fn render_finished_todo_summary(
                 }
             }
             let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            push_todo_status_pips(&mut spans, items, inner_width.saturating_sub(used));
+            push_todo_status_pips(&mut spans, items, inner_width.saturating_sub(used), ["●", "●", "○"]);
             todo_card_line(spans, base_indent, inner_width)
         })
         .collect()
