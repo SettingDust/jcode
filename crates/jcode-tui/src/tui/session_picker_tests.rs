@@ -1858,18 +1858,8 @@ fn test_preview_sticky_prompt_header_appears_after_scrolling() {
         .map(|x| buffer[(x, header_y)].symbol())
         .collect();
     assert!(
-        header_row.contains(''),
-        "sticky prompt header should pin a numbered prompt at the top of the preview:\n\
-         row={header_row:?}"
-    );
-    // The header marker is a prompt number followed by the chevron.
-    assert!(
-        header_row
-            .trim_start()
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit()),
-        "sticky header should begin flush left with a prompt number:\nrow={header_row:?}"
+        header_row.starts_with("  user prompt number "),
+        "expected one gutter cell and the user icon after scrolling:\nrow={header_row:?}"
     );
 }
 
@@ -1963,17 +1953,8 @@ fn test_preview_sticky_prompt_header_survives_async_preview_load() {
         .map(|x| buffer[(x, header_y)].symbol())
         .collect();
     assert!(
-        header_row.contains(''),
-        "sticky prompt header should appear after an async preview load:\n\
-         row={header_row:?}"
-    );
-    assert!(
-        header_row
-            .trim_start()
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit()),
-        "sticky header should begin with a prompt number:\nrow={header_row:?}"
+        header_row.starts_with("  user prompt number "),
+        "expected one gutter cell and the user icon after an async preview load:\nrow={header_row:?}"
     );
 }
 
