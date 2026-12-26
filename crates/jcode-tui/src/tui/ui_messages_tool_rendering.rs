@@ -180,17 +180,19 @@ pub(crate) fn render_tool_message_with_status(
     let is_partial_batch = output_failed && batch_counts.is_some_and(|counts| counts.succeeded > 0);
     let is_error = output_failed && !is_partial_batch;
 
+    let is_edit_tool = tools_ui::is_edit_tool_name(&tc.name);
     let (icon, icon_color) = if is_partial_batch {
         ("⚠", rgb(214, 184, 92))
     } else if is_error {
         ("✗", rgb(220, 100, 100))
     } else if status.children.iter().any(|child| child.missing_status()) {
         ("?", dim_color())
+    } else if is_edit_tool {
+        ("", rgb(100, 180, 100))
     } else {
         ("✓", rgb(100, 180, 100))
     };
 
-    let is_edit_tool = tools_ui::is_edit_tool_name(&tc.name);
     let (additions, deletions) = if is_edit_tool {
         diff_change_counts_for_tool(tc, &msg.content)
     } else {
@@ -428,6 +430,8 @@ pub(crate) fn render_tool_message_with_status(
                 ("✗", rgb(220, 100, 100))
             } else if child.missing_status() {
                 ("?", dim_color())
+            } else if tools_ui::is_edit_tool_name(&sub_tc.name) {
+                ("", rgb(100, 180, 100))
             } else {
                 ("✓", rgb(100, 180, 100))
             };
@@ -587,7 +591,7 @@ pub(crate) fn render_tool_message_with_status(
             let partner = partners[i].map(|index| &change_lines[index]);
             // Never let a split row pull a hidden change across the fold.
             if !truncated
-                && row_width >= 120
+                && row_width >= 80
                 && let Some(other) = partner
             {
                 if line.kind == DiffLineKind::Del {
@@ -597,7 +601,6 @@ pub(crate) fn render_tool_message_with_status(
                         ext,
                         number_width,
                         row_width,
-                        full_inline,
                     ));
                 }
             } else if full_inline {
@@ -659,32 +662,19 @@ fn paired_diff_rows(
     ext: Option<&str>,
     number_width: usize,
     width: usize,
-    full: bool,
 ) -> Vec<Line<'static>> {
     let pane = width / 2;
-    let fits =
-        |item: &ParsedDiffLine| diff_source(&item.content).width() + number_width + 5 <= pane;
-    if fits(old) && fits(new) {
-        let mut left = expanded_diff_row(old, Some(new), ext, number_width, pane);
-        let mut right = expanded_diff_row(new, Some(old), ext, number_width, pane);
-        if left.len() == 1 && right.len() == 1 {
-            let padding = pane.saturating_sub(left[0].width());
-            left[0].spans.push(Span::raw(" ".repeat(padding)));
-            left[0].spans.append(&mut right[0].spans);
-            return left;
-        }
+    let mut rows = expanded_diff_row(old, Some(new), ext, number_width, pane);
+    let right = expanded_diff_row(new, Some(old), ext, number_width, width - pane);
+    rows.resize_with(rows.len().max(right.len()), || {
+        Line::default().alignment(Alignment::Left)
+    });
+    for (left, mut right) in rows.iter_mut().zip(right) {
+        let padding = pane.saturating_sub(left.width());
+        left.spans.push(Span::raw(" ".repeat(padding)));
+        left.spans.append(&mut right.spans);
     }
-    // Keep both sides together when a pair needs the full terminal width.
-    if full {
-        let mut rows = expanded_diff_row(old, Some(new), ext, number_width, width);
-        rows.extend(expanded_diff_row(new, Some(old), ext, number_width, width));
-        rows
-    } else {
-        vec![
-            compact_diff_row(old, Some(new), ext, width),
-            compact_diff_row(new, Some(old), ext, width),
-        ]
-    }
+    rows
 }
 
 fn compact_diff_row(
@@ -917,24 +907,36 @@ mod diff_tests {
     }
 
     #[test]
-    fn both_panes_emphasize_only_changed_source_and_stack_long_pairs() {
+    fn both_panes_emphasize_only_changed_source() {
         let lines = collect_diff_lines("9- let x = 41;\n9+ let x = 42;");
-        for full in [false, true] {
-            let rows = paired_diff_rows(&lines[0], &lines[1], Some("rs"), 1, 120, full);
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].width() <= 120);
-            let emphasized: String = rows[0]
-                .spans
-                .iter()
-                .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
-                .map(|s| s.content.as_ref())
-                .collect();
-            assert_eq!(emphasized, "12");
-            let long = collect_diff_lines(&format!("9- {}\n9+ new", "界".repeat(40)));
-            let rows = paired_diff_rows(&long[0], &long[1], None, 1, 120, full);
-            assert_eq!(rows.len(), 2);
-            assert!(rows[0].to_string().contains(&"界".repeat(40)));
-            assert!(rows[1].to_string().contains("new"));
+        let rows = paired_diff_rows(&lines[0], &lines[1], Some("rs"), 1, 120);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].width() <= 120);
+        let emphasized: String = rows[0]
+            .spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(emphasized, "12");
+    }
+
+    #[test]
+    fn long_chinese_pairs_wrap_independently_at_display_columns() {
+        let lines = collect_diff_lines(&format!("9- {}\n9+ {}x", "旧".repeat(24), "新".repeat(51)));
+        for width in [99, 100, 101] {
+            let rows = paired_diff_rows(&lines[0], &lines[1], None, 1, width);
+            assert_eq!(rows.len(), 3);
+            for row in &rows {
+                assert!(row.width() <= width);
+                let text = row.to_string();
+                let (left, _) = text.rsplit_once("│").unwrap();
+                assert_eq!(left.width(), width / 2);
+            }
+            let text = rows.iter().map(ToString::to_string).collect::<String>();
+            assert_eq!(text.matches("旧").count(), 24);
+            assert_eq!(text.matches("新").count(), 51);
+            assert!(text.ends_with("x"));
         }
     }
 
