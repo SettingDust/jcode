@@ -53,7 +53,7 @@ fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
     let rows = render(&live_lane_todos(), &agents, 120);
     let parser = rows.iter().find(|r| r.contains("parser")).unwrap();
     assert!(
-        parser.starts_with("  ●") && parser.contains(LIVE_DOT_SENTINEL),
+        parser.trim_start().starts_with(LIVE_DOT_SENTINEL),
         "{rows:?}"
     );
     assert!(parser.contains("justrust test · 12s"), "{rows:?}");

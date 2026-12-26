@@ -3621,10 +3621,10 @@ fn render_completion_lanes(
             found_lane = true;
             let ratio = format!(" {done}/{total}");
             let mut spans = super::truncate_line_with_ellipsis_to_width(
-                &Line::styled(
+                &Line::from(Span::styled(
                     label.to_owned(),
                     Style::default().fg(todo_group_color()).bold(),
-                ),
+                )),
                 width.saturating_sub(ratio.width()),
             )
             .spans;
