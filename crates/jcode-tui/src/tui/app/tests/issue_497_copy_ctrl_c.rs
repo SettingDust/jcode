@@ -14,6 +14,7 @@ fn test_ctrl_c_with_active_copy_selection_copies_instead_of_quitting() {
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
 
+    app.set_input_for_test("draft");
     app.enter_copy_selection_mode();
     assert!(app.select_all_in_copy_mode());
     assert!(
@@ -29,6 +30,7 @@ fn test_ctrl_c_with_active_copy_selection_copies_instead_of_quitting() {
         app.quit_pending.is_none(),
         "Ctrl+C over a selection must not arm quit"
     );
+    assert_eq!(app.input(), "draft");
     // The copy path ran (not the quit path): it always sets a copy status.
     // Clipboard success depends on the environment (headless CI has none),
     // so accept either outcome of the copy itself.
@@ -96,4 +98,38 @@ fn test_remote_copy_mode_enter_and_y_copy_selection() {
         );
     }
     crate::tui::app::helpers::stop_capturing_clipboard_for_tests();
+}
+
+#[test]
+fn ctrl_c_clears_draft_before_interrupting() {
+    let mut app = create_test_app();
+    app.is_processing = true;
+    app.set_input_for_test("草稿");
+    app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor_pos, 0);
+    assert!(!app.cancel_requested);
+    assert!(app.quit_pending.is_none());
+    app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL).unwrap();
+    assert!(app.cancel_requested);
+}
+
+#[test]
+fn ctrl_c_clears_remote_and_disconnected_drafts_before_quitting() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    let mut app = create_test_app();
+    for processing in [false, true] {
+        app.is_processing = processing;
+        app.set_input_for_test("draft");
+        rt.block_on(app.handle_remote_key(KeyCode::Char('c'), KeyModifiers::CONTROL, &mut connection)).unwrap();
+        assert_eq!(app.input(), "");
+        assert!(app.quit_pending.is_none());
+    }
+    app.is_processing = false;
+    app.set_input_for_test("draft");
+    remote::handle_disconnected_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.input(), "");
+    assert!(app.quit_pending.is_none());
 }

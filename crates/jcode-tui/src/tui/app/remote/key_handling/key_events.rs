@@ -570,6 +570,7 @@ async fn handle_key_with_origin(
             KeyCode::Char('d') if input::try_ctrl_d_forward_delete(app) => {
                 return Ok(());
             }
+            KeyCode::Char('c') if input::try_ctrl_c_clear_draft(app) => return Ok(()),
             KeyCode::Char('c') | KeyCode::Char('d') => {
                 if app.is_processing {
                     remote.cancel_with_reason("keyboard_ctrl_c_or_d").await?;

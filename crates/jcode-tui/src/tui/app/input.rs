@@ -1052,6 +1052,16 @@ fn shifted_printable_fallback(c: char, modifiers: KeyModifiers) -> char {
     c
 }
 
+pub(super) fn try_ctrl_c_clear_draft(app: &mut App) -> bool {
+    if app.input.is_empty() && !app.pending_images.iter().any(|(_, data)| !data.is_empty()) {
+        return false;
+    }
+    app.quit_pending = None;
+    clear_input_for_escape(app);
+    app.sync_input_image_attachments();
+    true
+}
+
 pub(super) fn clear_input_for_escape(app: &mut App) {
     let had_input = !app.input.is_empty();
     if had_input {
@@ -2830,6 +2840,7 @@ pub(super) fn handle_global_control_shortcuts(
     }
 
     match code {
+        KeyCode::Char('c') if try_ctrl_c_clear_draft(app) => true,
         KeyCode::Char('d') if try_ctrl_d_forward_delete(app) => true,
         KeyCode::Char('c') | KeyCode::Char('d') => {
             if app.is_processing {
@@ -2843,28 +2854,7 @@ pub(super) fn handle_global_control_shortcuts(
                 } else {
                     app.set_status_notice("Interrupting...");
                 }
-            } else if !app.input.is_empty() {
-                // First Ctrl+C: clear the input box
-                app.input.clear();
-                let detached = attachment::summary(
-                    app.pending_images
-                        .iter()
-                        .filter(|(_, data)| !data.is_empty())
-                        .map(|(mime, _)| mime.as_str()),
-                    0,
-                );
-                app.pending_images.clear();
-                app.detached_images.clear();
-                app.cursor_pos = 0;
-                if !detached.is_empty() {
-                    app.set_status_notice(format!(
-                        "Input cleared · Detached {detached} · 0 attached. Press Ctrl+C again to quit"
-                    ));
-                } else {
-                    app.set_status_notice("Input cleared. Press Ctrl+C again to quit");
-                }
             } else {
-                // Second Ctrl+C (input already empty): proceed with quit
                 app.handle_quit_request();
             }
             true

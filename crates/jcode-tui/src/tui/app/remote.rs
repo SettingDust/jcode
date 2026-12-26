@@ -2011,6 +2011,13 @@ fn handle_disconnected_key_internal(
 
     if modifiers.contains(KeyModifiers::CONTROL) {
         match code {
+            KeyCode::Char('c') if app.copy_selection_mode
+                && app.current_copy_selection_text().is_some_and(|text| !text.is_empty()) =>
+            {
+                app.copy_current_selection_to_clipboard();
+                return Ok(());
+            }
+            KeyCode::Char('c') if input::try_ctrl_c_clear_draft(app) => return Ok(()),
             KeyCode::Char('c') | KeyCode::Char('d') => {
                 app.handle_quit_request();
                 return Ok(());
