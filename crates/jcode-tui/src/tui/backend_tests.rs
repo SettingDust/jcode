@@ -31,6 +31,8 @@ async fn hosted_reload_only_confirms_the_target_history_and_replays_it_in_order(
             peer.write_all(format!("{reply}\n").as_bytes()).await?;
         }
         peer.shutdown().await?;
+        // Windows named pipes need the peer handle closed to signal EOF.
+        drop(peer);
         let result = tokio::time::timeout(
             Duration::from_secs(2),
             remote.confirm_relay_handoff(7, "expected"),
