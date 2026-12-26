@@ -193,7 +193,7 @@ fn live_telemetry_uses_one_compact_lane_row_without_task_summaries() {
     }
     assert_eq!(lane.matches('🦊').count(), 1, "{lane}");
     assert!(
-        lane.trim_start().starts_with('●'),
+        lane.trim_start().starts_with(''),
         "static progress pip: {lane}"
     );
     assert_eq!(
@@ -373,7 +373,7 @@ fn inline_worker_states_have_only_one_activity_indicator() {
         }
         let rows = render(&[item.clone()], std::slice::from_ref(&worker), 180);
         let lane = &rows[1];
-        assert!(lane.trim_start().starts_with('●'), "{phase}: {lane}");
+        assert!(lane.trim_start().starts_with(''), "{phase}: {lane}");
         assert_eq!(
             lane.matches(LIVE_DOT_SENTINEL).count(),
             usize::from(phase != "waiting"),
@@ -501,7 +501,7 @@ fn complete_blocker_requires_reason_and_never_marks_terminal_todos() {
 }
 
 #[test]
-fn blocked_todos_have_distinct_phase_and_lane_pips() {
+fn blocked_todos_count_as_unfinished_and_keep_lane_marker() {
     let mut item = todo("1", "Activation", "pending", Some(2));
     item.group = Some("activation".into());
     item.blocked_by = vec!["dependency".into()];
@@ -511,7 +511,7 @@ fn blocked_todos_have_distinct_phase_and_lane_pips() {
     assert_eq!(lane_strip_spans(&statuses, 1)[0].content, "⊘");
     let mut header = Vec::new();
     push_stage_pips(&mut header, &[&item], 80);
-    assert!(Line::from(header).to_string().contains('⊘'));
+    assert_eq!(Line::from(header).to_string(), "phase 2 0/1");
     for width in 1..80 {
         for row in render(&[item.clone()], &[], width) {
             assert!(row.width() <= usize::from(width), "{width}: {row:?}");
@@ -715,16 +715,13 @@ fn lane_dots_use_worker_items_once_and_fall_back_without_items() {
         ]
     );
     let strip = lane_strip_spans(&statuses, 4);
-    assert_eq!(strip[0].content, "●");
-    assert_eq!(strip[1].content, LIVE_DOT_SENTINEL);
-    assert_eq!(strip[2].content, "○");
-    assert_eq!(strip[3].content, "○");
+    assert_eq!(Line::from(strip).to_string().trim(), LIVE_DOT_SENTINEL);
     let rows = render(&[first.clone(), second.clone()], &agents, 120);
     let row = rows
         .iter()
         .find(|row| row.contains("Parser") && row.contains('🦊'))
         .unwrap();
-    assert!(row.contains("○○"), "{rows:?}");
+    assert_eq!(row.split_once("Parser").unwrap().0.trim(), LIVE_DOT_SENTINEL);
     assert_eq!(
         lane_item_statuses(&items, &[]),
         vec![("in_progress", false), ("pending", false)]
@@ -811,13 +808,12 @@ fn unstaged_list_renders_as_plain_checklist() {
         todo("3", "e2e", "pending", None),
     ];
     let rows = render(&todos, &[], 60);
-    assert!(rows[0].contains(""), "plain pips expected: {rows:?}");
-    assert!(!rows[0].contains("1 "), "no stage numbers: {rows:?}");
+    assert_eq!(rows[0].trim(), "1/3", "{rows:?}");
     assert!(rows[1].trim_start().starts_with("✓ read types"), "{rows:?}");
 }
 
 #[test]
-fn header_labels_each_phase_with_its_pips() {
+fn header_labels_each_phase_with_its_fraction() {
     let todos = vec![
         todo("1", "read types", "completed", Some(1)),
         todo("2", "stage field", "completed", Some(2)),
@@ -828,7 +824,7 @@ fn header_labels_each_phase_with_its_pips() {
     eprintln!("{}", rows.join("\n"));
     assert_eq!(
         rows[0].trim(),
-        "phase 1   phase 2   phase 3 ",
+        "phase 1 1/1  phase 2 1/2  phase 3 0/1",
         "{rows:?}"
     );
     let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
@@ -837,10 +833,10 @@ fn header_labels_each_phase_with_its_pips() {
     assert_eq!(
         &trimmed[1..],
         &[
-            "●  read types",
-            "●  stage field",
-            "●  pinned band",
-            "○  integrate"
+            "  read types",
+            "  stage field",
+            "  pinned band",
+            "  integrate"
         ],
         "{rows:?}"
     );
@@ -865,20 +861,20 @@ fn grid_todos() -> Vec<TodoItem> {
 }
 
 #[test]
-fn each_lane_row_leads_with_dots_then_name_then_titles() {
+fn each_lane_row_leads_with_one_icon_then_name_then_titles() {
     let rows = render(&grid_todos(), &[], 100);
     eprintln!("{}", rows.join("\n"));
     assert_fits(&rows, 100);
     let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
-    assert_eq!(trimmed[0], "phase 1   phase 2 ");
+    assert_eq!(trimmed[0], "phase 1 4/6  phase 2 0/3");
     assert_eq!(
         &trimmed[1..],
         &[
-            "●●○  parser       Extract lexer, Update callers, Add lexer tests",
-            "●●   ui           Rename rails, Draw lane headers",
-            "●    docs         Update tool desc",
-            "○○   integration  Wire lanes into plan, End-to-end swarm test",
-            "○    release      Build and commit",
+            "  parser       Extract lexer, Update callers, Add lexer tests",
+            "  ui           Rename rails, Draw lane headers",
+            "  docs         Update tool desc",
+            "  integration  Wire lanes into plan, End-to-end swarm test",
+            "  release      Build and commit",
         ],
         "{rows:?}"
     );
@@ -900,24 +896,17 @@ fn narrow_rows_fold_finished_titles_and_never_wrap() {
             || parser.matches(", ").count() == 2,
         "{rows:?}"
     );
-    assert!(render(&grid_todos(), &[], 30)[0].contains("1   2 "));
-    let narrow_header = &render(&grid_todos(), &[], 18)[0];
-    assert!(
-        narrow_header.contains("1 ") && narrow_header.contains("2 "),
-        "{narrow_header}"
-    );
-    assert!(
-        !narrow_header.contains('/'),
-        "should compress dots instead of showing counts: {narrow_header}"
-    );
-    assert!(
-        narrow_header.contains('') && narrow_header.contains(''),
-        "{narrow_header}"
-    );
+    for (width, expected) in [
+        (30, "phase 1 4/6  phase 2 0/3"),
+        (18, "P1 4/6  P2 0/3"),
+        (12, "4/9"),
+    ] {
+        assert_eq!(render(&grid_todos(), &[], width)[0].trim(), expected);
+    }
 }
 
 #[test]
-fn stage_pips_compress_proportionally_for_large_stages() {
+fn large_stages_keep_exact_progress_fractions() {
     let mut todos = Vec::new();
     for i in 0..102 {
         let status = if i < 52 {
@@ -938,20 +927,7 @@ fn stage_pips_compress_proportionally_for_large_stages() {
     let rows = render(&todos, &[], 80);
     assert_fits(&rows, 80);
     let header = &rows[0];
-    assert!(
-        !header.contains('/'),
-        "large stages should compress dots instead of showing counts: {header}"
-    );
-    assert!(
-        header.contains("1 ") && header.contains("2 ") && header.contains("3 "),
-        "{header}"
-    );
-    let total_dots = header.chars().filter(|&c| matches!(c, '' | '' | '')).count();
-    assert!(
-        total_dots >= 50,
-        "should fill header with compressed dots, got {total_dots}: {header}"
-    );
-    assert!(header.contains('') && header.contains(''), "{header}");
+    assert_eq!(header.trim(), "phase 1 52/102  phase 2 2/10  phase 3 0/1");
 }
 
 #[test]
@@ -1065,7 +1041,7 @@ fn finished_phases_keep_their_lanes() {
     }
     let rows = render(&todos, &[], 100);
     eprintln!("{}", rows.join("\n"));
-    assert_eq!(rows[0].trim(), "phase 1   phase 2   phase 3 ");
+    assert_eq!(rows[0].trim(), "phase 1 6/6  phase 2 3/3  phase 3 0/1");
     assert_eq!(rows.len(), 1 + 6, "every phase keeps its lanes: {rows:?}");
     assert!(rows.iter().any(|r| r.contains("Extract lexer")), "{rows:?}");
     assert!(rows.last().unwrap().contains("Wrap up"), "{rows:?}");
