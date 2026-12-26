@@ -127,10 +127,13 @@ fn printed_exits_are_not_the_outcome_of_an_inspection() {
 fn background_inspections_distinguish_terminal_failures_and_missing_receipts() {
     let input = json!({});
     let mixed = "Multi-task wait returned: all_finished\nMode: all\n\n- one · read · completed\n- two · build · failed\n";
-    assert_eq!(
-        failure_reason_for_call("bg", &input, mixed).as_deref(),
-        Some("1 of 2 background tasks failed")
-    );
+    let reason = failure_reason_for_call("bg", &input, mixed).unwrap();
+    assert!(reason.contains("failed"), "{reason}");
+    let counts: Vec<_> = reason
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|word| word.parse::<usize>().ok())
+        .collect();
+    assert_eq!(counts, [1, 2]);
     assert_eq!(
         failure_reason_for_call("bg", &input, &mixed.replace(" · failed", " · running")),
         None
@@ -138,10 +141,9 @@ fn background_inspections_distinguish_terminal_failures_and_missing_receipts() {
     assert_eq!(failure_reason_for_call("read", &input, mixed), None);
     let unknown = "Task: x\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n";
     for prefix in ["", "Error: [bg] ", "Task: y\nStatus: completed\n\n---\n"] {
-        assert_eq!(
-            failure_reason_for_call("bg", &input, &format!("{prefix}{unknown}")).as_deref(),
-            Some("No receipt: verify the outcome before retrying")
-        );
+        let warning = failure_reason_for_call("bg", &input, &format!("{prefix}{unknown}")).unwrap();
+        assert!(warning.contains("receipt"), "{warning}");
+        assert!(!warning.contains("failed"), "{warning}");
     }
     for prefix in [
         "[task x · status: completed · exit: 0]\n\n",

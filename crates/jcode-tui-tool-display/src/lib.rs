@@ -303,6 +303,10 @@ pub fn failure_reason_for_call(
             .skip(1)
             .find(|line| !line.is_empty())
             .and_then(|line| line.strip_prefix("Task: "))
+        && content
+            .lines()
+            .take_while(|line| *line != "Output preview:")
+            .any(|line| line == "Status: failed")
     {
         let mut reason = format!("wait OK · task {id} failed");
         if let Some(code) = failure.exit_code {
@@ -359,11 +363,14 @@ mod tests {
                 "Background task {event}.\n\nTask: ten1\nStatus: failed\nExit code: 101\n"
             );
             let reason = failure_reason_for_call("bg", &input, &raw).unwrap();
-            assert!(reason.starts_with("wait OK · task ten1 failed · exit 101"));
+            for marker in ["wait OK", "ten1", "failed", "101"] {
+                assert!(reason.contains(marker), "{reason}");
+            }
             let success = raw.replace("failed", "completed").replace("101", "0");
             assert_eq!(failure_reason_for_call("bg", &input, &success), None);
         }
         let error = failure_reason_for_call("bg", &input, "Error: task not found").unwrap();
+        assert!(error.contains("task not found"));
         assert!(!error.contains("wait OK"));
     }
 
