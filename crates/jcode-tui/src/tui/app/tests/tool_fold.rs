@@ -142,7 +142,7 @@ fn tool_fold_frame_opens_group_then_result() {
     app.display_messages = vec![
         DisplayMessage::user("start here"),
         result("duplicate"),
-        DisplayMessage::system("reconnected now"),
+        DisplayMessage::background_task("reconnected now"),
         DisplayMessage::assistant(jcode_tui_markdown::reasoning_line_markup("First plan"))
             .with_tool_calls(vec!["edit".into()]),
         edit,
@@ -207,4 +207,22 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "#2");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(tree.contains("#1") && !tree.contains("17 ms"));
+    app.display_messages = vec![
+        result("a"),
+        DisplayMessage::system("Continuing all interrupted sessions..."),
+        DisplayMessage::error("service_unavailable_error (server_busy)"),
+        DisplayMessage::system("Press Ctrl+Y to switch"),
+        result("b"),
+    ];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    let screen = render_and_snap(&app, &mut terminal);
+    assert_eq!(screen.matches('\u{eab6}').count(), 2, "{screen}");
+    for notice in [
+        "Continuing all interrupted sessions",
+        "server_busy",
+        "Press Ctrl+Y",
+    ] {
+        assert!(screen.contains(notice), "{screen}");
+    }
 }

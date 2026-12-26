@@ -22,7 +22,7 @@ fn thought(msg: &DisplayMessage) -> bool {
 pub(super) fn candidate(msg: &DisplayMessage) -> bool {
     match msg.effective_role() {
         "assistant" => msg.content.trim().is_empty() || thought(msg),
-        "user" | "jarvis_user" | "spacer" => false,
+        "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" => false,
         // A login prompt needs its interactive link before the user can continue.
         _ => !messages::is_oauth_login_progress_card(msg),
     }

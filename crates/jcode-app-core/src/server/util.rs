@@ -225,6 +225,19 @@ fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
     path
 }
 
+// Windows installers replace hard links. Canonicalizing the launch path
+// cannot freeze its identity, so snapshot the executable time at startup.
+#[cfg(windows)]
+static LAUNCH_TIME: std::sync::OnceLock<Option<std::time::SystemTime>> = std::sync::OnceLock::new();
+
+fn running_mtime(path: Option<&Path>) -> Option<std::time::SystemTime> {
+    #[cfg(windows)]
+    if let Some(time) = LAUNCH_TIME.get() {
+        return *time;
+    }
+    path.and_then(binary_mtime)
+}
+
 /// The real file this process was started from.
 ///
 /// On macOS `current_exe()` returns the path the process was launched by,
@@ -240,6 +253,8 @@ pub(crate) fn running_server_binary() -> Option<PathBuf> {
         .get_or_init(|| match std::env::current_exe() {
             Ok(exe) => {
                 let resolved = resolve_launch_path(exe);
+                #[cfg(windows)]
+                LAUNCH_TIME.get_or_init(|| binary_mtime(&build::resolve_binary_payload(&resolved)));
                 if build::is_dynamic_loader_path(&resolved) {
                     crate::logging::warn(&format!(
                         "running server binary resolved to dynamic loader {:?}; suppressing mtime-based update checks",
@@ -461,6 +476,14 @@ mod swarm_identity_tests {
 /// We now only report an update when we can read both mtimes and the candidate
 /// is strictly newer than the running binary. Any uncertainty suppresses the
 /// auto-reload signal so it can never wedge the client into a loop.
+fn unchanged_launch_path(
+    path: Option<&Path>,
+    startup: Option<std::time::SystemTime>,
+    disk: Option<std::time::SystemTime>,
+) -> Option<&Path> {
+    if startup == disk { path } else { None }
+}
+
 fn newer_binary_available(
     current_mtime: Option<std::time::SystemTime>,
     current_canonical: Option<&Path>,
@@ -526,7 +549,8 @@ pub(crate) fn server_has_newer_binary() -> bool {
     let current_canonical = current_exe
         .as_ref()
         .map(|path| build::resolve_binary_payload(path));
-    let current_mtime = current_canonical
+    let current_mtime = running_mtime(current_canonical.as_deref());
+    let current_disk_time = current_canonical
         .as_ref()
         .and_then(|p| std::fs::metadata(p).ok())
         .and_then(|m| m.modified().ok());
@@ -547,7 +571,11 @@ pub(crate) fn server_has_newer_binary() -> bool {
 
     newer_binary_available(
         current_mtime,
-        current_canonical.as_deref(),
+        unchanged_launch_path(
+            current_canonical.as_deref(),
+            current_mtime,
+            current_disk_time,
+        ),
         candidates_with_mtimes,
     )
 }
@@ -588,6 +616,18 @@ mod newer_binary_tests {
 
     fn t(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn replaced_hard_link_is_not_the_running_image() {
+        let path = std::path::Path::new("bin/jcode.exe");
+        for (disk, expected) in [(200, true), (100, false), (50, false)] {
+            let current = super::unchanged_launch_path(Some(path), Some(t(100)), Some(t(disk)));
+            assert_eq!(
+                newer_binary_available(Some(t(100)), current, [(path.to_owned(), Some(t(disk)))]),
+                expected
+            );
+        }
     }
 
     #[test]
