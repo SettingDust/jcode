@@ -1,3 +1,4 @@
+mod anchored;
 use super::{Tool, ToolContext, ToolOutput};
 use crate::bus::{Bus, BusEvent, FileOp, FileTouch};
 use anyhow::Result;
@@ -74,7 +75,7 @@ impl Tool for ApplyPatchTool {
     }
 
     fn description(&self) -> &str {
-        "Apply a multi-file patch (Codex *** Begin Patch or unified diff)."
+        "Apply a multi-file patch (Codex *** Begin Patch, unified diff, or anchored sections)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -85,7 +86,7 @@ impl Tool for ApplyPatchTool {
                 "intent": super::intent_schema_property(),
                 "patch_text": {
                     "type": "string",
-                    "description": "Patch text."
+                    "description": "Patch text. Anchored syntax: file <path> then replace A or replace A..B, insert A (after), delete A or delete A..B. Prefix every replacement/insertion line with +. Also new <path> with + lines, remove <path>, move <from> -> <to>. One section per path."
                 }
             }
         })
@@ -99,6 +100,9 @@ impl Tool for ApplyPatchTool {
             return super::patch::PatchTool::new()
                 .execute(json!({ "patch_text": params.patch_text }), ctx)
                 .await;
+        }
+        if anchored::recognizes(&params.patch_text) {
+            return anchored::execute(params, ctx).await;
         }
         let hunks = parse_apply_patch(&params.patch_text)?;
 
@@ -348,6 +352,24 @@ impl Tool for ApplyPatchTool {
                     path.clone(),
                     super::file_diff::snapshot(&ctx.resolve_path(Path::new(path))).await,
                 );
+            }
+            for (name, snapshot) in &after {
+                if let Some((true, new)) = snapshot
+                    && let Some(Some((_, old))) = before.get(name)
+                    && old != new
+                {
+                    let mut lines = String::new();
+                    super::edit::anchored::append_anchors(
+                        &mut lines,
+                        &ctx.session_id,
+                        &ctx.resolve_path(Path::new(name)),
+                        old,
+                        new,
+                    );
+                    if !lines.is_empty() {
+                        body.push_str(&format!("\n{name}{lines}"));
+                    }
+                }
             }
             let mut combined = std::collections::BTreeSet::new();
             // A simple successful move to a new path can retain the source's

@@ -1,3 +1,4 @@
+pub(super) mod anchored;
 use super::{Tool, ToolContext, ToolOutput};
 use crate::bus::{Bus, BusEvent, FileOp, FileTouch};
 use anyhow::Result;
@@ -157,7 +158,7 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &str {
-        "Atomically edit a file using a nonempty array of exact replacements."
+        "Atomically edit one file using exact replacements or a batch of line anchors from read/grep."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -172,12 +173,15 @@ impl Tool for EditTool {
                 },
                 "edits": {
                     "type": "array",
-                    "description": "Required replacements in order. Each old_string must match once unless replace_all is set.",
+                    "description": "Use either exact old_string/new_string pairs in order or anchored ops on one original snapshot. replace/del/sed use anchor_start and optional inclusive anchor_end. ins uses anchor_after. replace/ins need nonempty lines. sed uses pattern, replacement and optional gims flags.",
                     "minItems": 1,
                     "items": {
                         "type": "object",
-                        "required": ["old_string", "new_string"],
                         "properties": {
+                            "op": {"type":"string", "enum":["replace","ins","del","sed"]},
+                            "anchor_start":{"type":"string"},"anchor_end":{"type":"string"},"anchor_after":{"type":"string"},
+                            "pattern":{"type":"string"},"replacement":{"type":"string"},"flags":{"type":"string"},
+                            "lines":{"type":"array","items":{"type":"string"}},
                             "old_string": {"type": "string", "description": "Exact text to replace."},
                             "new_string": {"type": "string", "description": "Replacement text."},
                             "replace_all": {"type": "boolean", "description": "Replace every match."}
@@ -189,8 +193,44 @@ impl Tool for EditTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        let mut input = input;
+        // Strict providers fill unused fields with null, including replace_all.
+        if let Some(ops) = input.get_mut("edits").and_then(Value::as_array_mut) {
+            for op in ops {
+                if let Some(fields) = op.as_object_mut() {
+                    fields.retain(|_, v| !v.is_null());
+                }
+            }
+        }
+        let anchored = input["edits"].as_array().is_some_and(|ops| {
+            ops.iter().any(|op| {
+                op.as_object().is_some_and(|fields| {
+                    fields.keys().any(|key| {
+                        !matches!(key.as_str(), "old_string" | "new_string" | "replace_all")
+                    })
+                })
+            })
+        });
+        let anchors: Vec<anchored::Operation> = if anchored {
+            anyhow::ensure!(
+                input["old_string"].is_null()
+                    && input["new_string"].is_null()
+                    && input["replace_all"].is_null(),
+                "[E_BAD_SHAPE] cannot mix anchored and exact edits"
+            );
+            let ops = input["edits"].take();
+            serde_json::from_value(ops)
+                .map_err(|e| anyhow::anyhow!("[E_BAD_SHAPE] expected anchored edits only: {e}"))?
+        } else {
+            Vec::new()
+        };
         let params: EditInput = serde_json::from_value(input)?;
-        let edits = params.operations()?;
+        let edits = if anchored {
+            Vec::new()
+        } else {
+            params.operations()?
+        };
+        let count = anchors.len() + edits.len();
         let path = ctx.resolve_path(Path::new(&params.file_path));
 
         if !path.exists() {
@@ -199,7 +239,18 @@ impl Tool for EditTool {
 
         let _lock = super::file_lock::lock(&path).await;
         let content = tokio::fs::read_to_string(&path).await?;
-        let (new_content, applied) = apply_edits(&content, &edits, &params.file_path)?;
+        let mut warnings = Vec::new();
+        let (new_content, applied) = if anchored {
+            let updated =
+                anchored::apply(&ctx.session_id, &path, &content, &anchors, &mut warnings)?;
+            anyhow::ensure!(
+                tokio::fs::read_to_string(&path).await? == content,
+                "[E_RANGE_STALE] file changed during edit, read again"
+            );
+            (updated, Vec::new())
+        } else {
+            apply_edits(&content, &edits, &params.file_path)?
+        };
 
         tokio::fs::write(&path, &new_content).await?;
         super::edit_stats::record(&ctx, &content, &new_content, false).await;
@@ -237,7 +288,8 @@ impl Tool for EditTool {
             )
         } else {
             let diff = generate_diff_summary(&content, &new_content);
-            let replaced: usize = applied.iter().map(|edit| edit.occurrences).sum();
+            let replaced: usize =
+                anchors.len() + applied.iter().map(|edit| edit.occurrences).sum::<usize>();
             Bus::global().publish(BusEvent::FileTouch(FileTouch {
                 session_id: ctx.session_id.clone(),
                 path: path.to_path_buf(),
@@ -245,18 +297,14 @@ impl Tool for EditTool {
                 intent,
                 summary: Some(format!(
                     "applied {} edits ({replaced} replacement{})",
-                    edits.len(),
+                    count,
                     if replaced == 1 { "" } else { "s" }
                 )),
                 detail: build_file_touch_preview(&diff),
                 added,
                 removed,
             }));
-            let mut body = format!(
-                "Edited {}: applied {} edits\n",
-                params.file_path,
-                edits.len()
-            );
+            let mut body = format!("Edited {}: applied {} edits\n", params.file_path, count);
             for (index, edit) in applied.iter().enumerate() {
                 body.push_str(&format!(
                     "  ✓ Edit {}: replaced {} occurrence{} at line {}\n",
@@ -272,6 +320,10 @@ impl Tool for EditTool {
             }
             body
         };
+        for warning in warnings {
+            body.push_str(&format!("\nWarning: {warning}"));
+        }
+        anchored::append_anchors(&mut body, &ctx.session_id, &path, &content, &new_content);
         super::config_edit_notice::append_config_edit_notice(
             &mut body,
             &path,
@@ -477,9 +529,10 @@ mod tests {
         assert_eq!(edits["type"], "array");
         assert_eq!(edits["minItems"], 1);
         assert_eq!(edits["items"]["type"], "object");
+        assert!(edits["items"]["required"].is_null());
         assert_eq!(
-            edits["items"]["required"],
-            json!(["old_string", "new_string"])
+            edits["items"]["properties"]["op"]["enum"],
+            json!(["replace", "ins", "del", "sed"])
         );
         for field in ["old_string", "new_string"] {
             assert_eq!(edits["items"]["properties"][field]["type"], "string");
@@ -504,11 +557,9 @@ mod tests {
         for spec in jcode_schema_dialect::registry::ALL {
             let normalized = jcode_schema_dialect::dialect::apply(&schema, spec);
             assert_eq!(normalized["required"], schema["required"], "{}", spec.id);
-            assert_eq!(
-                normalized["properties"]["edits"]["items"]["required"],
-                json!(["old_string", "new_string"]),
-                "{}",
-                spec.id
+            assert!(
+                normalized["properties"]["edits"]["items"]["properties"]["anchor_start"]
+                    .is_object()
             );
             assert!(
                 jcode_schema_dialect::must_not_contain_unsupported_constructs(&normalized, spec)
@@ -519,15 +570,10 @@ mod tests {
             // Some dialects strip minItems, so executor validation remains essential.
         }
         let strict = jcode_provider_core::openai_schema::strict_normalize_schema(&schema);
-        // Strict mode makes optional fields nullable. Canonical edits and their
-        // replacement strings must remain non-nullable now that they are required.
         assert_eq!(strict["properties"]["edits"]["type"], "array");
         assert_eq!(strict["properties"]["edits"]["minItems"], 1);
-        for field in ["old_string", "new_string"] {
-            assert_eq!(
-                strict["properties"]["edits"]["items"]["properties"][field]["type"],
-                "string"
-            );
+        for field in ["old_string", "new_string", "op", "anchor_start", "lines"] {
+            assert!(strict["properties"]["edits"]["items"]["properties"][field].is_object());
         }
     }
 

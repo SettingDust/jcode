@@ -132,6 +132,13 @@ impl Tool for WriteTool {
             )
         };
 
+        super::edit::anchored::append_anchors(
+            &mut body,
+            &ctx.session_id,
+            &path,
+            old_content.as_deref().unwrap_or_default(),
+            &params.content,
+        );
         // A write that lands on the active config.toml states exactly which
         // settings changed and whether they are live, so neither the agent nor
         // the user has to guess whether the edit took effect.

@@ -460,7 +460,8 @@ impl PreparedPatch {
         let old = self.old.as_deref().unwrap_or("");
         let new = self.new.as_deref().unwrap_or("");
         super::edit_stats::record(ctx, old, new, false).await;
-        let diff = generate_diff(old, new, self.first_line);
+        let mut diff = generate_diff(old, new, self.first_line);
+        super::edit::anchored::append_anchors(&mut diff, &ctx.session_id, &self.path, old, new);
         Ok((self.message, diff))
     }
 }
