@@ -18,7 +18,7 @@ fn tool_fold_frame_opens_group_then_result() {
     };
     let mut long = result("long");
     long.content = "long output\n".repeat(80);
-    let summary = jcode_tui_markdown::reasoning_line_markup("Plan search");
+    let summary = jcode_tui_markdown::reasoning_line_markup("**Plan search**");
     app.push_display_message(DisplayMessage::assistant(summary));
     app.push_display_message(result("alpha"));
     render_and_snap(&app, &mut terminal);
@@ -89,7 +89,7 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "read +1");
     let calls = render_and_snap(&app, &mut terminal);
     assert!(
-        calls.contains("Plan search")
+        calls.contains("  Plan search") && !calls.contains("**Plan search")
             && calls.contains("")
             && calls.contains("beta.rs")
             && !calls.contains("output-beta"),
@@ -260,7 +260,7 @@ fn tool_fold_frame_opens_group_then_result() {
             {"input":{"file_path":"next.txt"},"output":"nestedOutput","truncated":false}]
         })
     );
-    app.display_messages = vec![result("before"), mixed, result("after")];
+    app.display_messages = vec![result("before"), mixed, DisplayMessage::system("KV cache miss: mixed-footer"), result("after")];
     app.expanded_tools.clear();
     app.bump_display_messages_version();
     let brief = render_and_snap(&app, &mut terminal);
@@ -268,12 +268,14 @@ fn tool_fold_frame_opens_group_then_result() {
         brief.contains("newLine") && !brief.contains("next.txt") && !brief.contains("nestedOutput"),
         "{brief}"
     );
+    assert!(!brief.contains("• ") && !brief.contains("mixed-footer"), "{brief}");
     assert_eq!(brief.matches("newLine").count(), 1);
     assert_eq!(brief.matches("save fixture").count(), 1, "{brief}");
     click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(
         tree.contains("newLine")
+            && tree.contains("mixed-footer")
             && tree.contains("next.txt")
             && !tree.contains("nestedOutput")
             && !tree.contains("[2 tool calls"),

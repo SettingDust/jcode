@@ -42,6 +42,10 @@ fn has_pinned_children(msg: &DisplayMessage) -> bool {
         })
 }
 
+fn keep_open(msg: &DisplayMessage) -> bool {
+    pinned(msg) && (always_visible(&msg.tool_data.as_ref().unwrap().name) || !has_pinned_children(msg))
+}
+
 fn pinned(msg: &DisplayMessage) -> bool {
     msg.effective_role() == "tool"
         && msg.tool_data.as_ref().is_some_and(|tc| {
@@ -240,7 +244,11 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
 
 pub(crate) fn child_header(text: &str) -> bool {
     text.strip_prefix("    ").is_some_and(|tail| {
-        tail.starts_with(FOLD_OPEN) || tail.starts_with(FOLD_CLOSED) || tail.starts_with("• ")
+        tail.starts_with(FOLD_OPEN) || tail.starts_with(FOLD_CLOSED) || {
+            // Pinned siblings have no toggle, but still occupy a child index.
+            let tail = tail.strip_prefix("◷ ").unwrap_or(tail);
+            tail.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch))
+        }
     })
 }
 
@@ -323,7 +331,7 @@ pub(super) fn render(
     if messages::is_kv_cache_footer(msg) && i > 0 {
         let prev = &ctx.messages[i - 1];
         if prev.effective_role() == "tool" && prev.tool_data.is_some() {
-            if pinned(prev)
+            if keep_open(prev)
                 || (acc.tool_run.1 && key(prev, i - 1, false).is_some_and(|k| open.contains(&k)))
             {
                 for mut line in
@@ -412,15 +420,24 @@ pub(super) fn render(
     }
     if msg.effective_role() != "tool" {
         let mut trace = msg.clone();
-        if msg.effective_role() == "assistant" {
-            trace.content = msg
-                .content
-                .lines()
-                .filter(|l| marked(l))
-                .collect::<Vec<_>>()
-                .join("\n");
-        }
-        for line in render_reasoning_message(&trace, ctx.width.saturating_sub(4), ctx.diff_mode) {
+        trace.content = msg.content.lines()
+            .filter(|l| msg.effective_role() != "assistant" || marked(l))
+            .map(|line| {
+                // reasoning_line_markup escapes Markdown before wrapping it.
+                let marker = r"\*\*";
+                let mut text = String::with_capacity(line.len());
+                let mut rest = line;
+                while let Some((before, tail)) = rest.split_once(marker) {
+                    let Some((bold, after)) = tail.split_once(marker) else { break };
+                    text.push_str(before);
+                    text.push_str(bold);
+                    rest = after;
+                }
+                text.push_str(rest);
+                text
+            }).collect::<Vec<_>>().join("\n");
+        for mut line in render_reasoning_message(&trace, ctx.width.saturating_sub(4), ctx.diff_mode) {
+            line.spans.insert(0, Span::raw("  "));
             acc.push_auto(line);
         }
         return true;
@@ -429,10 +446,10 @@ pub(super) fn render(
         return false;
     };
     let indent = if grouped && !fixed { "  " } else { "" };
-    let keep_open = fixed && (always_visible(&tc.name) || !has_pinned_children(msg));
+    let keep_open = keep_open(msg);
     let details = keep_open || open.contains(&key(msg, i, false).unwrap());
     let arrow = if keep_open {
-        "•"
+        ""
     } else if details {
         FOLD_OPEN
     } else {
@@ -447,7 +464,7 @@ pub(super) fn render(
             acc,
             ctx.width,
             tc,
-            format!("{indent}{arrow} "),
+            if keep_open { String::new() } else { format!("{indent}{arrow} ") },
             tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
             messages::folded_usage(
                 calls
@@ -480,7 +497,7 @@ pub(super) fn render(
                 let arrow = if single {
                     arrow
                 } else if pinned {
-                    "•"
+                    ""
                 } else if expanded {
                     FOLD_OPEN
                 } else {
@@ -494,7 +511,9 @@ pub(super) fn render(
                     _ => "",
                 };
                 let prefix = if single {
-                    format!("{indent}{arrow} codemode · ")
+                    if keep_open { "codemode · ".into() } else { format!("{indent}{arrow} codemode · ") }
+                } else if pinned {
+                    "    ".into()
                 } else {
                     format!("    {arrow} ")
                 };
