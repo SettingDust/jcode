@@ -18,7 +18,9 @@ pub(super) fn render_message_into(
     let role = msg.effective_role();
     // Keep routine await notices and pinned todo tool messages in
     // display_messages for history fidelity, but omit their transcript cards.
-    if (role == "tool" && tool_fold::render(ctx, acc, msg_global_idx))
+    let folded = tool_fold::render(ctx, acc, msg_global_idx);
+    let answer = folded.then(|| tool_fold::answer(msg)).flatten();
+    if (folded && answer.is_none())
         || super::super::messages::is_swarm_await_started(msg)
         || super::super::messages::is_routine_swarm_await_result(msg)
         || (role == "tool"
@@ -103,6 +105,7 @@ pub(super) fn render_message_into(
             }
         }
         "assistant" => {
+            let msg = answer.as_ref().unwrap_or(msg);
             let content_width = width.saturating_sub(4);
             let cached =
                 get_cached_message_lines(msg, content_width, diff_mode, render_assistant_message);

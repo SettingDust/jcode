@@ -10,7 +10,7 @@ use assistant_aux::*;
 #[path = "ui_prepare_message_rendering.rs"]
 mod message_rendering;
 #[path = "ui_prepare/tool_fold.rs"]
-mod tool_fold;
+pub(crate) mod tool_fold;
 use message_rendering::render_message_into;
 
 use super::*;
@@ -1174,7 +1174,7 @@ pub(super) fn build_body_from_base(
     // A new or changed result can change the preceding group's header/count.
     let mut k = k;
     if app.tool_folds().is_some() {
-        while k > 0 && messages[k - 1].effective_role() == "tool" {
+        while k > 0 && tool_fold::candidate(&messages[k - 1]) {
             k -= 1;
         }
     }
@@ -1190,8 +1190,7 @@ pub(super) fn build_body_from_base(
     let s = matching_suffix_len(prev.as_ref(), messages)
         .min(base_msgs.saturating_sub(1))
         .min(msg_count.saturating_sub(1));
-    if s > k && !(app.tool_folds().is_some() && messages[msg_count - s].effective_role() == "tool")
-    {
+    if s > k && !(app.tool_folds().is_some() && tool_fold::candidate(&messages[msg_count - s])) {
         let drop_msgs = base_msgs - s;
         let head_count = msg_count - s;
         if suffix_reuse_compatible(

@@ -1916,6 +1916,7 @@ pub struct App {
     /// (issue #404).
     force_full_repaint: bool,
     hovered_tool_fold: Option<(usize, bool)>,
+    tool_fold_pause: Option<(usize, usize)>,
     /// Last mouse scroll event timestamp (for trackpad velocity detection)
     last_mouse_scroll: Option<Instant>,
     /// Active smooth-scroll target for queued mouse-wheel motion.

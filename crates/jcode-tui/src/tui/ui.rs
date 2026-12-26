@@ -2472,7 +2472,31 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     prepared.message_index_at_line(point.abs_line)
 }
 
-/// Only the disclosure triangles are controls. Keep parameters selectable.
+// Nerd Fonts codicons. Use the same row classifier for hover and activation.
+const FOLD_CLOSED: &str = "";
+const FOLD_OPEN: &str = "";
+fn fold_header(text: &str) -> Option<bool> {
+    let (group, label) = match text.strip_prefix("  ") {
+        Some(label) => (false, label),
+        None => (true, text),
+    };
+    let tail = label
+        .strip_prefix(FOLD_CLOSED)
+        .or_else(|| label.strip_prefix(FOLD_OPEN))?;
+    tail.starts_with(' ').then_some(group)
+}
+
+pub(crate) fn rows_below_fold(row: u16) -> usize {
+    copy_snapshot_for_pane(crate::tui::CopySelectionPane::Chat)
+        .map(|s| {
+            s.content_area
+                .bottom()
+                .saturating_sub(row.saturating_add(1)) as usize
+        })
+        .unwrap_or_default()
+}
+
+/// The entire header is clickable; drag selection takes priority on release.
 pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
     let point = copy_point_from_screen(column, row)?;
     if point.pane != crate::tui::CopySelectionPane::Chat {
@@ -2483,16 +2507,7 @@ pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
         return None;
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let group = if text.starts_with("▸ ") || text.starts_with("▾ ") {
-        true
-    } else if text.starts_with("  ▸ ") || text.starts_with("  ▾ ") {
-        false
-    } else {
-        return None;
-    };
-    if point.column >= if group { 2 } else { 4 } {
-        return None;
-    }
+    let group = fold_header(&text)?;
     Some((prepared.message_index_at_line(point.abs_line)?, group))
 }
 

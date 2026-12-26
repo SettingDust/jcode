@@ -1705,16 +1705,31 @@ impl App {
 
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
             && let Some((index, group)) = crate::tui::ui::tool_fold_target(mouse.column, mouse.row)
-            && let Some(tc) = self
-                .display_messages
-                .get(index)
-                .and_then(|msg| msg.tool_data.as_ref())
+            && let Some(msg) = self.display_messages.get(index)
+            && let Some(key) = crate::tui::ui::prepare::tool_fold::key(msg, index, group)
         {
-            let key = (tc.id.clone(), group);
-            if !self.expanded_tools.remove(&key) {
+            if self.expanded_tools.remove(&key) {
+                if let Some((owner, offset)) = self.tool_fold_pause
+                    && (owner == index || group)
+                    && self.scroll_offset == offset
+                {
+                    self.follow_chat_bottom();
+                }
+            } else {
+                // A large result used to scroll the header off screen on click.
+                let rows = crate::tui::ui::rows_below_fold(mouse.row);
+                if (!group || msg.effective_role() != "tool")
+                    && !self.auto_scroll_paused
+                    && msg.content.lines().take(rows + 1).count() > rows
+                {
+                    self.scroll_offset = crate::tui::ui::last_resolved_chat_scroll();
+                    self.tool_fold_pause = Some((index, self.scroll_offset));
+                    self.auto_scroll_paused = true;
+                }
                 self.expanded_tools.insert(key);
             }
             self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
+            self.hovered_tool_fold = None;
             finish_mouse_event!(false, "toggle_tool_fold");
         }
 
@@ -1783,6 +1798,7 @@ impl App {
     /// (e.g. the mouse-wheel queue) rely on this to avoid accumulating
     /// "phantom" scroll once the viewport is already pinned to the top.
     pub(super) fn scroll_up(&mut self, amount: usize) -> bool {
+        self.tool_fold_pause = None;
         // A user scroll supersedes a pending resize anchor.
         self.pending_resize_anchor = None;
         // Leaving the collapsed terminal-clear screen: drop the trailing Ctrl+L
@@ -1862,6 +1878,7 @@ impl App {
     /// `false`, so the mouse-wheel queue does not accumulate phantom scroll
     /// that would later have to be undone before scrolling up moves the view.
     pub(super) fn scroll_down(&mut self, amount: usize) -> bool {
+        self.tool_fold_pause = None;
         // A user scroll supersedes a pending resize anchor.
         self.pending_resize_anchor = None;
         // Mirror `scroll_up`: while an older-history prepend is still settling,
@@ -1915,6 +1932,7 @@ impl App {
     }
 
     pub(super) fn follow_chat_bottom(&mut self) {
+        self.tool_fold_pause = None;
         self.pending_history_anchor = None;
         // Resuming the tail drops any reading position captured for a resize.
         self.pending_resize_anchor = None;

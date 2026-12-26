@@ -812,6 +812,25 @@ pub(super) fn draw_messages(
     }
     set_visible_copy_targets(visible_copy_targets);
 
+    // Apply hover to the viewport copy, never the cached transcript.
+    if let Some((index, group)) = app.hovered_tool_fold() {
+        for (offset, line) in visible_lines.iter_mut().enumerate() {
+            if prepared.message_index_at_line(scroll + offset) == Some(index)
+                && super::fold_header(&super::line_plain_text(line)) == Some(group)
+            {
+                let style = Style::default()
+                    .fg(super::accent_color())
+                    .bg(super::user_bg())
+                    .add_modifier(ratatui::style::Modifier::BOLD);
+                line.style = line.style.patch(style);
+                for span in &mut line.spans {
+                    span.style = span.style.patch(style);
+                }
+                break;
+            }
+        }
+    }
+
     if let Some(range) = app.copy_selection_range().filter(|range| {
         range.start.pane == crate::tui::CopySelectionPane::Chat
             && range.end.pane == crate::tui::CopySelectionPane::Chat
