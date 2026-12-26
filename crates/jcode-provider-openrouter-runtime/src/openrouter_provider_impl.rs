@@ -3,6 +3,23 @@ use super::openrouter_sse_stream::run_stream_with_retries;
 use super::*;
 use jcode_base::provider::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 
+// Magpie may generate a different upstream cache key for every unkeyed
+// Responses call. Use the task session, not the shared provider instance.
+fn magpie_cache_key(session: &str, model: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    ("jcode-magpie-v1", session, model).hash(&mut hash);
+    format!("jcode-{:016x}", hash.finish())
+}
+
+#[test]
+fn magpie_key_follows_session_and_model() {
+    let key = magpie_cache_key("session_a", "model");
+    assert_eq!(key, magpie_cache_key("session_a", "model"));
+    assert_ne!(key, magpie_cache_key("session_b", "model"));
+    assert_ne!(key, magpie_cache_key("session_a", "other"));
+}
+
 fn canonical_input_parts(request: &Value) -> (&[Value], Option<&Value>, Option<&Value>, usize) {
     let items = request
         .get("messages")
@@ -266,6 +283,11 @@ impl Provider for OpenRouterProvider {
                 self.max_tokens,
                 jcode_provider_openrouter::request::sanitize_tool_parameters_schema,
             );
+            if self.profile_id.as_deref() == Some("magpie")
+                && let Some(session) = jcode_base::logging::current_session().filter(|s| !s.is_empty())
+            {
+                request["prompt_cache_key"] = Value::String(magpie_cache_key(&session, &model));
+            }
             if let Some(extra) = self.extra_body.as_ref()
                 && let Some(request_obj) = request.as_object_mut()
             {
