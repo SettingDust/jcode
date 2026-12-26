@@ -1915,7 +1915,7 @@ pub struct App {
     /// without the clear-then-repaint flicker around kitty image placeholders
     /// (issue #404).
     force_full_repaint: bool,
-    hovered_tool_fold: Option<(usize, bool)>,
+    hovered_tool_fold: Option<(usize, bool, Option<usize>)>,
     tool_fold_pause: Option<(usize, usize)>,
     /// Last mouse scroll event timestamp (for trackpad velocity detection)
     last_mouse_scroll: Option<Instant>,

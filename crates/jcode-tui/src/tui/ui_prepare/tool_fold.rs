@@ -133,8 +133,12 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
 
 pub(crate) fn child_header(text: &str) -> Option<usize> {
     let text = text.trim_start();
-    let text = text.strip_prefix("├─ ").or_else(|| text.strip_prefix("└─ "))?;
-    let text = text.strip_prefix(FOLD_OPEN).or_else(|| text.strip_prefix(FOLD_CLOSED))?;
+    let text = text
+        .strip_prefix("├─ ")
+        .or_else(|| text.strip_prefix("└─ "))?;
+    let text = text
+        .strip_prefix(FOLD_OPEN)
+        .or_else(|| text.strip_prefix(FOLD_CLOSED))?;
     let (number, _) = text.strip_prefix(" #")?.split_once(' ')?;
     let n = number.parse::<usize>().ok()?;
     (1..=32).contains(&n).then(|| n - 1)
@@ -145,9 +149,14 @@ fn child_key(index: usize, id: &str, child: usize) -> (String, bool) {
 }
 
 pub(crate) fn target_key(
-    msg: &DisplayMessage, index: usize, group: bool, child: Option<usize>,
+    msg: &DisplayMessage,
+    index: usize,
+    group: bool,
+    child: Option<usize>,
 ) -> Option<(String, bool)> {
-    let Some(child) = child else { return key(msg, index, group) };
+    let Some(child) = child else {
+        return key(msg, index, group);
+    };
     let tc = msg.tool_data.as_ref()?;
     if group || tools_ui::canonical_tool_name(&tc.name) != "codemode" {
         return None;
@@ -165,7 +174,11 @@ impl Calls {
             let branch = if last { "└─" } else { "├─" };
             let open = expanded(i);
             let arrow = if open { FOLD_OPEN } else { FOLD_CLOSED };
-            rows.push(format!("    {branch} {arrow} #{} {} {name}", i + 1, icon(name)));
+            rows.push(format!(
+                "    {branch} {arrow} #{} {} {name}",
+                i + 1,
+                icon(name)
+            ));
             if open {
                 let stem = if last { " " } else { "│" };
                 let detail = match self.activity.get(i).and_then(Option::as_ref) {
@@ -291,7 +304,12 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             if tools_ui::ToolStatus::new(Some(tc), body).failed() {
                 let mut result = msg.clone();
                 result.content = body.to_owned();
-                for line in messages::render_tool_message_with_status(&result, ctx.width, ctx.diff_mode, &tools_ui::ToolStatus::new(Some(tc),body)) {
+                for line in messages::render_tool_message_with_status(
+                    &result,
+                    ctx.width,
+                    ctx.diff_mode,
+                    &tools_ui::ToolStatus::new(Some(tc), body),
+                ) {
                     acc.push_auto(line);
                 }
                 return true;

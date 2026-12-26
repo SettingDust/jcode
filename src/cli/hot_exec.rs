@@ -50,7 +50,7 @@ pub fn execute_requested_action(run_result: &RunResult) -> Result<()> {
     if let Some(ref session_id) = run_result.hibernate_session {
         let mut cmd = super::hibernate_wait::waiter_command(session_id)?;
         crate::logging::info("Hibernating: exec into idle waiter");
-        let err = crate::platform::replace_process(&mut cmd);
+        let err = crate::platform::replace_foreground_process(&mut cmd);
         return Err(anyhow::anyhow!("Failed to exec hibernation waiter: {err}"));
     }
 
@@ -130,7 +130,7 @@ fn hot_restart(session_id: &str, mode: RestartMode) -> Result<()> {
     crate::logging::info(&format!("Restarting with current binary: {:?}", exe));
     let mut cmd = restart_command(&exe, session_id, mode, is_selfdev);
     cmd.current_dir(cwd);
-    let err = crate::platform::replace_process(&mut cmd);
+    let err = crate::platform::replace_foreground_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
 }
@@ -151,7 +151,7 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
                 .arg("--no-update")
                 .env_remove("JCODE_MIGRATE_BINARY")
                 .current_dir(cwd);
-            let err = crate::platform::replace_process(&mut cmd);
+            let err = crate::platform::replace_foreground_process(&mut cmd);
             return Err(anyhow::anyhow!("Failed to exec {:?}: {}", binary_path, err));
         } else {
             crate::logging::warn(&format!(
@@ -204,7 +204,7 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
             // will repopulate the transcript after reconnect.
             .env("JCODE_RELOAD_FAST_START", "1")
             .current_dir(&cwd);
-        let err = crate::platform::replace_process(&mut cmd);
+        let err = crate::platform::replace_foreground_process(&mut cmd);
 
         if err.kind() == std::io::ErrorKind::NotFound && attempt < 2 {
             crate::logging::warn(&format!(
@@ -268,7 +268,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                         .args(crate::tui::jarvis::reexec_args())
                         .arg("--no-update")
                         .current_dir(&cwd);
-                    let err = crate::platform::replace_process(&mut cmd);
+                    let err = crate::platform::replace_foreground_process(&mut cmd);
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
                 }
                 Err(e) => {
@@ -308,7 +308,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
         .args(crate::tui::jarvis::reexec_args())
         .arg("--no-update")
         .current_dir(&cwd);
-    let err = crate::platform::replace_process(&mut cmd);
+    let err = crate::platform::replace_foreground_process(&mut cmd);
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
 }
 
@@ -481,7 +481,7 @@ pub fn run_auto_update() -> Result<()> {
         .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
         .collect();
 
-    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_foreground_process(reexec_command(&exe).args(&args).arg("--no-update"));
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",

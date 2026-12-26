@@ -145,7 +145,7 @@ impl TuiRuntimeGuard {
     /// to exec a follow-up process (reload/rebuild/update), in which case the
     /// next process inherits the terminal modes.
     pub fn finish_for_run_result(mut self, run_result: &crate::tui::RunResult, extra_exec: bool) {
-        if run_result_will_exec(run_result, extra_exec) {
+        if !cfg!(windows) && run_result_will_exec(run_result, extra_exec) {
             export_tui_exec_handoff(&self.state);
         }
         cleanup_tui_runtime_for_run_result(&self.state, run_result, extra_exec);
@@ -517,7 +517,9 @@ fn cleanup_tui_runtime_for_run_result(
     run_result: &crate::tui::RunResult,
     extra_exec: bool,
 ) {
-    cleanup_tui_runtime(state, !run_result_will_exec(run_result, extra_exec));
+    // A Windows spawn cannot inherit crossterm's saved console state.
+    // Return to the normal buffer before launching, including on spawn failure.
+    cleanup_tui_runtime(state, cfg!(windows) || !run_result_will_exec(run_result, extra_exec));
 }
 
 fn run_result_will_exec(run_result: &crate::tui::RunResult, extra_exec: bool) -> bool {

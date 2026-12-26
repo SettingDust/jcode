@@ -357,6 +357,21 @@ fn spawn_replacement_process(
     cmd.spawn()
 }
 
+/// Keep the foreground shell blocked until the replacement UI has exited.
+/// Daemon replacements must still release their process immediately.
+pub fn replace_foreground_process(cmd: &mut std::process::Command) -> std::io::Error {
+    #[cfg(windows)]
+    {
+        apply_env_overlay_preserving_explicit(cmd);
+        match cmd.status() {
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(err) => err,
+        }
+    }
+    #[cfg(not(windows))]
+    replace_process(cmd)
+}
+
 /// Replace the current process with a new command (exec on Unix).
 ///
 /// On Unix, this calls exec() which never returns on success.

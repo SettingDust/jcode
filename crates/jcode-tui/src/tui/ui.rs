@@ -2496,6 +2496,16 @@ pub(crate) fn rows_below_fold(row: u16) -> usize {
         .unwrap_or_default()
 }
 
+pub(crate) fn tool_fold_child(column: u16, row: u16) -> Option<usize> {
+    let point = copy_point_from_screen(column, row)?;
+    if point.pane != crate::tui::CopySelectionPane::Chat {
+        return None;
+    }
+    let snapshot = copy_snapshot_for_pane(point.pane)?;
+    let text = snapshot.wrapped_plain_line(point.abs_line)?;
+    prepare::tool_fold::child_header(&text)
+}
+
 /// The entire header is clickable; drag selection takes priority on release.
 pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
     let point = copy_point_from_screen(column, row)?;
@@ -2507,7 +2517,8 @@ pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
         return None;
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let group = fold_header(&text)?;
+    let group =
+        fold_header(&text).or_else(|| prepare::tool_fold::child_header(&text).map(|_| false))?;
     Some((prepared.message_index_at_line(point.abs_line)?, group))
 }
 

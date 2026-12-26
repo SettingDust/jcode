@@ -176,4 +176,35 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "read +1");
     let closed = render_and_snap(&app, &mut terminal);
     assert!(!closed.contains("afterXYZ") && closed.contains("Reply visible"));
+    let mut nested = result("nested");
+    let tc = nested.tool_data.as_mut().unwrap();
+    tc.name = "codemode".into();
+    tc.input = serde_json::json!({"code":"return 42"});
+    nested.content = format!(
+        "result: 42\n[codemode calls] {}",
+        serde_json::json!({"names":["read","read"],"total":2,"activity":[["returned",5],["error",17]]})
+    );
+    app.display_messages = vec![result("first"), nested];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    render_and_snap(&app, &mut terminal);
+    click(&mut app, &terminal, "read +1");
+    render_and_snap(&app, &mut terminal);
+    click(&mut app, &terminal, "codemode");
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(
+        tree.contains("#2") && !tree.contains("[codemode calls]"),
+        "{tree}"
+    );
+    click(&mut app, &terminal, "#2");
+    let child = render_and_snap(&app, &mut terminal);
+    assert!(
+        child.contains("error · 17 ms")
+            && !child.contains("returned · 5 ms")
+            && child.contains("result: 42"),
+        "{child}"
+    );
+    click(&mut app, &terminal, "#2");
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(tree.contains("#1") && !tree.contains("17 ms"));
 }

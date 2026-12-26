@@ -139,7 +139,8 @@ impl App {
     }
 
     pub(super) fn update_tool_fold_hover(&mut self, column: u16, row: u16) -> bool {
-        let target = crate::tui::ui::tool_fold_target(column, row);
+        let target = crate::tui::ui::tool_fold_target(column, row)
+            .map(|(index, group)| (index, group, crate::tui::ui::tool_fold_child(column, row)));
         if self.hovered_tool_fold == target {
             return false;
         }

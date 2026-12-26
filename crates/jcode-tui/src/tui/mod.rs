@@ -1200,7 +1200,7 @@ pub trait TuiState {
     fn image_expand_level(&self, _image_id: u64) -> ImageExpandLevel {
         ImageExpandLevel::Fit
     }
-    fn hovered_tool_fold(&self) -> Option<(usize, bool)> {
+    fn hovered_tool_fold(&self) -> Option<(usize, bool, Option<usize>)> {
         None
     }
     /// None for non-interactive transcript renderers.
