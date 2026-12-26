@@ -138,6 +138,15 @@ impl App {
         self.client_focused
     }
 
+    pub(super) fn update_tool_fold_hover(&mut self, column: u16, row: u16) -> bool {
+        let target = crate::tui::ui::tool_fold_target(column, row);
+        if self.hovered_tool_fold == target {
+            return false;
+        }
+        self.hovered_tool_fold = target;
+        true
+    }
+
     /// Record a terminal focus-state change (from crossterm FocusGained/FocusLost).
     /// Returns true when a redraw is warranted. The normal ratatui diff is enough
     /// to catch up state that changed while the tab was backgrounded: the terminal
@@ -145,6 +154,9 @@ impl App {
     /// backend here. Doing so sends an ED2 clear followed by every terminal cell on
     /// each tab switch, which makes focus changes visibly lag on large terminals.
     pub(super) fn set_client_focused(&mut self, focused: bool) -> bool {
+        if !focused {
+            self.hovered_tool_fold = None;
+        }
         // Every caller acts on a focus report or an input event.
         if !self.client_focus_confirmed {
             self.client_focus_confirmed = true;

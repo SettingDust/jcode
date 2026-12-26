@@ -63,7 +63,10 @@ impl App {
             Ok(Event::FocusLost) => {
                 self.set_client_focused(false);
             }
-            Ok(Event::Mouse(mouse)) if !matches!(mouse.kind, MouseEventKind::Moved) => {
+            Ok(Event::Mouse(mouse)) => {
+                if matches!(mouse.kind, MouseEventKind::Moved) {
+                    return self.update_tool_fold_hover(mouse.column, mouse.row);
+                }
                 return !self.handle_mouse_event(mouse);
             }
             Ok(Event::Resize(_, _)) => return self.should_redraw_after_resize(),

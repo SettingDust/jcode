@@ -838,7 +838,9 @@ async fn apply_terminal_event<B: Backend>(
         Some(Ok(Event::Mouse(mouse))) => {
             input_attribution.event = Some(format!("mouse:{:?}", mouse.kind));
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
-            if !matches!(mouse.kind, MouseEventKind::Moved) {
+            if matches!(mouse.kind, MouseEventKind::Moved) {
+                needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
+            } else {
                 app.note_client_interaction();
                 app.handle_mouse_event(mouse);
                 needs_redraw = true;
@@ -1066,7 +1068,9 @@ where
             needs_redraw = true;
         }
         Some(Ok(Event::Mouse(mouse))) => {
-            if !matches!(mouse.kind, MouseEventKind::Moved) {
+            if matches!(mouse.kind, MouseEventKind::Moved) {
+                needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
+            } else {
                 app.note_client_interaction();
                 app.handle_mouse_event(mouse);
                 needs_redraw = true;

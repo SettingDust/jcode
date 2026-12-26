@@ -2139,6 +2139,9 @@ impl crate::tui::TuiState for App {
             .copied()
             .unwrap_or_default()
     }
+    fn hovered_tool_fold(&self) -> Option<(usize, bool)> {
+        self.hovered_tool_fold
+    }
     fn tool_folds(&self) -> Option<&std::collections::HashSet<(String, bool)>> {
         Some(&self.expanded_tools)
     }
