@@ -12,9 +12,6 @@ pub(super) fn render_message_into(
     msg: &DisplayMessage,
     msg_global_idx: usize,
 ) {
-    fn assistant_frame(width: u16, msg: &DisplayMessage) -> bool {
-        width >= 20 && !msg.content.trim().is_empty() && !msg.content.contains("```mermaid")
-    }
     let width = ctx.width;
     let centered = ctx.centered;
     let diff_mode = ctx.diff_mode;
@@ -48,17 +45,7 @@ pub(super) fn render_message_into(
     }
     let align = default_message_alignment(role, centered);
 
-    const ASSISTANT: &str = " Assistant";
-    let join_assistant = role == "assistant"
-        && assistant_frame(width, answer.as_ref().unwrap_or(msg))
-        && msg_global_idx > 0
-        && ctx.messages[msg_global_idx - 1].effective_role() == "assistant"
-        && acc
-            .frames
-            .last()
-            .is_some_and(|(range, _, label)| *label == ASSISTANT && range.end == acc.lines.len());
-    if !join_assistant
-        && (acc.body_has_content || !acc.lines.is_empty())
+    if (acc.body_has_content || !acc.lines.is_empty())
         && super::super::messages::needs_message_separator(msg)
     {
         acc.push_blank();
@@ -132,12 +119,7 @@ pub(super) fn render_message_into(
         }
         "assistant" => {
             let msg = answer.as_ref().unwrap_or(msg);
-            let framed = assistant_frame(width, msg);
-            let start = acc.lines.len();
-            if framed && !join_assistant {
-                acc.push_blank();
-            }
-            let content_width = width.saturating_sub(if framed { 6 } else { 4 });
+            let content_width = width.saturating_sub(4);
             let cached =
                 get_cached_message_lines(msg, content_width, diff_mode, render_assistant_message);
             let message_copy_targets = assistant_message_copy_targets(&msg.content, &cached);
@@ -182,20 +164,6 @@ pub(super) fn render_message_into(
                 // recorded contiguously and in message order.
                 for line in cached {
                     acc.push_auto(align_if_unset(line, align));
-                }
-            }
-            if framed {
-                acc.push_blank();
-                if join_assistant {
-                    // The previous bottom border becomes a blank interior row.
-                    // No raw indices, message boundaries or copy targets move.
-                    acc.frames.last_mut().unwrap().0.end = acc.lines.len();
-                } else {
-                    acc.frames.push((
-                        start..acc.lines.len(),
-                        Style::default().fg(accent_color()),
-                        ASSISTANT,
-                    ));
                 }
             }
         }

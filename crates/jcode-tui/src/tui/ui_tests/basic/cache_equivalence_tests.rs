@@ -147,7 +147,7 @@ fn test_prefix_reuse_tail_edit_matches_full_build() {
 }
 
 #[test]
-fn consecutive_assistant_frame_preserves_copy_and_cache_boundaries() {
+fn unframed_assistant_messages_preserve_copy_and_cache_boundaries() {
     use super::super::prepare::{build_body_from_base, prepare_body};
     let mut state = TestState {
         display_messages: vec![DisplayMessage::assistant("first paragraph")],
@@ -161,11 +161,9 @@ fn consecutive_assistant_frame_preserves_copy_and_cache_boundaries() {
     let full = prepare_body(&state, 32, false);
     assert_prepared_equivalent(&grown, &full, "assistant append");
     let rows: Vec<_> = grown.wrapped_lines.iter().map(line_to_plain).collect();
-    assert_eq!(rows.iter().filter(|s| s.contains('╭')).count(), 1);
-    assert_eq!(rows.iter().filter(|s| s.contains('╰')).count(), 1);
+    assert!(!rows.join("\n").contains(['│', '╭', '╰']));
     assert_eq!(grown.message_boundaries.len(), 2);
-    let seam = grown.message_boundaries[0].wrapped_len - 1;
-    assert_eq!(grown.wrapped_copy_offsets[seam], 2);
+    assert!(grown.wrapped_copy_offsets.iter().all(|&offset| offset == 0));
     let raw = grown.raw_plain_lines.join("\n");
     assert!(raw.contains("first paragraph"));
     assert!(raw.contains("second paragraph"));
