@@ -1532,11 +1532,22 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if matches!(
+                // `config` is empty for SSH sessions. Prefer a route's exact
+                // profile ID, including when its display name is different.
+                let configured = config
+                    .configured_model_efforts(&route.api_method, name)
+                    .or_else(|| match route.api_method.as_str() {
+                        "openai-compatible" | "current" | "remote-catalog" => {
+                            config.configured_model_efforts(&route.provider, name)
+                        }
+                        _ => None,
+                    });
+                let efforts = if let Some(levels) = configured {
+                    levels
+                } else if matches!(
                     crate::provider::ModelRouteApiMethod::parse(&route.api_method),
                     crate::provider::ModelRouteApiMethod::OpenAIOAuth
-                ) && let Some(levels) =
-                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                ) && let Some(levels) = oauth_efforts.as_ref().and_then(|m| m.get(name))
                 {
                     jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
                 } else if route_supports_reasoning_effort(&route.api_method) {

@@ -54,6 +54,7 @@ fn explicit_context_window_still_wins_over_the_ollama_clamp() {
             context_window: Some(65_536),
             reasoning: None,
             reasoning_effort: None,
+            reasoning_efforts: None,
             input: Vec::new(),
         }],
         ..Default::default()

@@ -141,6 +141,13 @@ impl App {
     /// back to static inference during the pre-catalog bootstrap window.
     pub(super) fn remote_available_efforts(&self) -> Vec<&'static str> {
         let (provider_name, provider_model) = self.remote_effort_identity();
+        if !crate::tui::is_ssh_remote()
+            && let (Some(provider), Some(model)) =
+                (provider_name.as_deref(), provider_model.as_deref())
+            && let Some(levels) = crate::config::config().configured_model_efforts(provider, model)
+        {
+            return levels;
+        }
         if provider_name
             .as_deref()
             .is_some_and(|p| p.to_ascii_lowercase().contains("antigravity"))

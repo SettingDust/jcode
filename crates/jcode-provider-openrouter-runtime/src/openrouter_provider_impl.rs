@@ -489,8 +489,7 @@ impl Provider for OpenRouterProvider {
             || Self::profile_supports_openai_reasoning_effort(self.profile_id.as_deref()))
             || self
                 .model_reasoning_config()
-                .and_then(|config| config.1.as_ref())
-                .is_some()
+                .is_some_and(|config| config.default_effort.is_some() || config.levels.is_some())
         {
             let configured = self.configured_effort_for_model();
             if let Ok(mut effort) = self.reasoning_effort.try_write() {
@@ -532,13 +531,14 @@ impl Provider for OpenRouterProvider {
         }
         let requested = effort.trim().to_ascii_lowercase();
         let mut accepted = self.available_efforts().contains(&requested.as_str());
-        if !self.supports_deepseek_reasoning_effort()
+        if self.model_efforts().is_none()
+            && !self.supports_deepseek_reasoning_effort()
             && !self.supports_openai_reasoning_effort()
             && requested == "max"
         {
             accepted = true;
         }
-        if !requested.is_empty() && !accepted {
+        if !accepted && (!requested.is_empty() || self.model_efforts().is_some()) {
             anyhow::bail!(
                 "Reasoning effort '{}' is not supported by the current model/profile (available: {})",
                 effort,
@@ -554,6 +554,9 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        if let Some(levels) = self.model_efforts() {
+            return levels.to_vec();
+        }
         if self.supports_deepseek_reasoning_effort() {
             jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec()
         } else if self.supports_openai_reasoning_effort() {

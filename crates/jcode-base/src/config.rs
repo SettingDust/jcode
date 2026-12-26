@@ -22,6 +22,44 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+impl Config {
+    /// Resolve a named route without applying one gateway's preferences to another.
+    pub fn configured_model_efforts(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Option<Vec<&'static str>> {
+        let provider = provider.trim().to_ascii_lowercase();
+        let name = provider
+            .strip_prefix("openai-compatible:")
+            .unwrap_or(&provider);
+        let profile = self
+            .providers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))?
+            .1;
+        let model = model.trim();
+        let entry = profile
+            .models
+            .iter()
+            .find(|m| m.id.trim().eq_ignore_ascii_case(model))
+            .or_else(|| {
+                let (prefix, id) = model.split_once(':')?;
+                if !prefix.eq_ignore_ascii_case(name) {
+                    return None;
+                }
+                profile
+                    .models
+                    .iter()
+                    .find(|m| m.id.trim().eq_ignore_ascii_case(id))
+            })?;
+        entry
+            .reasoning_efforts
+            .as_deref()
+            .map(jcode_provider_core::reasoning::configured_efforts)
+    }
+}
+
 const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
     Duration::ZERO
 } else {

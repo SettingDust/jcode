@@ -490,6 +490,14 @@ pub struct NamedProviderModelConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub reasoning_effort: Option<String>,
+    /// Ordered selectable efforts. Omit for automatic detection, use [] to disable.
+    #[serde(
+        default,
+        alias = "reasoning-efforts",
+        alias = "reasoningEfforts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reasoning_efforts: Option<Vec<String>>,
     #[serde(
         default,
         alias = "context_limit",

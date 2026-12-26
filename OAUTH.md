@@ -364,6 +364,17 @@ jcode --provider-profile my-api auth-test --no-tool-smoke
 
 This writes `[providers.my-api]` in `~/.jcode/config.toml` and stores the key in jcode's private app config dir, for example `~/.config/jcode/provider-my-api.env`. For localhost servers, use `--no-api-key`.
 
+To control `/effort` and the order of levels in the model picker, edit the model entry in the existing `[providers.my-api]` table. Keep the model ID exactly as the gateway expects it, including any prefix.
+
+```toml
+models = [
+  { id = "auto/my-model", reasoning_efforts = ["low", "medium", "high", "xhigh"], reasoning_effort = "medium" },
+  { id = "fast-model", reasoning_efforts = [] },
+]
+```
+
+`reasoning_efforts` overrides detection for this model. An empty list disables effort selection. Omit the list to keep automatic detection. Choose only values the endpoint accepts from `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `persistent`. `swarm` is a local Jcode mode. Duplicate and unknown entries are ignored. The singular `reasoning_effort` sets the default. When omitted, Jcode uses the configured provider preference (normally `low`) if available. If the chosen default is outside the list, Jcode uses its first entry.
+
 Notable presets include:
 
 ### Fireworks

@@ -6,6 +6,36 @@ use super::{
 use std::ffi::OsString;
 use std::path::Path;
 
+#[test]
+fn named_model_efforts_roundtrip_and_respect_profile_boundaries() {
+    let cfg: Config = toml::from_str(
+        r#"
+[providers.magpie]
+type = "openai-compatible"
+base_url = "http://localhost/v1"
+models = [
+  {id="auto/gpt", reasoning_efforts=[" High ","low","high","persistent","swarm"]},
+  {id="off", reasoning_efforts=[]},
+  {id="legacy", reasoning=true},
+]
+"#,
+    )
+    .unwrap();
+    let cfg: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+    for provider in ["magpie", "openai-compatible:Magpie"] {
+        assert_eq!(
+            cfg.configured_model_efforts(provider, "auto/gpt"),
+            Some(vec!["high", "low", "persistent", "swarm"])
+        );
+        assert_eq!(
+            cfg.configured_model_efforts(provider, "magpie:off"),
+            Some(vec![])
+        );
+        assert_eq!(cfg.configured_model_efforts(provider, "legacy"), None);
+    }
+    assert_eq!(cfg.configured_model_efforts("other", "auto/gpt"), None);
+}
+
 fn restore_env_var(key: &str, previous: Option<OsString>) {
     if let Some(previous) = previous {
         crate::env::set_var(key, previous);
@@ -866,6 +896,7 @@ fn populate_context_limits_from_config_ref_seeds_global_cache() {
                 id: model_id.to_string(),
                 reasoning: None,
                 reasoning_effort: None,
+                reasoning_efforts: None,
                 context_window: Some(1_000_000),
                 input: Vec::new(),
             }],
@@ -902,6 +933,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
                     id: "issue421-qwen-128k".to_string(),
                     reasoning: None,
                     reasoning_effort: None,
+                    reasoning_efforts: None,
                     context_window: Some(131_072),
                     input: Vec::new(),
                 },
@@ -909,6 +941,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
                     id: "/opt/models/issue421-ornith-35b-q4.gguf".to_string(),
                     reasoning: None,
                     reasoning_effort: None,
+                    reasoning_efforts: None,
                     context_window: Some(131_072),
                     input: Vec::new(),
                 },

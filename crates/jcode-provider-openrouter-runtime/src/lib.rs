@@ -789,8 +789,7 @@ pub struct OpenRouterProvider {
     /// `None` means auto-detect (deepseek profile id or DeepSeek-family model).
     reasoning_effort_support: Option<bool>,
     disable_reasoning_heuristics: bool,
-    /// Per-model `(supports effort, default effort)` overrides from a named profile.
-    static_reasoning_config: HashMap<String, (Option<bool>, Option<String>)>,
+    static_reasoning_config: HashMap<String, ModelReasoningConfig>,
     max_tokens: Option<u32>,
     /// Extra top-level JSON object fields merged into every chat/completions
     /// request body (e.g. NVIDIA NIM DeepSeek-V4 `chat_template_kwargs`).
@@ -819,6 +818,13 @@ pub struct OpenRouterProvider {
     endpoint_refresh: Arc<Mutex<EndpointRefreshTracker>>,
 }
 
+#[derive(Clone)]
+struct ModelReasoningConfig {
+    enabled: Option<bool>,
+    default_effort: Option<String>,
+    levels: Option<Vec<&'static str>>,
+}
+
 impl OpenRouterProvider {
     /// Apply a real (already resolved) effort without changing the stored swarm mode.
     fn apply_resolved_reasoning_effort(
@@ -827,7 +833,13 @@ impl OpenRouterProvider {
         effort: &str,
         strict_openai_schema: bool,
     ) -> bool {
-        if self.supports_deepseek_reasoning_effort() {
+        if let Some(levels) = self.model_efforts() {
+            // An explicit list describes the endpoint's wire values, including `none`.
+            if !levels.contains(&effort) {
+                return false;
+            }
+            request["reasoning_effort"] = serde_json::json!(effort);
+        } else if self.supports_deepseek_reasoning_effort() {
             let effort = match effort {
                 "minimal" => "low",
                 "xhigh" => "high",
@@ -969,13 +981,18 @@ impl OpenRouterProvider {
         model.clone()
     }
 
-    fn model_reasoning_config(&self) -> Option<&(Option<bool>, Option<String>)> {
+    fn model_reasoning_config(&self) -> Option<&ModelReasoningConfig> {
         let model = self.model_snapshot().trim().to_ascii_lowercase();
         self.static_reasoning_config.get(&model)
     }
 
     fn model_reasoning_support(&self) -> Option<bool> {
-        self.model_reasoning_config().and_then(|config| config.0)
+        self.model_reasoning_config()
+            .and_then(|config| config.enabled)
+    }
+
+    fn model_efforts(&self) -> Option<&[&'static str]> {
+        self.model_reasoning_config()?.levels.as_deref()
     }
 
     fn configured_compat_effort() -> &'static str {
@@ -988,7 +1005,7 @@ impl OpenRouterProvider {
 
     fn configured_effort_for_model(&self) -> Option<String> {
         self.model_reasoning_config()
-            .and_then(|config| config.1.clone())
+            .and_then(|config| config.default_effort.clone())
             .or_else(|| {
                 if self.builtin_azure {
                     jcode_base::auth::azure::load_reasoning_effort()
@@ -997,9 +1014,17 @@ impl OpenRouterProvider {
                 }
             })
             .and_then(|effort| self.normalize_reasoning_effort_for_self(&effort))
+            .or_else(|| {
+                self.model_efforts()?
+                    .first()
+                    .map(|level| (*level).to_owned())
+            })
     }
 
     pub(crate) fn supports_any_reasoning_effort(&self) -> bool {
+        if let Some(levels) = self.model_efforts() {
+            return !levels.is_empty();
+        }
         self.supports_deepseek_reasoning_effort()
             || self.supports_openai_reasoning_effort()
             || Self::profile_supports_unified_reasoning(
@@ -1009,6 +1034,12 @@ impl OpenRouterProvider {
     }
 
     pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {
+        if let Some(levels) = self.model_efforts() {
+            return levels
+                .iter()
+                .find(|level| level.eq_ignore_ascii_case(effort.trim()))
+                .map(|level| (*level).to_owned());
+        }
         if self.supports_deepseek_reasoning_effort() {
             Self::normalize_reasoning_effort(effort)
         } else if self.supports_openai_reasoning_effort() {
@@ -1414,13 +1445,23 @@ impl OpenRouterProvider {
             .iter()
             .filter_map(|model| {
                 let id = model.id.trim();
-                if id.is_empty() || (model.reasoning.is_none() && model.reasoning_effort.is_none())
+                if id.is_empty()
+                    || (model.reasoning.is_none()
+                        && model.reasoning_effort.is_none()
+                        && model.reasoning_efforts.is_none())
                 {
                     return None;
                 }
                 Some((
                     id.to_ascii_lowercase(),
-                    (model.reasoning, model.reasoning_effort.clone()),
+                    ModelReasoningConfig {
+                        enabled: model.reasoning,
+                        default_effort: model.reasoning_effort.clone(),
+                        levels: model
+                            .reasoning_efforts
+                            .as_deref()
+                            .map(jcode_provider_core::reasoning::configured_efforts),
+                    },
                 ))
             })
             .collect::<HashMap<_, _>>();

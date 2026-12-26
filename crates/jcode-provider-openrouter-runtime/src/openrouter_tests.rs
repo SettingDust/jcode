@@ -2180,6 +2180,7 @@ fn named_openai_compatible_model_context_window_overrides_default() {
             context_window: Some(512_000),
             reasoning: None,
             reasoning_effort: None,
+            reasoning_efforts: None,
             input: Vec::new(),
         }],
         ..Default::default()
@@ -2209,6 +2210,7 @@ fn named_profile_context_window_survives_provider_qualified_model() {
             context_window: Some(131_072),
             reasoning: None,
             reasoning_effort: None,
+            reasoning_efforts: None,
             input: Vec::new(),
         }],
         ..Default::default()
@@ -3335,6 +3337,79 @@ fn named_profile_model_reasoning_overrides_capability_and_default_effort() {
 
     provider.set_model("reasoning-mini").unwrap();
     assert_eq!(provider.reasoning_effort(), Some("low".to_string()));
+}
+
+#[test]
+fn named_model_effort_lists_control_defaults_switching_and_wire_values() {
+    use jcode_base::config::{NamedProviderConfig, NamedProviderModelConfig};
+    let _lock = ENV_LOCK.lock();
+    let profile = NamedProviderConfig {
+        base_url: "https://compat.example.test/v1".into(),
+        api_key: Some("test".into()),
+        default_model: Some("auto/gpt-6.3-astra".into()),
+        supports_reasoning_effort: Some(true),
+        models: vec![
+            NamedProviderModelConfig {
+                id: "auto/gpt-6.3-astra".into(),
+                reasoning_efforts: Some(vec![
+                    "minimal".into(),
+                    "xhigh".into(),
+                    "max".into(),
+                    "none".into(),
+                    "persistent".into(),
+                ]),
+                reasoning_effort: Some("xhigh".into()),
+                ..Default::default()
+            },
+            NamedProviderModelConfig {
+                id: "gpt-disabled".into(),
+                reasoning: Some(true),
+                reasoning_efforts: Some(vec![]),
+                ..Default::default()
+            },
+            NamedProviderModelConfig {
+                id: "restricted".into(),
+                reasoning_efforts: Some(vec!["medium".into()]),
+                ..Default::default()
+            },
+            NamedProviderModelConfig {
+                id: "team".into(),
+                reasoning_efforts: Some(vec!["high".into(), "swarm".into()]),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let provider = OpenRouterProvider::new_named_openai_compatible("magpie", &profile).unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
+    assert_eq!(
+        provider.available_efforts(),
+        ["minimal", "xhigh", "max", "none", "persistent"]
+    );
+    for level in provider.available_efforts() {
+        provider.set_reasoning_effort(level).unwrap();
+        let mut request = serde_json::json!({});
+        assert!(provider.apply_resolved_reasoning_effort(
+            &mut request,
+            &provider.reasoning_effort().unwrap(),
+            true
+        ));
+        assert_eq!(request["reasoning_effort"], level);
+    }
+    provider.set_model("gpt-disabled").unwrap();
+    assert!(provider.available_efforts().is_empty());
+    assert_eq!(provider.reasoning_effort(), None);
+    assert!(provider.set_reasoning_effort("high").is_err());
+    provider.set_model("team").unwrap();
+    provider.set_reasoning_effort("swarm").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("swarm"));
+    provider.set_model("restricted").unwrap();
+    for unsupported in ["max", "high", "persistent", "swarm", ""] {
+        assert!(provider.set_reasoning_effort(unsupported).is_err());
+    }
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("medium"));
+    provider.set_model("auto/gpt-6.3-astra").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
 }
 
 /// Regression: when the shared interactive server boots an `OpenRouterProvider`

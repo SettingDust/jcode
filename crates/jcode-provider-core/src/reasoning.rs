@@ -249,6 +249,25 @@ pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
     }
 }
 
+/// Preserve a named model's exact order without adding inferred modes.
+pub fn configured_efforts(levels: &[String]) -> Vec<&'static str> {
+    let mut result = Vec::new();
+    for level in levels {
+        let level = match level.trim().to_ascii_lowercase().as_str() {
+            "persistent" => "persistent",
+            "swarm" => "swarm",
+            name => match canonical_reasoning_effort(name) {
+                Some(value) => value,
+                None => continue,
+            },
+        };
+        if !result.contains(&level) {
+            result.push(level);
+        }
+    }
+    result
+}
+
 /// Infer the selectable effort ladder when only provider/model identity is
 /// available, such as in a remote TUI session.
 pub fn inferred_reasoning_efforts(

@@ -879,3 +879,48 @@ fn test_model_picker_effort_variants_follow_each_route_vocabulary() {
         "OpenRouter must not advertise max as a distinct rung because it aliases xhigh"
     );
 }
+
+#[test]
+fn named_profile_efforts_drive_remote_controls_and_picker() {
+    with_temp_jcode_home(|| {
+        std::fs::write(
+            crate::storage::jcode_dir().unwrap().join("config.toml"),
+            r#"
+            [providers.magpie]
+            type = "openai-compatible"
+            base_url = "http://127.0.0.1:1/v1"
+            models = [{ id = "auto/gpt-6.3-astra", reasoning = true, reasoning_efforts = ["low", "high"] }]
+            "#,
+        ).unwrap();
+        crate::config::invalidate_config_cache();
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let model = "auto/gpt-6.3-astra";
+        app.remote_provider_model = Some(model.into());
+        for id in ["magpie", "openai-compatible:magpie"] {
+            app.remote_provider_name = Some(id.into());
+            assert_eq!(app.remote_available_efforts(), ["low", "high"]);
+        }
+        app.remote_model_options = vec![crate::provider::ModelRoute {
+            model: model.into(),
+            provider: "Gateway".into(),
+            api_method: "openai-compatible:magpie".into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        }];
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        let mut levels: Vec<_> = picker
+            .entries
+            .iter()
+            .filter(|entry| entry.name.starts_with(model))
+            .filter_map(|entry| entry.effort.as_deref())
+            .collect();
+        levels.sort_unstable();
+        assert_eq!(levels, ["high", "low"]);
+        app.remote_provider_name = Some("other".into());
+        assert!(app.remote_available_efforts().is_empty());
+    });
+}

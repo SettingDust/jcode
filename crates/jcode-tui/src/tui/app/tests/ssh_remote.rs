@@ -383,3 +383,23 @@ fn antigravity_remote_effort_helpers_and_event_sync_sibling_model() {
         assert_eq!(app.remote_reasoning_effort_hint(), None);
     });
 }
+
+#[test]
+fn ssh_remote_ignores_local_named_profile_efforts() {
+    with_ssh_remote_test_home(|| {
+        std::fs::write(
+            crate::storage::jcode_dir().unwrap().join("config.toml"),
+            r#"
+            [providers.magpie]
+            type = "openai-compatible"
+            base_url = "http://127.0.0.1:1/v1"
+            models = [{ id = "auto/gpt-6.3-astra", reasoning = true, reasoning_efforts = ["low", "high"] }]
+            "#,
+        ).unwrap();
+        crate::config::invalidate_config_cache();
+        let mut app = App::new_for_remote(None);
+        app.remote_provider_name = Some("magpie".into());
+        app.remote_provider_model = Some("auto/gpt-6.3-astra".into());
+        assert!(app.remote_available_efforts().is_empty());
+    });
+}
