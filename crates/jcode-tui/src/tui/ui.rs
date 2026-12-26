@@ -2501,21 +2501,6 @@ const FOLD_CLOSED: &str = "";
 const FOLD_OPEN: &str = "";
 const GROUP_CLOSED: &str = "";
 const GROUP_OPEN: &str = "";
-fn fold_header(text: &str) -> Option<bool> {
-    if text
-        .strip_prefix(GROUP_CLOSED)
-        .or_else(|| text.strip_prefix(GROUP_OPEN))
-        .is_some_and(|tail| tail.starts_with(' '))
-    {
-        return Some(true);
-    }
-    let label = text.strip_prefix("  ").unwrap_or(text);
-    let tail = label
-        .strip_prefix(FOLD_CLOSED)
-        .or_else(|| label.strip_prefix(FOLD_OPEN))?;
-    tail.starts_with(' ').then_some(false)
-}
-
 pub(crate) fn rows_below_fold(row: u16) -> usize {
     copy_snapshot_for_pane(crate::tui::CopySelectionPane::Chat)
         .map(|s| {
@@ -2535,7 +2520,7 @@ pub(crate) fn tool_fold_child(column: u16, row: u16) -> Option<usize> {
     let CopyViewportData::ChatFrame { prepared } = &snapshot.data else {
         return None;
     };
-    prepare::tool_fold::child_at(prepared, point.abs_line)
+    prepared.fold_at_line(point.abs_line)?.1
 }
 
 /// The entire header is clickable; drag selection takes priority on release.
@@ -2548,10 +2533,7 @@ pub(crate) fn tool_fold_target(column: u16, row: u16) -> Option<(usize, bool)> {
     let CopyViewportData::ChatFrame { prepared } = &snapshot.data else {
         return None;
     };
-    let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let group = fold_header(&text).or_else(|| {
-        (prepare::tool_fold::child_header(&text) && !text.starts_with("    • ")).then_some(false)
-    })?;
+    let (group, _) = prepared.fold_at_line(point.abs_line)?;
     Some((prepared.message_index_at_line(point.abs_line)?, group))
 }
 

@@ -411,6 +411,7 @@ fn matching_suffix_len_detects_prepended_history() {
         message_boundaries: old
             .iter()
             .map(|m| MessageBoundary {
+                fold_rows: Default::default(),
                 msg_hash: m.stable_cache_hash(),
                 wrapped_len: 0,
                 raw_len: 0,

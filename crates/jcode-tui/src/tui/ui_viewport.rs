@@ -818,12 +818,7 @@ pub(super) fn draw_messages(
     if let Some((index, group, child)) = app.hovered_tool_fold() {
         for (offset, line) in visible_lines.iter_mut().enumerate() {
             if prepared.message_index_at_line(scroll + offset) == Some(index)
-                && match child {
-                    Some(n) => {
-                        super::prepare::tool_fold::child_at(&prepared, scroll + offset) == Some(n)
-                    }
-                    None => super::fold_header(&super::line_plain_text(line)) == Some(group),
-                }
+                && prepared.fold_at_line(scroll + offset) == Some((group, child))
             {
                 let style = Style::default()
                     .fg(super::accent_color())

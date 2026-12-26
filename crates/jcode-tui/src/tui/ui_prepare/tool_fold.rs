@@ -32,34 +32,37 @@ fn always_visible(name: &str) -> bool {
         })
 }
 
-fn has_pinned_children(msg: &DisplayMessage) -> bool {
-    msg.effective_role() == "tool"
-        && msg.tool_data.as_ref().is_some_and(|tc| {
-            tools_ui::canonical_tool_name(&tc.name) == "codemode"
-                && codemode_calls(&msg.content).is_some_and(|(_, calls)| {
-                    calls.total > 1 && calls.names.iter().any(|n| always_visible(n))
-                })
-        })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pin {
+    None,
+    Open,
+    Children,
 }
 
-fn keep_open(msg: &DisplayMessage) -> bool {
-    pinned(msg) && (always_visible(&msg.tool_data.as_ref().unwrap().name) || !has_pinned_children(msg))
-}
-
-fn pinned(msg: &DisplayMessage) -> bool {
-    msg.effective_role() == "tool"
-        && msg.tool_data.as_ref().is_some_and(|tc| {
-            always_visible(&tc.name)
-                || (tools_ui::canonical_tool_name(&tc.name) == "codemode"
-                    && codemode_calls(&msg.content)
-                        .is_some_and(|(_, calls)| calls.names.iter().any(|n| always_visible(n))))
-        })
+fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
+    let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
+        return (Pin::None, None);
+    };
+    let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
+        .then(|| codemode_calls(&msg.content))
+        .flatten();
+    let pin = if always_visible(&tc.name) {
+        Pin::Open
+    } else if let Some((_, calls)) = &calls
+        && calls.names.iter().any(|name| always_visible(name))
+    {
+        if calls.total == 1 { Pin::Open } else { Pin::Children }
+    } else {
+        Pin::None
+    };
+    (pin, calls)
 }
 
 pub(super) fn candidate(msg: &DisplayMessage) -> bool {
-    if pinned(msg) {
-        return false;
-    }
+    classify(msg).0 == Pin::None && eligible(msg)
+}
+
+fn eligible(msg: &DisplayMessage) -> bool {
     match msg.effective_role() {
         "assistant" => msg.content.trim().is_empty() || thought(msg),
         "user" | "jarvis_user" | "spacer" | "system" | "error" | "usage" | "meta" | "todos"
@@ -78,6 +81,10 @@ fn ends_run(msg: &DisplayMessage) -> bool {
 }
 
 pub(crate) fn run_len(messages: &[DisplayMessage]) -> usize {
+    run_len_inner(messages, false)
+}
+
+fn run_len_inner(messages: &[DisplayMessage], first_checked: bool) -> usize {
     let mut n = 0;
     for msg in messages {
         if n > 0 && messages::is_kv_cache_footer(msg) && messages[n - 1].effective_role() == "tool"
@@ -85,7 +92,7 @@ pub(crate) fn run_len(messages: &[DisplayMessage]) -> usize {
             n += 1;
             continue;
         }
-        if !candidate(msg) {
+        if !(first_checked && n == 0) && !candidate(msg) {
             break;
         }
         n += 1;
@@ -108,9 +115,14 @@ pub(super) fn rewind(messages: &[DisplayMessage], mut at: usize) -> usize {
 
 pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String, bool)> {
     // A pinned child breaks the surrounding run, not the parent's toggle.
-    if !candidate(msg) && (group || !has_pinned_children(msg)) {
+    let pin = classify(msg).0;
+    if !(pin == Pin::None && eligible(msg) || pin == Pin::Children && !group) {
         return None;
     }
+    Some(fold_key(msg, i, group))
+}
+
+fn fold_key(msg: &DisplayMessage, i: usize, group: bool) -> (String, bool) {
     // Tool IDs may be absent or reused across restored turns. Scope controls
     // to the displayed occurrence, including non-tool rows and live updates.
     let id = msg
@@ -118,7 +130,7 @@ pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String
         .as_ref()
         .map(|tc| tc.id.as_str())
         .unwrap_or(msg.effective_role());
-    Some((format!("{i}:{id}"), group))
+    (format!("{i}:{id}"), group)
 }
 
 pub(super) fn answer(msg: &DisplayMessage) -> Option<DisplayMessage> {
@@ -242,36 +254,6 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
     Some((body, calls))
 }
 
-pub(crate) fn child_header(text: &str) -> bool {
-    text.strip_prefix("    ").is_some_and(|tail| {
-        tail.starts_with(FOLD_OPEN) || tail.starts_with(FOLD_CLOSED) || {
-            // Pinned siblings have no toggle, but still occupy a child index.
-            let tail = tail.strip_prefix("◷ ").unwrap_or(tail);
-            tail.starts_with(|ch: char| ('\u{e000}'..='\u{f8ff}').contains(&ch))
-        }
-    })
-}
-
-// Count sibling rows within this message only. Summaries may contain arbitrary
-// numbers, paths and punctuation, and can be truncated by the viewport.
-pub(crate) fn child_at(frame: &PreparedChatFrame, line: usize) -> Option<usize> {
-    if !child_header(&frame.wrapped_plain_line(line)?) {
-        return None;
-    }
-    let owner = frame.message_index_at_line(line)?;
-    Some(
-        (0..line)
-            .rev()
-            .take_while(|&i| frame.message_index_at_line(i) == Some(owner))
-            .filter(|&i| {
-                frame
-                    .wrapped_plain_line(i)
-                    .is_some_and(|s| child_header(&s))
-            })
-            .count(),
-    )
-}
-
 fn child_key(index: usize, id: &str, child: usize) -> (String, bool) {
     (format!("child:{index}:{child}:{id}"), false)
 }
@@ -331,8 +313,8 @@ pub(super) fn render(
     if messages::is_kv_cache_footer(msg) && i > 0 {
         let prev = &ctx.messages[i - 1];
         if prev.effective_role() == "tool" && prev.tool_data.is_some() {
-            if keep_open(prev)
-                || (acc.tool_run.1 && key(prev, i - 1, false).is_some_and(|k| open.contains(&k)))
+            if classify(prev).0 == Pin::Open
+                || (acc.tool_run.1 && open.contains(&fold_key(prev, i - 1, false)))
             {
                 for mut line in
                     render_system_message(msg, ctx.width.saturating_sub(6), ctx.diff_mode)
@@ -345,7 +327,8 @@ pub(super) fn render(
         }
     }
     let mut grouped = i < acc.tool_run.0;
-    let fixed = pinned(msg);
+    let (pin, calls) = classify(msg);
+    let fixed = pin != Pin::None;
     if fixed {
         acc.tool_run = (i + 1, true);
         let tc = msg.tool_data.as_ref().unwrap();
@@ -354,10 +337,10 @@ pub(super) fn render(
         {
             return false;
         }
-    } else if !candidate(msg) {
+    } else if !eligible(msg) {
         return false;
     } else if i >= acc.tool_run.0 {
-        let count = run_len(&ctx.messages[i..]);
+        let count = run_len_inner(&ctx.messages[i..], true);
         if count == 0 {
             return false;
         }
@@ -366,7 +349,7 @@ pub(super) fn render(
             && msg.effective_role() == "tool"
             && msg.tool_data.is_some();
         grouped = !single;
-        let expanded = single || open.contains(&key(msg, i, true).unwrap());
+        let expanded = single || open.contains(&fold_key(msg, i, true));
         acc.tool_run = (i + count, expanded);
         let arrow = if expanded {
             ui::GROUP_OPEN
@@ -407,6 +390,7 @@ pub(super) fn render(
         };
         let alert = if failed { "\u{f071} Error · " } else { "" };
         if !single {
+            acc.fold_rows.push((acc.lines.len(), true, None));
             row(acc, ctx.width, format!("{arrow} {alert}{label}"));
         }
     }
@@ -446,8 +430,8 @@ pub(super) fn render(
         return false;
     };
     let indent = if grouped && !fixed { "  " } else { "" };
-    let keep_open = keep_open(msg);
-    let details = keep_open || open.contains(&key(msg, i, false).unwrap());
+    let keep_open = pin == Pin::Open;
+    let details = keep_open || open.contains(&fold_key(msg, i, false));
     let arrow = if keep_open {
         ""
     } else if details {
@@ -455,9 +439,9 @@ pub(super) fn render(
     } else {
         FOLD_CLOSED
     };
-    let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
-        .then(|| codemode_calls(&msg.content))
-        .flatten();
+    if !keep_open {
+        acc.fold_rows.push((acc.lines.len(), false, None));
+    }
     let single = calls.as_ref().is_some_and(|(_, calls)| calls.total == 1);
     if !single {
         tool_row(
@@ -488,6 +472,9 @@ pub(super) fn render(
                 let pinned = always_visible(name);
                 if !details && !single && !pinned {
                     continue;
+                }
+                if !single && !pinned {
+                    acc.fold_rows.push((acc.lines.len(), false, Some(child)));
                 }
                 let expanded = if single {
                     details

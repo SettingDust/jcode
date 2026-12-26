@@ -111,6 +111,7 @@ mod tests {
         for (hash, rows) in messages {
             cumulative += rows;
             boundaries.push(MessageBoundary {
+                fold_rows: Default::default(),
                 msg_hash: *hash,
                 wrapped_len: cumulative,
                 raw_len: 0,

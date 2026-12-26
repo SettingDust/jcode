@@ -58,8 +58,10 @@ pub struct EditToolRange {
 /// preparation. Enables prefix reuse: when a later body rebuild shares a hash
 /// prefix with a cached body, the cached body can be truncated at the longest
 /// matching message boundary and only the changed/new tail re-rendered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageBoundary {
+    /// Message-relative wrapped row, group toggle, optional original child ordinal.
+    pub fold_rows: Arc<[(usize, bool, Option<usize>)]>,
     /// `stable_cache_hash()` of the source `DisplayMessage`.
     pub msg_hash: u64,
     /// Cumulative `wrapped_lines` length after this message was rendered
@@ -354,6 +356,16 @@ impl PreparedChatFrame {
         }
         let idx = boundaries.partition_point(|boundary| boundary.wrapped_len <= local);
         (idx < boundaries.len()).then_some(idx)
+    }
+
+    pub fn fold_at_line(&self, line: usize) -> Option<(bool, Option<usize>)> {
+        let index = self.message_index_at_line(line)?;
+        let (section, local) = self.line_section(line)?;
+        let boundaries = &section.prepared.message_boundaries;
+        let start = index.checked_sub(1).map_or(0, |i| boundaries[i].wrapped_len);
+        let rows = &boundaries[index].fold_rows;
+        let i = rows.binary_search_by_key(&(local - start), |row| row.0).ok()?;
+        Some((rows[i].1, rows[i].2))
     }
 
     pub fn materialize_line_slice(&self, start: usize, end: usize) -> Vec<Line<'static>> {

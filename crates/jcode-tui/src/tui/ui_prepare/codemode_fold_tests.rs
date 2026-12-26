@@ -8,8 +8,6 @@ fn codemode_fold_preserves_output_and_repeated_calls() {
     let (original, calls) = codemode_calls(&output).unwrap();
     assert_eq!(original, body);
     assert_eq!(calls.names, ["read", "read"]);
-    assert!(child_header(&format!("    {FOLD_CLOSED}  read  a.txt")));
-    assert!(!child_header("      │ read"));
     assert_eq!(script_body(body), "console:\nhello\nresult:\n42");
     assert_ne!(child_key(1, "id", 0), child_key(1, "id", 1));
     assert_ne!(child_key(1, "id", 0), child_key(2, "id", 0));
@@ -30,4 +28,24 @@ fn codemode_fold_only_removes_script_metadata() {
     assert!(always_visible("Edit"));
     assert!(always_visible("write"));
     assert!(!always_visible("read"));
+}
+
+#[test]
+fn codemode_fold_hits_use_message_relative_rows_not_labels() {
+    let mut acc = BodyAcc::default();
+    acc.push_auto(Line::from("same"));
+    acc.segments.push((1, 1, 1, 0));
+    // Identical labels, including an inert sibling before the second child.
+    acc.fold_rows.extend([(1, true, None), (2, false, None), (4, false, Some(1))]);
+    for _ in 1..6 {
+        acc.push_auto(Line::from("same"));
+    }
+    acc.segments.push((2, 6, 6, 0));
+    let frame = PreparedChatFrame::from_single(Arc::new(acc.wrap(40)));
+    assert_eq!(frame.fold_at_line(0), None);
+    assert_eq!(frame.fold_at_line(1), Some((true, None)));
+    assert_eq!(frame.fold_at_line(2), Some((false, None)));
+    assert_eq!(frame.fold_at_line(3), None);
+    assert_eq!(frame.fold_at_line(4), Some((false, Some(1))));
+    assert_eq!(frame.fold_at_line(5), None);
 }

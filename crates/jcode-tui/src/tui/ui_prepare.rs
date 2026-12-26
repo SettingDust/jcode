@@ -1345,6 +1345,7 @@ mod viewport_preview_tests;
 struct BodyAcc {
     // Exclusive end and expansion state of the current contiguous tool run.
     tool_run: (usize, bool),
+    fold_rows: Vec<(usize, bool, Option<usize>)>,
     frames: Vec<(std::ops::Range<usize>, Style, &'static str)>,
     lines: Vec<Line<'static>>,
     raw_plain_lines: Vec<String>,
@@ -1373,6 +1374,7 @@ impl BodyAcc {
     fn wrap(self, width: u16) -> PreparedMessages {
         wrap_framed_lines(
             &self.frames,
+            &self.fold_rows,
             self.lines,
             self.raw_plain_lines,
             &self.line_raw_overrides,
@@ -1570,6 +1572,7 @@ pub(super) fn prepare_body_incremental(
                 .message_boundaries
                 .into_iter()
                 .map(|b| MessageBoundary {
+                    fold_rows: b.fold_rows.clone(),
                     msg_hash: b.msg_hash,
                     wrapped_len: b.wrapped_len + prev_len,
                     raw_len: b.raw_len + prev_raw_len,
@@ -1597,7 +1600,7 @@ pub(super) fn truncate_prepared_to_boundary(prepared: &mut PreparedMessages, kee
     let (wrapped_len, raw_len, user_prompt_len) = if keep_msgs == 0 {
         (0, 0, 0)
     } else {
-        let b = prepared.message_boundaries[keep_msgs - 1];
+        let b = &prepared.message_boundaries[keep_msgs - 1];
         (b.wrapped_len, b.raw_len, b.user_prompt_len)
     };
 
@@ -1748,7 +1751,7 @@ pub(super) fn prepare_body_prepended(
     }
 
     let (cut_wrapped, cut_raw, cut_prompt) = {
-        let b = prev.message_boundaries[drop_msgs - 1];
+        let b = &prev.message_boundaries[drop_msgs - 1];
         (b.wrapped_len, b.raw_len, b.user_prompt_len)
     };
     // The cut must land inside every parallel array, and the suffix's wrapped
@@ -1921,6 +1924,7 @@ pub(super) fn prepare_body_prepended(
         let mut boundaries = head.message_boundaries;
         boundaries.extend(prepared.message_boundaries[drop_msgs..].iter().map(|b| {
             MessageBoundary {
+                fold_rows: b.fold_rows.clone(),
                 msg_hash: b.msg_hash,
                 wrapped_len: shift_wrapped(b.wrapped_len),
                 raw_len: b.raw_len - cut_raw + head_raw_len,
@@ -2349,6 +2353,7 @@ fn wrap_lines_with_map(
 ) -> PreparedMessages {
     wrap_framed_lines(
         &[],
+        &[],
         lines,
         raw_plain_lines,
         line_raw_overrides,
@@ -2364,6 +2369,7 @@ fn wrap_lines_with_map(
 
 fn wrap_framed_lines(
     frames: &[(std::ops::Range<usize>, Style, &'static str)],
+    fold_rows: &[(usize, bool, Option<usize>)],
     lines: Vec<Line<'static>>,
     mut raw_plain_lines: Vec<String>,
     line_raw_overrides: &[Option<WrappedLineMap>],
@@ -2568,10 +2574,20 @@ fn wrap_framed_lines(
     // that ends just before unwrapped line `L` ends at wrapped line
     // `raw_to_wrapped[L]`. This lets a later rebuild truncate the wrapped body at
     // any message boundary and reuse the unchanged prefix.
+    let mut rows = fold_rows.iter().copied().peekable();
+    let mut start = 0;
     let message_boundaries: Vec<MessageBoundary> = segments
         .iter()
         .map(
             |&(msg_hash, lines_len_after, raw_len_after, user_prompt_len_after)| MessageBoundary {
+                fold_rows: {
+                    let mut local = Vec::new();
+                    while let Some((line, group, child)) = rows.next_if(|r| r.0 < lines_len_after) {
+                        local.push((raw_to_wrapped[line] - start, group, child));
+                    }
+                    start = raw_to_wrapped.get(lines_len_after).copied().unwrap_or(wrapped_lines.len());
+                    local.into()
+                },
                 msg_hash,
                 wrapped_len: raw_to_wrapped
                     .get(lines_len_after)

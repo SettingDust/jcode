@@ -80,10 +80,10 @@ fn refresh_tool(
     index: usize,
 ) -> bool {
     let (start, raw_start) = index.checked_sub(1).map_or((0, 0), |i| {
-        let b = body.message_boundaries[i];
+        let b = &body.message_boundaries[i];
         (b.wrapped_len, b.raw_len)
     });
-    let end = body.message_boundaries[index];
+    let end = &body.message_boundaries[index];
     let mut acc = BodyAcc {
         body_has_content: start != 0,
         ..BodyAcc::default()
@@ -92,6 +92,7 @@ fn refresh_tool(
     let next = acc.wrap(ctx.width);
     if start + next.wrapped_lines.len() != end.wrapped_len
         || raw_start + next.raw_plain_lines.len() != end.raw_len
+        || next.message_boundaries.first().is_none_or(|b| b.fold_rows != end.fold_rows)
         || !next.image_regions.is_empty()
     {
         return false;
@@ -100,11 +101,12 @@ fn refresh_tool(
     if body.wrapped_lines[rows.clone()] == next.wrapped_lines {
         return true;
     }
+    let raw_end = end.raw_len;
     let body = Arc::make_mut(body);
     body.wrapped_lines[rows.clone()].clone_from_slice(&next.wrapped_lines);
     Arc::make_mut(&mut body.wrapped_copy_offsets)[rows.clone()]
         .copy_from_slice(&next.wrapped_copy_offsets);
-    Arc::make_mut(&mut body.raw_plain_lines)[raw_start..end.raw_len]
+    Arc::make_mut(&mut body.raw_plain_lines)[raw_start..raw_end]
         .clone_from_slice(&next.raw_plain_lines);
     for (dst, src) in Arc::make_mut(&mut body.wrapped_line_map)[rows]
         .iter_mut()
