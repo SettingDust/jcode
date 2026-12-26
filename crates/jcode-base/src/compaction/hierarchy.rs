@@ -110,13 +110,22 @@ impl CompactionManager {
         self.pending_task = crate::runtime_activity::spawn(async move {
             let start = Instant::now();
             let work = async {
-                let model = route::resolve(provider.clone(), cfg.model.as_deref())?;
+                let model = route::resolve(
+                    provider.clone(),
+                    cfg.model.as_deref(),
+                    cfg.reasoning_effort.as_deref(),
+                )?;
                 let mut rows = Vec::new();
                 for range in ranges {
                     let block = &source[range.clone()];
                     let mut hash = Sha256::new();
                     hash.update(fingerprint(block)?);
-                    hash.update(format!("{}:{}", model.name(), model.model()));
+                    hash.update(format!(
+                        "{}:{}:{:?}",
+                        model.name(),
+                        model.model(),
+                        model.reasoning_effort()
+                    ));
                     let id: Key = hash.finalize().into();
                     let hit = cache.lock().unwrap().get(&id).cloned();
                     let layers = match hit {
@@ -148,6 +157,7 @@ impl CompactionManager {
                     let merge = route::resolve(
                         provider,
                         cfg.merge_model.as_deref().or(cfg.model.as_deref()),
+                        cfg.reasoning_effort.as_deref(),
                     )?;
                     let merged = tiers::summarize(merge, &[Message::user(&frozen)]).await?;
                     let next = format!("[L2 messages 1..{offset}]\n{}", merged[0]);

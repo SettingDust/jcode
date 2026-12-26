@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn resolve(
     provider: Arc<dyn Provider>,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> anyhow::Result<Arc<dyn Provider>> {
     let current = provider.model();
     let target = model.map(str::trim).unwrap_or(&current);
@@ -45,6 +46,13 @@ pub(super) fn resolve(
         isolated.model() == target,
         "Provider did not select the requested compaction model"
     );
+    if let Some(value) = effort {
+        isolated.set_reasoning_effort(value)?;
+        anyhow::ensure!(
+            isolated.reasoning_effort().as_deref() == Some(value),
+            "Compaction reasoning effort not applied"
+        );
+    }
     isolated.ensure_inference_ready()?;
     Ok(isolated)
 }
@@ -54,7 +62,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    struct Fake(Mutex<String>);
+    struct Fake(Mutex<String>, Mutex<Option<String>>);
 
     #[async_trait::async_trait]
     impl Provider for Fake {
@@ -87,8 +95,15 @@ mod tests {
         fn model(&self) -> String {
             self.0.lock().unwrap().clone()
         }
+        fn reasoning_effort(&self) -> Option<String> {
+            self.1.lock().unwrap().clone()
+        }
+        fn set_reasoning_effort(&self, value: &str) -> Result<()> {
+            *self.1.lock().unwrap() = Some(value.into());
+            Ok(())
+        }
         fn fork(&self) -> Arc<dyn Provider> {
-            Arc::new(Self(Mutex::new(self.model())))
+            Arc::new(Self(Mutex::new(self.model()), Default::default()))
         }
         fn available_models(&self) -> Vec<&'static str> {
             vec!["small", "redirect", "ignored"]
@@ -102,13 +117,13 @@ mod tests {
     }
 
     fn chat() -> Arc<dyn Provider> {
-        Arc::new(Fake(Mutex::new("chat".into())))
+        Arc::new(Fake(Mutex::new("chat".into()), Default::default()))
     }
 
     #[test]
     fn default_forks_chat() {
         let p = chat();
-        let fork = resolve(p.clone(), None).unwrap();
+        let fork = resolve(p.clone(), None, None).unwrap();
         assert!(!Arc::ptr_eq(&p, &fork));
         assert_eq!(fork.model(), "chat");
     }
@@ -116,7 +131,10 @@ mod tests {
     #[test]
     fn switches_only_fork() {
         let p = chat();
-        assert_eq!(resolve(p.clone(), Some("small")).unwrap().model(), "small");
+        let fork = resolve(p.clone(), Some("small"), Some("low")).unwrap();
+        assert_eq!(fork.model(), "small");
+        assert_eq!(fork.reasoning_effort().as_deref(), Some("low"));
+        assert_eq!(p.reasoning_effort(), None);
         assert_eq!(p.model(), "chat");
     }
 
@@ -124,7 +142,7 @@ mod tests {
     fn rejects_invalid_or_redirected_model() {
         let p = chat();
         for model in [" ", "unknown", "other:small", "redirect", "ignored"] {
-            assert!(resolve(p.clone(), Some(model)).is_err());
+            assert!(resolve(p.clone(), Some(model), None).is_err());
             assert_eq!(p.model(), "chat");
         }
     }

@@ -303,6 +303,8 @@ pub struct CompactionConfig {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
     pub merge_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(deserialize_with = "deserialize_chunk_tokens")]
     pub chunk_tokens: usize,
     #[serde(deserialize_with = "deserialize_target_ratio")]
@@ -484,6 +486,7 @@ impl Default for CompactionConfig {
             strategy: "legacy".into(),
             model: None,
             merge_model: None,
+            reasoning_effort: None,
             chunk_tokens: 8192,
             target_ratio: 0.35,
             keep_recent_turns: 2,
