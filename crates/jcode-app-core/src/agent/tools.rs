@@ -2,6 +2,21 @@ use crate::message::{ContentBlock, ToolCall};
 use crate::terminal_println as println;
 use crate::tool::ToolOutput;
 
+pub(super) fn live_tool_output(name: &str, output: &ToolOutput) -> String {
+    if name == "codemode"
+        && let Some(previews) = output
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("codemode_previews"))
+        && let Some((body, data)) = output.output.rsplit_once("\n[codemode calls] ")
+        && let Ok(mut calls @ serde_json::Value::Object(_)) = serde_json::from_str(data)
+    {
+        calls["previews"] = previews.clone();
+        return format!("{body}\n[codemode calls] {calls}");
+    }
+    output.output.clone()
+}
+
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
 pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutput) -> ToolOutput {

@@ -1739,7 +1739,7 @@ impl Agent {
                             let _ = event_tx.send(ServerEvent::ToolDone {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
-                                output: output.output.clone(),
+                                output: super::tools::live_tool_output(&tc.name, &output),
                                 error: None,
                             });
 

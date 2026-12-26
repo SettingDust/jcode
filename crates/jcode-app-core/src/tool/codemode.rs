@@ -93,6 +93,7 @@ struct RegistryHost {
 struct Dispatch {
     started: usize,
     names: Vec<String>,
+    previews: Vec<Value>,
     activity: Vec<Option<(&'static str, u64)>>,
     completed: usize,
     stopped: bool,
@@ -177,9 +178,10 @@ impl Host for RegistryHost {
                 if !state.pending_bash.is_empty() {
                     return Err("Script stopped while a Bash result is pending".into());
                 }
-                // Record dispatch order, never arguments or tool results.
+                // Reserve in dispatch order even when siblings complete out of order.
                 if state.names.len() < 32 {
                     state.activity.push(None);
+                    state.previews.push(Value::Null);
                     state.names.push(if name.len() <= 128 {
                         name.clone()
                     } else {
@@ -194,6 +196,10 @@ impl Host for RegistryHost {
                 received: false,
             };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
+            let preview_input = (n <= 32).then(|| {
+                let encoded = args.to_string();
+                if encoded.len() <= 4096 { args.clone() } else { json!({"preview": format!("{}…", &encoded[..encoded.floor_char_boundary(2048)])}) }
+            });
             let started_at = Instant::now();
             let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
             let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
@@ -213,6 +219,16 @@ impl Host for RegistryHost {
                 let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(slot) = state.activity.get_mut(n - 1) {
                     *slot = Some((status, started_at.elapsed().as_millis() as u64));
+                    let error;
+                    let text = match &result {
+                        Ok(out) => out.output.as_str(),
+                        Err(err) => {
+                            error = crate::util::format_error_chain(err);
+                            &error
+                        }
+                    };
+                    let end = text.floor_char_boundary(8192);
+                    state.previews[n - 1] = json!({"input":preview_input,"output": &text[..end], "truncated": end < text.len()});
                 }
             }
             let reply = match result {
@@ -400,7 +416,7 @@ impl Tool for CodemodeTool {
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let (uncertain, pending, names, activity, started) = {
+        let (uncertain, pending, names, activity, previews, started) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
@@ -409,6 +425,7 @@ impl Tool for CodemodeTool {
                 std::mem::take(&mut state.pending_bash),
                 std::mem::take(&mut state.names),
                 std::mem::take(&mut state.activity),
+                std::mem::take(&mut state.previews),
                 state.started,
             )
         };
@@ -428,7 +445,12 @@ impl Tool for CodemodeTool {
         let with_calls = |mut report: ToolOutput| {
             if !names.is_empty() {
                 let calls = json!({"names": names, "total": started, "activity": activity});
-                report.output.push_str(&format!("\n[codemode calls] {calls}"));
+                // Only the live client gets previews. Never include them in the script result.
+                report.metadata.get_or_insert_with(|| json!({}))["codemode_previews"] =
+                    json!(previews);
+                report
+                    .output
+                    .push_str(&format!("\n[codemode calls] {calls}"));
             }
             report
         };

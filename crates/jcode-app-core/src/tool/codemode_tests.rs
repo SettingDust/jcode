@@ -789,8 +789,23 @@ async fn script_composes_registry_tools() {
     assert!(out.output.contains("[4 tool calls"), "{}", out.output);
     let (_, calls) = out.output.rsplit_once("\n[codemode calls] ").unwrap();
     let calls = serde_json::from_str::<Value>(calls).unwrap();
-    assert_eq!(calls["names"], json!(["lookup", "lookup", "lookup", "shout"]));
+    assert_eq!(
+        calls["names"],
+        json!(["lookup", "lookup", "lookup", "shout"])
+    );
     assert_eq!(calls["total"], 4);
+    assert!(calls.get("previews").is_none());
+    let previews = &out.metadata.as_ref().unwrap()["codemode_previews"];
+    let mut ids = vec![];
+    for preview in &previews.as_array().unwrap()[..3] {
+        let id = preview["input"]["id"].as_i64().unwrap();
+        let output: Value = serde_json::from_str(preview["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["square"], id * id);
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3]);
+    assert!(previews[3]["output"].as_str().unwrap().contains("DONE"));
     let activity = calls["activity"].as_array().unwrap();
     assert_eq!(activity.len(), 4);
     for entry in activity {

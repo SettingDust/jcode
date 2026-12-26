@@ -186,7 +186,7 @@ fn tool_fold_frame_opens_group_then_result() {
     tc.input = serde_json::json!({"code":"return 42"});
     nested.content = format!(
         "result: 42\n[codemode calls] {}",
-        serde_json::json!({"names":["read","read"],"total":2,"activity":[["returned",5],["error",17]]})
+        serde_json::json!({"names":["read","read"],"total":2,"activity":[["returned",5],["error",17]], "previews":[{"input":{"file_path":"a.txt"},"output":"hiddenSibling","truncated":false},{"input":{"file_path":"b.txt","intent":"inspect second"},"output":"missingChildFile","truncated":false}]})
     );
     app.display_messages = vec![result("first"), nested];
     app.expanded_tools.clear();
@@ -197,13 +197,18 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);
     assert!(
-        tree.contains("#2") && !tree.contains("[codemode calls]"),
+        tree.contains("#2")
+            && tree.contains("inspect second")
+            && !tree.contains("missingChildFile")
+            && !tree.contains("[codemode calls]"),
         "{tree}"
     );
     click(&mut app, &terminal, "#2");
     let child = render_and_snap(&app, &mut terminal);
     assert!(
         child.contains("error · 17 ms")
+            && child.contains("missingChildFile")
+            && !child.contains("hiddenSibling")
             && !child.contains("returned · 5 ms")
             && child.contains("result: 42"),
         "{child}"

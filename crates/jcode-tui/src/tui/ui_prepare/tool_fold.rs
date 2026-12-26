@@ -112,7 +112,16 @@ fn icon(name: &str) -> &'static str {
 mod codemode_fold_tests;
 
 #[derive(serde::Deserialize)]
+struct Preview {
+    input: serde_json::Value,
+    output: String,
+    truncated: bool,
+}
+
+#[derive(serde::Deserialize)]
 struct Calls {
+    #[serde(default)]
+    previews: Vec<Option<Preview>>,
     names: Vec<String>,
     #[serde(default)]
     activity: Vec<Option<(String, u64)>>,
@@ -121,7 +130,7 @@ struct Calls {
 
 fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
     let (body, data) = content.trim_end().rsplit_once("\n[codemode calls] ")?;
-    if data.len() > 32768 || data.contains('\n') {
+    if data.len() > 2 * 1024 * 1024 || data.contains('\n') {
         return None;
     }
     let calls: Calls = serde_json::from_str(data).ok()?;
@@ -136,9 +145,9 @@ pub(crate) fn child_header(text: &str) -> Option<usize> {
     let text = text
         .strip_prefix(FOLD_OPEN)
         .or_else(|| text.strip_prefix(FOLD_CLOSED))?;
-    let (_, number) = text.rsplit_once("  #")?;
+    let (_, number) = text.split_once("  #")?;
 
-    let n = number.parse::<usize>().ok()?;
+    let n = number.split_whitespace().next()?.parse::<usize>().ok()?;
     (1..=32).contains(&n).then(|| n - 1)
 }
 
@@ -304,7 +313,84 @@ pub(super) fn render(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, i: usize) -> bo
             .flatten();
         let content: &str = if let Some((body, calls)) = calls {
             for text in calls.rows(|child| open.contains(&child_key(i, &tc.id, child))) {
-                row(acc, ctx.width, text);
+                let Some(child) = child_header(&text) else {
+                    row(acc, ctx.width, text);
+                    continue;
+                };
+                let Some(Some(preview)) = calls.previews.get(child) else {
+                    row(acc, ctx.width, text);
+                    continue;
+                };
+                let mut sub = tc.clone();
+                sub.name = calls.names[child].clone();
+                sub.id = format!("{}:child:{child}", tc.id);
+                sub.input = preview.input.clone();
+                sub.intent = sub
+                    .input
+                    .get("intent")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                let width = ctx.width.saturating_sub(6).max(1);
+                let summary = tools_ui::get_tool_summary_with_budget(
+                    &sub,
+                    width as usize,
+                    Some(width as usize),
+                );
+                let intent = sub
+                    .intent
+                    .as_deref()
+                    .filter(|s| *s != summary)
+                    .unwrap_or_default();
+                let failed =
+                    matches!(calls.activity.get(child), Some(Some((s, _))) if s == "error");
+                let warning = if failed { " " } else { "" };
+                row(
+                    acc,
+                    ctx.width,
+                    format!("{text}  {warning}{intent}  {summary}"),
+                );
+                if !open.contains(&child_key(i, &tc.id, child)) {
+                    continue;
+                }
+                if preview.truncated {
+                    row(acc, ctx.width, "      … output truncated".into());
+                }
+                if !tools_ui::is_edit_tool_name(&sub.name)
+                    && !matches!(
+                        tools_ui::canonical_tool_name(&sub.name),
+                        "swarm" | "schedule" | "todo"
+                    )
+                {
+                    for line in preview.output.lines() {
+                        acc.push_auto(Line::from(format!(
+                            "      │ {}",
+                            line.replace(char::is_control, " ")
+                        )));
+                    }
+                    continue;
+                }
+                let mut result = msg.clone();
+                result.duration_secs = calls
+                    .activity
+                    .get(child)
+                    .and_then(Option::as_ref)
+                    .map(|(_, ms)| *ms as f32 / 1000.0);
+                result.content = if failed {
+                    format!("Error: {}", preview.output)
+                } else {
+                    preview.output.clone()
+                };
+                result.tool_data = Some(sub);
+                let status = tools_ui::ToolStatus::new(result.tool_data.as_ref(), &result.content);
+                for mut line in messages::render_tool_message_with_status(
+                    &result,
+                    width,
+                    ctx.diff_mode,
+                    &status,
+                ) {
+                    line.spans.insert(0, Span::raw("      "));
+                    acc.push_auto(line);
+                }
             }
             if tools_ui::ToolStatus::new(Some(tc), body).failed() {
                 let mut result = msg.clone();

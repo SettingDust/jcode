@@ -27,6 +27,7 @@ fn codemode_fold_reports_omitted_calls() {
     let calls = Calls {
         names: vec!["bash".into(); 32],
         total: 42,
+        previews: vec![],
         activity: vec![Some(("error".into(), 17))],
     };
     let rows = calls.rows(|i| i == 0);
