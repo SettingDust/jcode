@@ -6,6 +6,8 @@ pub mod codemode_preview;
 pub mod ambient;
 mod apply_patch;
 mod bash;
+#[cfg(windows)]
+pub use bash::fastsh_path;
 mod batch;
 mod bg;
 #[cfg(unix)]

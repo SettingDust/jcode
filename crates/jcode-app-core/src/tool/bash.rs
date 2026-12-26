@@ -714,7 +714,7 @@ impl Drop for ProcessGroupKillGuard {
 }
 
 #[cfg(windows)]
-fn fastsh_path() -> Option<std::path::PathBuf> {
+pub fn fastsh_path() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("USERPROFILE")
         .map(|home| std::path::PathBuf::from(home).join(".local/bin"));
     let path = std::env::var_os("PATH").unwrap_or_default();

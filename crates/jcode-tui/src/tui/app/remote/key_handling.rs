@@ -374,6 +374,9 @@ async fn dispatch_prepared(
             app.prepare_local_tools(remote).await?;
             return Ok(());
         }
+        if app.handle_fastsh_command(trimmed) {
+            return Ok(());
+        }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
             if matches!(trimmed.split_whitespace().next(), Some("/todos" | "/todo")) {
                 remote.request_todos().await?;

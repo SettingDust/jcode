@@ -52,6 +52,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/voice"
             | "/dictate"
             | "/dictation"
+            | "/fastsh"
             | "/terminal-setup"
             | "/debug-visual"
             | "/screenshot-mode"
@@ -86,6 +87,7 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
     super::commands::handle_observe_command(app, input)
         || super::split_view::handle_split_view_command(app, input)
         || super::commands::handle_dictation_command(app, input)
+        || app.handle_fastsh_command(input)
         || app.handle_terminal_setup_command(input)
         || super::debug::handle_debug_command(app, input)
         || super::commands::handle_feedback_command(app, input)

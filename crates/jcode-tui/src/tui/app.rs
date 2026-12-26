@@ -146,6 +146,7 @@ mod subscribe_nudge;
 mod support;
 mod swarm_hint;
 mod terminal_liveness;
+mod fastsh_command;
 mod terminal_setup_command;
 mod terminal_title;
 mod todo_completion;
