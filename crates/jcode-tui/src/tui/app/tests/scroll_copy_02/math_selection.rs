@@ -58,6 +58,8 @@ fn test_copy_selection_select_all_copies_rendered_math_as_latex() {
     let selected = app
         .current_copy_selection_text()
         .expect("expected selected transcript text");
+    let transcript = selected.split_once("show latex").expect("prompt").1;
+    assert!(!transcript.contains(['╭', '╰', '│']), "{transcript}");
     assert!(
         selected.contains("Euler $e^{i\\pi_{3}} + 1 = 0$ done."),
         "inline math should copy as LaTeX: {selected}"

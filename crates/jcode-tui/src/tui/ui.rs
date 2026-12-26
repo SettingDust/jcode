@@ -1689,7 +1689,29 @@ impl CopyViewportSnapshot {
             } => wrapped_plain_lines
                 .get(abs_line)
                 .map(|s| Cow::Borrowed(s.as_str())),
-            CopyViewportData::ChatFrame { prepared } => prepared.wrapped_plain_line(abs_line),
+            CopyViewportData::ChatFrame { prepared } => {
+                let mut text = prepared.wrapped_plain_line(abs_line)?;
+                let Some(map) = prepared.wrapped_line_map(abs_line) else {
+                    return Some(text);
+                };
+                // Card borders replace empty raw rows after wrapping. Keep their row
+                // indices, but expose no selectable cells.
+                if (text.starts_with('╭') || text.starts_with('╰'))
+                    && prepared.raw_plain_line(map.raw_line) == Some("")
+                {
+                    return Some(Cow::Borrowed(""));
+                }
+                let offset = prepared.wrapped_copy_offset(abs_line).unwrap_or(0);
+                if offset >= 2 && text.starts_with("│ ") && text.ends_with('│') {
+                    // Preserve screen columns for hit testing, not the frame or fill.
+                    let end = offset + map.end_col.saturating_sub(map.start_col);
+                    let len = display_width::display_col_slice(&text, 0, end).len();
+                    let row = text.to_mut();
+                    row.truncate(len);
+                    row.replace_range(.."│ ".len(), "  ");
+                }
+                Some(text)
+            }
         }
     }
 

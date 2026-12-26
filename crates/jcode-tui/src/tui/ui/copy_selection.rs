@@ -107,7 +107,16 @@ pub(super) fn copy_selection_text_from_wrapped_lines(
         if end_col < start_col {
             continue;
         }
-        out.push_str(&semantic_slice(&text, start_col, end_col));
+        // A selection starting in an unmapped header still needs the original
+        // logical line for inline math lookup (keyed by its exact text).
+        if let Some(map) = snapshot.wrapped_line_map(abs_line)
+            && let Some(raw) = snapshot.raw_plain_line(map.raw_line)
+        {
+            let raw_col = |col: usize| (map.start_col + (col - copy_start)).min(map.end_col);
+            out.push_str(&semantic_slice(raw, raw_col(start_col), raw_col(end_col)));
+        } else {
+            out.push_str(&semantic_slice(&text, start_col, end_col));
+        }
     }
     Some(out)
 }
