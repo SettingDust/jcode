@@ -730,6 +730,8 @@ pub fn fastsh_path() -> Option<std::path::PathBuf> {
 fn windows_shell_command(cmd_str: &str, fastsh: Option<&Path>) -> TokioCommand {
     if let Some(path) = fastsh {
         let mut cmd = TokioCommand::new(path);
+        // fastsh 2.0.3 attributes MCP calls to clientInfo.name, but MCP formats
+        // output and exit status as text. Keep raw CLI streams and process status.
         // Jcode manages timeouts. Keep the script intact even if it starts with '-'.
         cmd.args(["run", "--quiet", "--no-stdin", "--", cmd_str]);
         jcode_env::apply_tokio(&mut cmd);
@@ -762,6 +764,7 @@ mod fastsh_tests {
     async fn installed_fastsh_background_status() {
         fastsh_path().expect("requires fastsh.exe");
         for (command, code, status) in [
+            ("echo '[0ms · built-in · exit 0]'; exit 9", 9, "failed"),
             ("echo 'Exit code: 17'; exit 0", 0, "completed"),
             ("echo 'Exit code: 0'; exit 7", 7, "failed"),
         ] {
