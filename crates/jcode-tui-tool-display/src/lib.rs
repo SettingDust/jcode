@@ -295,6 +295,24 @@ pub fn failure_reason_for_call(
     let Some(failure) = failure else {
         return wrapper_only_error(name, content);
     };
+    if name == "bg"
+        && (content.starts_with("Background task finished.\n")
+            || content.starts_with("Background task was already finished.\n"))
+        && let Some(id) = content
+            .lines()
+            .skip(1)
+            .find(|line| !line.is_empty())
+            .and_then(|line| line.strip_prefix("Task: "))
+    {
+        let mut reason = format!("wait OK · task {id} failed");
+        if let Some(code) = failure.exit_code {
+            reason.push_str(&format!(" · exit {code}"));
+        }
+        if !failure.is_exit_only() {
+            reason.push_str(&format!(" · {}", failure.reason));
+        }
+        return Some(reason);
+    }
     if let Some(reason) = null_argument_reason(name, input, &failure.reason) {
         return Some(reason);
     }
@@ -332,6 +350,22 @@ pub fn tool_output_looks_failed(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_receipt_attributes_exit_to_the_task() {
+        let input = serde_json::json!({"action": "wait"});
+        for event in ["finished", "was already finished"] {
+            let raw = format!(
+                "Background task {event}.\n\nTask: ten1\nStatus: failed\nExit code: 101\n"
+            );
+            let reason = failure_reason_for_call("bg", &input, &raw).unwrap();
+            assert!(reason.starts_with("wait OK · task ten1 failed · exit 101"));
+            let success = raw.replace("failed", "completed").replace("101", "0");
+            assert_eq!(failure_reason_for_call("bg", &input, &success), None);
+        }
+        let error = failure_reason_for_call("bg", &input, "Error: task not found").unwrap();
+        assert!(!error.contains("wait OK"));
+    }
 
     #[test]
     fn canonicalizes_edit_tool_names() {
