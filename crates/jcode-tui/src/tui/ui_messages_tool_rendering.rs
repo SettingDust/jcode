@@ -595,13 +595,7 @@ pub(crate) fn render_tool_message_with_status(
                 && let Some(other) = partner
             {
                 if line.kind == DiffLineKind::Del {
-                    lines.extend(paired_diff_rows(
-                        line,
-                        other,
-                        ext,
-                        number_width,
-                        row_width,
-                    ));
+                    lines.extend(paired_diff_rows(line, other, ext, number_width, row_width));
                 }
             } else if full_inline {
                 lines.extend(expanded_diff_row(
@@ -679,7 +673,7 @@ fn paired_diff_rows(
 
 fn compact_diff_row(
     line: &ParsedDiffLine,
-    partner: Option<&ParsedDiffLine>,
+    _partner: Option<&ParsedDiffLine>,
     ext: Option<&str>,
     width: usize,
 ) -> Line<'static> {
@@ -706,8 +700,7 @@ fn compact_diff_row(
             }
         }
     }
-    row.spans
-        .extend(diff_spans(&source, visible, partner, ext, color));
+    row.spans.extend(diff_spans(visible, ext, color));
     if clipped {
         row.spans
             .push(Span::styled("…", Style::default().fg(dim_color())));
@@ -734,88 +727,25 @@ pub(super) fn diff_source(text: &str) -> std::borrow::Cow<'_, str> {
     source.into()
 }
 
-fn changed_ranges(source: &str, other: &str) -> Vec<std::ops::Range<usize>> {
-    // Bound work on minified files, retaining the common ends on long rows.
-    let mut left = source.graphemes(true);
-    let mut right = other.graphemes(true);
-    while let (Some(a), Some(b)) = (left.clone().next(), right.clone().next()) {
-        if a != b {
-            break;
-        }
-        left.next();
-        right.next();
-    }
-    let start = source.len() - left.as_str().len();
-    while let (Some(a), Some(b)) = (left.clone().next_back(), right.clone().next_back()) {
-        if a != b {
-            break;
-        }
-        left.next_back();
-        right.next_back();
-    }
-    let len = left.as_str().len();
-    if len == 0 {
-        return vec![];
-    }
-    if len + right.as_str().len() > 1024 {
-        return vec![start..start + len];
-    }
-    let a: Vec<_> = left.collect();
-    let b: Vec<_> = right.collect();
-    let mut offsets = vec![start];
-    for cluster in &a {
-        offsets.push(offsets.last().unwrap() + cluster.len());
-    }
-    let diff = similar::TextDiff::from_slices(&a, &b);
-    diff.ops()
-        .iter()
-        .filter(|op| op.tag() != similar::DiffTag::Equal)
-        .map(|op| op.old_range())
-        .filter(|r| !r.is_empty())
-        .map(|r| offsets[r.start]..offsets[r.end])
-        .collect()
-}
-
-fn diff_spans(
-    source: &str,
-    visible: &str,
-    partner: Option<&ParsedDiffLine>,
-    ext: Option<&str>,
-    color: Color,
-) -> Vec<Span<'static>> {
-    let ranges = partner
-        .map(|p| changed_ranges(source, &diff_source(&p.content)))
-        .unwrap_or_default();
-    let (base, emphasis) = if color == diff_add_color() {
-        (Color::Rgb(23, 47, 39), Color::Rgb(35, 102, 65))
+fn diff_spans(visible: &str, ext: Option<&str>, color: Color) -> Vec<Span<'static>> {
+    let base = if color == diff_add_color() {
+        Color::Rgb(23, 47, 39)
     } else {
-        (Color::Rgb(54, 32, 39), Color::Rgb(124, 46, 58))
+        Color::Rgb(54, 32, 39)
     };
-    let mut ranges = ranges.into_iter().peekable();
-    let mut offset = 0;
-    let mut result = Vec::new();
-    for span in markdown::highlight_line(visible, ext) {
-        let end = offset + span.content.len();
-        let style = tint_span_with_diff_color(span, color).style.bg(base);
-        while offset < end {
-            while ranges.peek().is_some_and(|r| r.end <= offset) {
-                ranges.next();
-            }
-            let (stop, style) = match ranges.peek() {
-                Some(r) if r.start <= offset => (end.min(r.end), style.bg(emphasis).bold()),
-                Some(r) => (end.min(r.start), style),
-                None => (end, style),
-            };
-            result.push(Span::styled(visible[offset..stop].to_owned(), style));
-            offset = stop;
-        }
-    }
-    result
+    markdown::highlight_line(visible, ext)
+        .into_iter()
+        .map(|span| {
+            let mut span = tint_span_with_diff_color(span, color);
+            span.style = span.style.bg(base);
+            span
+        })
+        .collect()
 }
 
 pub(super) fn expanded_diff_row(
     line: &ParsedDiffLine,
-    partner: Option<&ParsedDiffLine>,
+    _partner: Option<&ParsedDiffLine>,
     file_ext: Option<&str>,
     number_width: usize,
     width: usize,
@@ -849,7 +779,7 @@ pub(super) fn expanded_diff_row(
     let mut spans = gutter;
     let mut used = 0;
     let source = diff_source(&line.content);
-    for span in diff_spans(&source, &source, partner, file_ext, color) {
+    for span in diff_spans(&source, file_ext, color) {
         let mut text = String::new();
         for ch in span.content.graphemes(true) {
             let cells = ch.width();
@@ -877,25 +807,6 @@ mod diff_tests {
     use super::*;
 
     #[test]
-    fn changes_keep_graphemes_and_separate_unchanged_islands() {
-        for (source, other, expected) in [
-            ("a界é👩‍💻z", "a文é👨‍💻z", "界👩‍💻"),
-            ("ae\u{301}b", "aeb", "e\u{301}"),
-            ("a旧b旧c", "a新b新c", "旧旧"),
-            ("abc", "ac", "b"),
-            ("ac", "abc", ""),
-            ("", "界", ""),
-            ("界", "", "界"),
-        ] {
-            let actual: String = changed_ranges(source, other)
-                .into_iter()
-                .map(|r| &source[r])
-                .collect();
-            assert_eq!(actual, expected);
-        }
-    }
-
-    #[test]
     fn partners_stop_at_file_hunk_and_context_boundaries() {
         let lines = collect_diff_lines(
             "*** Update File: a.rs\n-old\n*** Update File: b.rs\n+new\n-first\n-second\n+replacement\n@@\n-end\n context\n+start",
@@ -907,7 +818,7 @@ mod diff_tests {
     }
 
     #[test]
-    fn both_panes_emphasize_only_changed_source() {
+    fn both_panes_tint_lines_without_character_emphasis() {
         let lines = collect_diff_lines("9- let x = 41;\n9+ let x = 42;");
         let rows = paired_diff_rows(&lines[0], &lines[1], Some("rs"), 1, 120);
         assert_eq!(rows.len(), 1);
@@ -918,7 +829,7 @@ mod diff_tests {
             .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
             .map(|s| s.content.as_ref())
             .collect();
-        assert_eq!(emphasized, "12");
+        assert!(emphasized.is_empty());
     }
 
     #[test]
