@@ -3069,20 +3069,7 @@ fn handle_server_event_inner(
             {
                 app.push_display_message(swarm);
             } else if role == "background_task" {
-                if let Some(completed) =
-                    crate::message::parse_background_task_notification_markdown(&content)
-                {
-                    let status = if completed.status.contains("completed") {
-                        crate::tui::BackgroundTaskRowStatus::Completed
-                    } else {
-                        crate::tui::BackgroundTaskRowStatus::Failed
-                    };
-                    let label = crate::message::background_task_display_label(
-                        &completed.tool_name,
-                        completed.display_name.as_deref(),
-                    );
-                    app.finish_background_task(completed.task_id, label, status);
-                }
+                app.apply_background_task_notification(&content);
                 // Task chrome does not replace a chronological delivery entry.
                 app.push_display_message(DisplayMessage::background_task(content.clone()));
             } else if role == "file_activity"
@@ -3240,20 +3227,7 @@ fn handle_server_event_inner(
                 {
                     app.upsert_running_background_task_progress(&message);
                 } else {
-                    if let Some(completed) =
-                        crate::message::parse_background_task_notification_markdown(&message)
-                    {
-                        let status = if completed.status.contains("completed") {
-                            crate::tui::BackgroundTaskRowStatus::Completed
-                        } else {
-                            crate::tui::BackgroundTaskRowStatus::Failed
-                        };
-                        let label = crate::message::background_task_display_label(
-                            &completed.tool_name,
-                            completed.display_name.as_deref(),
-                        );
-                        app.finish_background_task(completed.task_id, label, status);
-                    }
+                    app.apply_background_task_notification(&message);
                 }
                 app.set_status_notice(presentation.status_notice);
                 return false;
@@ -3287,19 +3261,7 @@ fn handle_server_event_inner(
                     app.set_status_notice(status_notice);
                     return false;
                 } else if scope == "background_activity" {
-                    if let Some(completed) =
-                        crate::message::parse_background_task_notification_markdown(&message)
-                    {
-                        let status = if completed.status.contains("completed") {
-                            crate::tui::BackgroundTaskRowStatus::Completed
-                        } else {
-                            crate::tui::BackgroundTaskRowStatus::Failed
-                        };
-                        let label = crate::message::background_task_display_label(
-                            &completed.tool_name,
-                            completed.display_name.as_deref(),
-                        );
-                        app.finish_background_task(completed.task_id, label, status);
+                    if app.apply_background_task_notification(&message) {
                         return false;
                     } else if !app.upsert_running_background_task_started(&message) {
                         app.push_display_message(DisplayMessage::background_task(message.clone()));

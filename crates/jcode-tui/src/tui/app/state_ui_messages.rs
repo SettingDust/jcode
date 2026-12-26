@@ -478,6 +478,43 @@ impl App {
         true
     }
 
+    pub(super) fn apply_background_task_notification(&mut self, content: &str) -> bool {
+        use crate::bus::BackgroundTaskStatus as Status;
+        let Some(task) = crate::message::parse_background_task_notification_markdown(content) else {
+            return false;
+        };
+        let status = match task.status.as_str() {
+            "✓ completed" | "completed" => Status::Completed,
+            "✗ failed" | "failed" => Status::Failed,
+            "↻ superseded" | "superseded" => Status::Superseded,
+            "running" => Status::Running,
+            _ => return false,
+        };
+        let label = crate::message::background_task_display_label(
+            &task.tool_name,
+            task.display_name.as_deref(),
+        );
+        self.apply_background_task_status(task.task_id, label, &status);
+        true
+    }
+
+    pub(super) fn apply_background_task_status(
+        &mut self,
+        task_id: String,
+        label: String,
+        status: &crate::bus::BackgroundTaskStatus,
+    ) {
+        use crate::bus::BackgroundTaskStatus as Status;
+        use crate::tui::BackgroundTaskRowStatus as Row;
+        match status {
+            Status::Running => self.upsert_running_background_task(task_id, label, None),
+            Status::Completed => self.finish_background_task(task_id, label, Row::Completed),
+            Status::Failed => self.finish_background_task(task_id, label, Row::Failed),
+            // A replacement retires the old row without implying success or failure.
+            Status::Superseded => self.background_task_rows.retain(|row| row.task_id != task_id),
+        }
+    }
+
     pub(super) fn finish_background_task(
         &mut self,
         task_id: String,

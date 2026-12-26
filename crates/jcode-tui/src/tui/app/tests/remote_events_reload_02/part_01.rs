@@ -1052,3 +1052,23 @@ fn test_handle_remote_disconnect_flushes_streaming_text_and_sets_reconnect_state
         last.content
     );
 }
+
+#[test]
+fn background_task_superseded_retires_only_the_replaced_row() {
+    let mut app = create_test_app();
+    let notification = |status: &str| {
+        format!(
+            "**Background task** `old` · `bash` · {status} · 1.0s · no exit code\n\n_Full output:_ `bg action=\"output\" task_id=\"old\"`"
+        )
+    };
+    assert!(app.apply_background_task_notification(&notification("running")));
+    assert!(!app.apply_background_task_notification(&notification("not completed")));
+    assert_eq!(
+        app.background_task_rows_ref()[0].status,
+        crate::tui::BackgroundTaskRowStatus::Running
+    );
+    app.upsert_running_background_task("new".into(), "Build".into(), None);
+    assert!(app.apply_background_task_notification(&notification("↻ superseded")));
+    assert_eq!(app.background_task_rows_ref().len(), 1);
+    assert_eq!(app.background_task_rows_ref()[0].task_id, "new");
+}

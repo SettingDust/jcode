@@ -502,12 +502,7 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
             &task.tool_name,
             task.display_name.as_deref(),
         );
-        let status = if task.status == crate::bus::BackgroundTaskStatus::Completed {
-            crate::tui::BackgroundTaskRowStatus::Completed
-        } else {
-            crate::tui::BackgroundTaskRowStatus::Failed
-        };
-        app.finish_background_task(task.task_id.clone(), label, status);
+        app.apply_background_task_status(task.task_id.clone(), label, &task.status);
     }
     if !task.notify || task.session_id != app.session.id {
         return;
