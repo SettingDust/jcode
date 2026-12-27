@@ -2266,7 +2266,7 @@ pub enum TimelineView {
     #[default]
     Live,
     Reports,
-    Agents,
+    Discussion,
 }
 
 pub struct TimelineHeader<'a> {

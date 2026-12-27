@@ -84,6 +84,7 @@ struct CodemodeInput {
 }
 
 struct RegistryHost {
+    advertise_timeline: bool,
     registry: Registry,
     ctx: ToolContext,
     dispatch: Arc<Mutex<Dispatch>>,
@@ -162,6 +163,14 @@ impl Drop for PendingReceipt<'_> {
 }
 
 impl Host for RegistryHost {
+    fn public_name<'a>(&self, name: &'a str) -> &'a str {
+        if self.advertise_timeline && name == "todo" {
+            "timeline"
+        } else {
+            name
+        }
+    }
+
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
         let registry = self.registry.clone();
         let ctx = self.ctx.clone();
@@ -409,7 +418,15 @@ impl Tool for CodemodeTool {
             timeout: Duration::from_secs(300),
             ..Limits::default()
         };
+        // A disabled SDK override must also prevent alias fallback.
+        let advertise_timeline = !super::sdk::custom(&ctx.session_id, "todo")
+            && !super::sdk::custom(&ctx.session_id, "timeline")
+            && !tools.iter().any(|tool| tool.name == "timeline")
+            && super::session_tool_policy(&ctx.session_id).is_none_or(|policy| {
+                !registry.tool_is_disabled(&policy.disabled_tools, "timeline")
+            });
         let host = Arc::new(RegistryHost {
+            advertise_timeline,
             registry,
             ctx: ctx.clone(),
             dispatch: Arc::new(Mutex::new(Dispatch {

@@ -2,7 +2,7 @@
 //! while raw payload equality preserves invalidation without relying on hashes.
 use std::{cell::RefCell, sync::Arc};
 
-pub(super) type TodoState = (
+pub(in crate::tui::app) type TodoState = (
     Vec<crate::todo::TodoItem>,
     crate::todo::TodoPlan,
     Vec<crate::todo::TodoGoal>,

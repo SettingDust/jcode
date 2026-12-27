@@ -296,6 +296,8 @@ pub(crate) fn clear_side_panel_for_new_session(app: &mut App) {
     app.todos_view_markdown.clear();
     app.todos_view_rendered_hash = 0;
     app.timeline = Default::default();
+    app.workers = Default::default();
+    app.journal = Default::default();
     app.close_panel_image_preview();
     app.apply_side_panel_snapshot(crate::side_panel::SidePanelSnapshot::default());
     app.last_side_panel_focus_id = None;

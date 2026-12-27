@@ -52,6 +52,7 @@ pub const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::hidden("/model-status", "Alias for /provider-test-coverage"),
     RegisteredCommand::public("/refresh-model-list", "Refresh provider model catalogs"),
+    RegisteredCommand::public("/workers", "Toggle the temporary Agents sidebar for this session"),
     RegisteredCommand::public("/agents", "Configure models for agent roles"),
     RegisteredCommand::public(
         "/swarm-prompt",

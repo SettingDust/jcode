@@ -141,6 +141,8 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     if app.apply_stream_ops(ops) {
         needs_redraw = true;
     }
+    needs_redraw |= app.poll_workers();
+    needs_redraw |= app.poll_journal();
     needs_redraw |= app.refresh_todos_view_if_needed();
     needs_redraw |= app.refresh_completed_todo_report(false);
     needs_redraw |= app.refresh_justrust_status();

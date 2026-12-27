@@ -690,6 +690,14 @@ impl Registry {
         let policy = session_tool_policy(session_id);
         let allowed = policy.as_ref().and_then(|p| p.allowed_tools.clone());
         let mut defs = self.definitions(allowed.as_ref()).await;
+        // SDK callbacks own their exact spelling. Never describe a callback
+        // with the built-in schema or expose unrelated callbacks to scripts.
+        for custom in sdk::apply_definitions(session_id, Vec::new()) {
+            if matches!(custom.name.as_str(), "todo" | "timeline") {
+                defs.retain(|def| def.name != custom.name);
+                defs.push(custom);
+            }
+        }
         if let Some(policy) = policy.as_ref() {
             defs.retain(|def| !self.tool_is_disabled(&policy.disabled_tools, &def.name));
         }

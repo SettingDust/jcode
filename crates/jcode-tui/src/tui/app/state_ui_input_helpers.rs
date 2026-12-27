@@ -1386,6 +1386,7 @@ impl App {
                 | "/git"
                 | "/transcript"
                 | "/observe"
+                | "/workers"
                 | "/timeline"
                 | "/todos"
                 | "/splitview"

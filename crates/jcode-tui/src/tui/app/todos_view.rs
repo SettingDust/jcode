@@ -14,8 +14,148 @@ const TODOS_VIEW_TITLE: &str = "Timeline";
 #[path = "todos_remote_cache.rs"]
 pub(super) mod remote_cache;
 
+pub(super) const WORKERS_ID: &str = "session_agents";
+#[derive(Default)]
+pub(super) struct Workers {
+    pub page: Option<SidePanelPage>,
+    previous: Option<String>,
+    checked: Option<Instant>,
+}
+
 impl App {
-    fn current_todo_state(&self) -> std::sync::Arc<remote_cache::TodoState> {
+    pub(super) fn workers_visible(&self) -> bool {
+        self.side_panel.focused_page_id.as_deref() == Some(WORKERS_ID)
+    }
+    pub(super) fn decorate_workers(
+        &self,
+        mut snapshot: SidePanelSnapshot,
+        focus: bool,
+    ) -> SidePanelSnapshot {
+        snapshot.pages.retain(|page| page.id != WORKERS_ID);
+        if let Some(page) = &self.workers.page {
+            snapshot.pages.push(page.clone());
+            if focus {
+                snapshot.focused_page_id = Some(WORKERS_ID.into());
+            }
+        }
+        snapshot
+    }
+    pub(super) fn close_workers(&mut self) {
+        let previous = self.workers.previous.take();
+        self.workers = Default::default();
+        let mut snapshot = self.decorate_workers(self.side_panel.clone(), false);
+        if self.workers_visible() {
+            snapshot.focused_page_id = previous
+                .filter(|id| snapshot.pages.iter().any(|p| p.id == *id))
+                .or_else(|| snapshot.pages.first().map(|p| p.id.clone()));
+        }
+        self.apply_side_panel_snapshot(snapshot);
+    }
+    pub(super) fn poll_workers(&mut self) -> bool {
+        if !self.workers_visible()
+            || self
+                .workers
+                .checked
+                .is_some_and(|at| at.elapsed().as_secs() < 1)
+        {
+            return false;
+        }
+        self.refresh_workers(false)
+    }
+    fn refresh_workers(&mut self, open: bool) -> bool {
+        if !open && self.workers.page.is_none() {
+            return false;
+        }
+        if open {
+            if !self.workers_visible() {
+                self.workers.previous = self.side_panel.focused_page_id.clone();
+            }
+            self.side_panel_user_hidden = false;
+            self.side_panel_explicit_hidden = false;
+        }
+        self.workers.checked = Some(Instant::now());
+        let mut worker_rows = timeline_agents::rows(self);
+        if self.remote_todos_payload.is_some() {
+            let state = self.current_todo_state();
+            let todos = &state.0;
+            let mut agents = state.3.clone();
+            crate::tui::ui::assign_gateway_icons(todos, &mut agents);
+            for agent in &agents {
+                let Some(icon) = agent.gateway_icon else {
+                    continue;
+                };
+                let name = todos
+                    .iter()
+                    .find(|t| t.assigned_to.as_ref() == Some(&agent.session_id))
+                    .and_then(|t| t.group.as_deref())
+                    .unwrap_or("Worker");
+                let label = format!(
+                    "{icon} {}",
+                    name.split_whitespace().collect::<Vec<_>>().join(" ")
+                );
+
+                if agent.status.is_empty() {
+                    continue;
+                }
+                let activity = agent.activity.as_deref().unwrap_or(&agent.status);
+                worker_rows.push(format!("{label} · {activity}"));
+                if let Some(live) = &agent.live_status {
+                    let action = live.tool_name.as_deref().unwrap_or(&live.phase);
+                    worker_rows.push(format!("{action} · {}s", live.elapsed_ms / 1000));
+                    {
+                        let mut metrics = Vec::new();
+                        if let Some(n) = live.input_tokens {
+                            metrics.push(format!("↑{n}"));
+                        }
+                        if let Some(n) = live.output_tokens {
+                            metrics.push(format!("↓{n}"));
+                        }
+                        if let Some(n) = live.output_tps_milli {
+                            metrics.push(format!("{:.1} tps", n as f64 / 1000.));
+                        }
+                        if !metrics.is_empty() {
+                            worker_rows.push(metrics.join(" "));
+                        }
+                    }
+                }
+            }
+        }
+        let content = if worker_rows.is_empty() {
+            "◆ No subagents in this session".to_owned()
+        } else {
+            worker_rows
+                .iter()
+                .map(|row| format!("│ {row}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if !open
+            && self
+                .workers
+                .page
+                .as_ref()
+                .is_some_and(|p| p.content == content)
+        {
+            return false;
+        }
+        self.workers.page = Some(SidePanelPage {
+            id: WORKERS_ID.into(),
+            title: "Agents".into(),
+            file_path: "agents://current-session".into(),
+            format: SidePanelPageFormat::Markdown,
+            source: SidePanelPageSource::Ephemeral,
+            pdf_data: None,
+            content,
+            updated_at_ms: now_ms(),
+        });
+        let snapshot = self.decorate_workers(self.side_panel.clone(), open);
+        self.apply_side_panel_snapshot(snapshot);
+        true
+    }
+}
+
+impl App {
+    pub(super) fn current_todo_state(&self) -> std::sync::Arc<remote_cache::TodoState> {
         // A session-bound remote snapshot can arrive before History. SSH still
         // never reads local todo files, including for the requested resume id.
         let session_id = self
@@ -44,6 +184,7 @@ impl App {
         // froze at the resume snapshot while the stored plan kept advancing.
         if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
             || !(self.todos_view_enabled
+                || self.workers.page.is_some()
                 || (!self.timeline.disabled && !self.side_panel_explicit_hidden)
                 || crate::tui::herdr::active())
             || self
@@ -127,6 +268,7 @@ impl App {
                     })
             })
             .then_some(session_id);
+        self.refresh_workers(false);
         self.refresh_todos_view_now();
         true
     }
@@ -327,7 +469,6 @@ impl App {
             .0
             .iter()
             .any(crate::todo::is_incomplete_todo)
-            && (self.remote_swarm_members.is_empty() || timeline_agents::rows(self).is_empty())
         {
             return false;
         }
@@ -362,13 +503,14 @@ impl App {
     }
 
     fn refresh_todos_view_cache(&mut self, force: bool) -> bool {
+        self.bind_journal();
         let session_id = self.active_client_session_id();
         let state = self.current_todo_state();
         let (todos, plan, goals, remote_agents) = &*state;
         let mut agents = self.todo_card_agents(todos);
         agents.extend_from_slice(remote_agents);
         let tasks = self.todo_card_background_tasks(todos);
-        let mut worker_rows = timeline_agents::rows(self);
+
         let label = timeline_agents::session_label(self);
         let mut owners: std::collections::HashMap<_, _> = todos
             .iter()
@@ -391,34 +533,10 @@ impl App {
                 name.split_whitespace().collect::<Vec<_>>().join(" ")
             );
             owners.insert(agent.session_id.clone(), label.clone());
-            if agent.status.is_empty() {
-                continue;
-            }
-            let activity = agent.activity.as_deref().unwrap_or(&agent.status);
-            worker_rows.push(format!("{label} · {activity}"));
-            if let Some(live) = &agent.live_status {
-                let action = live.tool_name.as_deref().unwrap_or(&live.phase);
-                worker_rows.push(format!("{action} · {}s", live.elapsed_ms / 1000));
-                if self.timeline.view == TimelineView::Agents {
-                    let mut metrics = Vec::new();
-                    if let Some(n) = live.input_tokens {
-                        metrics.push(format!("↑{n}"));
-                    }
-                    if let Some(n) = live.output_tokens {
-                        metrics.push(format!("↓{n}"));
-                    }
-                    if let Some(n) = live.output_tps_milli {
-                        metrics.push(format!("{:.1} tps", n as f64 / 1000.));
-                    }
-                    if !metrics.is_empty() {
-                        worker_rows.push(metrics.join(" "));
-                    }
-                }
-            }
         }
         let mut hash = DefaultHasher::new();
         label.hash(&mut hash);
-        worker_rows.hash(&mut hash);
+
         self.timeline.view.hash(&mut hash);
         let next_hash = hash.finish()
             ^ hash_todos_payload(session_id, todos, plan, goals)
@@ -436,25 +554,8 @@ impl App {
         let mut body = self
             .timeline
             .project(session_id.as_deref(), todos, plan, &[], &tasks);
-        let workers = worker_rows
-            .iter()
-            .map(|row| format!("│ {row}"))
-            .collect::<Vec<_>>();
         match view {
             TimelineView::Live => {
-                if !workers.is_empty() {
-                    let pos = body.find("─ NOW").unwrap_or(body.len());
-                    let shown = if self.timeline.expanded {
-                        workers.len()
-                    } else {
-                        workers.len().min(4)
-                    };
-                    let mut block = format!("\n◆ Agents\n{}\n", workers[..shown].join("\n"));
-                    if shown < workers.len() {
-                        block.push_str("│ … /timeline agents\n");
-                    }
-                    body.insert_str(pos, &block);
-                }
                 if todos.is_empty() {
                     let summaries = super::timeline_history::summaries(self);
                     body.insert_str(0, &summaries);
@@ -473,17 +574,19 @@ impl App {
                     }
                 }
                 super::timeline::append_details(&mut body, goals, plan);
+                let reports = self.journal.report_text(self.timeline.expanded);
+                if self.journal.filtered() {
+                    body.clear();
+                }
+                if !reports.is_empty() {
+                    body.push('\n');
+                    body.push_str(&reports);
+                }
                 if body.is_empty() {
                     body.push_str("◆ No activity yet");
                 }
             }
-            TimelineView::Agents => {
-                body = if workers.is_empty() {
-                    "◆ No subagents in this session".into()
-                } else {
-                    workers.join("\n")
-                };
-            }
+            TimelineView::Discussion => body = self.journal.thread_text(),
         }
         self.todos_view_markdown = body;
         self.todos_view_updated_at_ms = now_ms();
@@ -511,7 +614,7 @@ impl App {
 
 pub(super) fn todos_view_status_message(app: &App) -> String {
     format!(
-        "Timeline: {}. Toggle with {}. /timeline [on|off|expand|collapse|live|reports|agents].",
+        "Timeline: {}. Toggle with {}. /timeline [on|off|expand|collapse|live|reports|model|discuss].",
         if app.todos_view_enabled() {
             "on"
         } else {
@@ -523,20 +626,32 @@ pub(super) fn todos_view_status_message(app: &App) -> String {
 
 pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     let (command, arg) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+    if command == "/workers" || (command == "/timeline" && arg.trim() == "agents") {
+        match arg.trim() {
+            "off" => app.close_workers(),
+            "" if app.workers_visible() => app.close_workers(),
+            "" | "on" | "agents" => {
+                app.refresh_workers(true);
+            }
+            _ => app.set_status_notice("Usage /workers [on|off]"),
+        }
+        return true;
+    }
     if !matches!(command, "/timeline" | "/todos" | "/todo") {
         return false;
     }
     let arg = arg.trim();
+    if app.journal_command(arg) {
+        return true;
+    }
     match arg {
         "" | "panel" => app.toggle_timeline(),
         "card" | "pin" | "pin on" => app.set_todos_view_enabled(true, true),
         "pin off" => app.set_todos_view_enabled(false, false),
         "on" | "panel on" => app.set_todos_view_enabled(true, true),
         "off" | "panel off" => app.set_todos_view_enabled(false, false),
-        "expand" | "collapse" | "live" | "agents" | "reports" => {
+        "expand" | "collapse" | "live" => {
             match arg {
-                "agents" => app.timeline.view = TimelineView::Agents,
-                "reports" => app.timeline.view = TimelineView::Reports,
                 "live" => app.timeline.view = TimelineView::Live,
                 _ => app.timeline.expanded = arg == "expand",
             }
@@ -551,7 +666,8 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
         }
         _ => {
             app.push_display_message(crate::tui::DisplayMessage::error(
-                "Usage: /timeline [on|off|expand|collapse|live|reports|agents|status]".to_string(),
+                "Usage: /timeline [on|off|expand|collapse|live|reports|model|discuss|status]"
+                    .to_string(),
             ));
         }
     }

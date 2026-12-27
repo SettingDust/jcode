@@ -154,6 +154,7 @@ mod todo_completion;
 mod timeline;
 mod timeline_agents;
 mod timeline_history;
+mod timeline_journal;
 mod todos_view;
 mod wake_stats;
 pub(super) mod client_observation;
@@ -1591,6 +1592,8 @@ pub struct App {
     split_view_rendered_display_version: u64,
     split_view_rendered_streaming_hash: u64,
     timeline: timeline::State,
+    workers: todos_view::Workers,
+    journal: timeline_journal::Journal,
     todos_view_enabled: bool,
     todos_view_markdown: String,
     todos_view_updated_at_ms: u64,

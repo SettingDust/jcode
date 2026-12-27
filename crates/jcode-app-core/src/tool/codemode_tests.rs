@@ -719,6 +719,85 @@ async fn registry() -> Registry {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn codemode_lists_timeline_and_accepts_legacy_todo() {
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("todo".into(), counter.clone()).await;
+    let code = r#"
+        const names = listTools().map(t => t.name);
+        const desc = describeTool('timeline');
+        if (names.includes('todo') || names.filter(n => n === 'timeline').length !== 1 ||
+            !('todo' in tools) || !Object.keys(tools).includes('timeline') ||
+            desc.name !== 'timeline' || desc.input_schema.properties.id.type !== 'number' ||
+            describeTool('todo').name !== desc.name) throw Error('bad discovery');
+        return (await tools.timeline({id:3})).square + (await callTool('todo', {id:4})).square;
+    "#;
+    let out = registry
+        .execute("codemode", json!({"code":code}), ctx("codemode-timeline"))
+        .await
+        .unwrap();
+    assert!(out.output.contains("result:\n25"), "{}", out.output);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codemode_timeline_respects_todo_denial() {
+    let session = "codemode-timeline-denied";
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("todo".into(), counter.clone()).await;
+    crate::tool::set_session_tool_policy(session, None, HashSet::from(["todo".to_string()]));
+    let code = r#"
+        for (const name of ['timeline', 'todo']) {
+            if (name in tools || describeTool(name)) throw Error('visible');
+            try { await callTool(name, {}); } catch (e) {
+                if (String(e).includes('unknown tool')) continue;
+            }
+            throw Error('unexpected dispatch');
+        }
+        return 'denied';
+    "#;
+    let out = registry.execute("codemode", json!({"code":code}), ctx(session)).await;
+    crate::tool::clear_session_tool_policy(session);
+    let out = out.unwrap();
+    assert!(out.output.contains("result:\ndenied"), "{}", out.output);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codemode_preserves_sdk_timeline_and_todo_overrides() {
+    use crate::protocol::{SessionToolConfig, SessionToolDefinition};
+    use crate::tool::sdk;
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("todo".into(), counter.clone()).await;
+    for name in ["timeline", "todo"] {
+        let session = format!("codemode-sdk-{name}");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        sdk::configure(&session, &session, SessionToolConfig {
+            custom: vec![SessionToolDefinition {
+                name: name.into(),
+                description: "SDK callback".into(),
+                parameters: json!({"type":"object"}),
+            }],
+            ..Default::default()
+        }, tx).unwrap();
+        drop(rx);
+        let code = format!("const name = '{name}';") + r#"
+            if (describeTool(name).description !== 'SDK callback') throw Error('wrong schema');
+            if (name === 'todo' && 'timeline' in tools) throw Error('aliased callback');
+            try { await callTool(name, {}); } catch (e) { return String(e); }
+            throw Error('unexpected fallback');
+        "#;
+        let out = registry.execute("codemode", json!({"code":code}), ctx(&session)).await;
+        sdk::remove_session(&session);
+        let out = out.unwrap();
+        assert!(out.output.contains("SDK tool owner disconnected"), "{}", out.output);
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn codemode_exposes_only_unified_mcp_and_can_search() {
     let registry = registry().await;
     let manager = Arc::new(tokio::sync::RwLock::new(

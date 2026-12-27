@@ -115,7 +115,7 @@ impl State {
         let mut current = String::new();
         let mut future = String::new();
         let mut changes = HashMap::new();
-        for t in items {
+        for (index, t) in items.iter().enumerate() {
             let time = match self.changes.get(&t.id) {
                 Some((status, when)) if status == &t.status => when.clone(),
                 Some(_) => clock.clone(),
@@ -133,7 +133,11 @@ impl State {
                 "!" | "◉" => &mut current,
                 _ => &mut future,
             };
-            let _ = writeln!(dest, "{mark} {label}");
+            if self.expanded {
+                let _ = writeln!(dest, "{mark} {label}  · t{}", index + 1);
+            } else {
+                let _ = writeln!(dest, "{mark} {label}");
+            }
             if mark == "!" {
                 if let Some(auth) = &t.requires_user_auth {
                     let _ = writeln!(dest, "│ Needs your login · {}", clean(&auth.reason));

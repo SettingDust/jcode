@@ -55,6 +55,7 @@ impl App {
             "observe" => {
                 "/observe\nToggle transient observe mode for the side panel.\n\n/observe on\nEnable observe mode and focus the observe page.\n\n/observe off\nDisable observe mode.\n\n/observe status\nShow whether observe mode is enabled.\n\nObserve mode shows only the latest tool call or tool result added to context, and it is not persisted to disk."
             }
+            "workers" => "/workers [on|off]\nOpen or close the temporary Agents sidebar. This leaves Timeline and its selected view intact.",
             "timeline" | "todos" | "todo" => {
                 "/timeline
 Toggle the right sidebar with past activity, current work and next steps.
@@ -65,8 +66,17 @@ Show or hide Timeline.
 /timeline expand | collapse
 Switch between detailed activity and the overview.
 
-/timeline live | reports | agents
-Switch between the live plan, session reports and subagents. Press 1, 2 or 3 with the sidebar focused.
+/timeline live | reports [15m|1h|4h|all]
+Press 1 for the plan or 2 for reports with the sidebar focused. Active sessions produce local reports every 15 minutes. Hourly and four-hour reports combine earlier reports.
+
+/timeline model [provider:model|local]
+Show or set the session model for reports and discussion. Local reports use no model. Discussions then use the current model.
+
+/timeline discuss <t1 or report ID> [question]
+Open a thread or ask a question. Expand the plan for task numbers. Use /timeline reply <message> to follow up.
+
+/workers [on|off]
+Open the separate temporary Agents sidebar.
 
 /timeline status
 Show Timeline status."

@@ -128,7 +128,6 @@ pub(super) fn draw(
         let tabs = [
             (TimelineView::Live, "1 Live"),
             (TimelineView::Reports, "2 Reports"),
-            (TimelineView::Agents, "3 Agents"),
         ];
         let mut head = vec![fit(
             &Line::from(
@@ -150,6 +149,9 @@ pub(super) fn draw(
             ),
             w,
         )];
+        if view == TimelineView::Discussion {
+            head[0] = Line::from("Discussion · 1 Live  2 Reports");
+        }
         head.push(fit(&Line::from(title.to_owned()), w));
         if let Some(p) = percent {
             let suffix = format!(" {p}%");
@@ -202,15 +204,49 @@ pub(super) fn draw(
             Rect::new(body.x, body.bottom(), body.width, 1),
         );
     }
-    let layout = layout(content, w);
+    draw_body(frame, body, app, content, scroll, follow, Some(view));
+}
+
+pub(super) fn draw_workers(
+    frame: &mut Frame,
+    area: Rect,
+    app: &dyn TuiState,
+    content: &str,
+    scroll: usize,
+    focused: bool,
+) {
+    let title = Line::from(Span::styled(
+        " Agents ",
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(ratatui::style::Modifier::BOLD),
+    ));
+    if let Some(body) =
+        super::super::draw_right_rail_chrome(frame, area, title, side_panel_border_style(focused))
+    {
+        super::super::clear_area(frame, body);
+        draw_body(frame, body, app, content, scroll, false, None);
+    }
+}
+fn draw_body(
+    frame: &mut Frame,
+    body: Rect,
+    app: &dyn TuiState,
+    content: &str,
+    scroll: usize,
+    follow: bool,
+    view: Option<crate::tui::TimelineView>,
+) {
+    use crate::tui::TimelineView;
+    let layout = layout(content, body.width as usize);
     let (lines, anchor) = layout.as_ref();
     let h = body.height as usize;
     let max = lines.len().saturating_sub(h);
     let start = if follow {
         match view {
-            TimelineView::Live => anchor.saturating_sub(h.saturating_sub(3).min(h / 3)),
-            TimelineView::Reports => max,
-            TimelineView::Agents => 0,
+            Some(TimelineView::Live) => anchor.saturating_sub(h.saturating_sub(3).min(h / 3)),
+            Some(TimelineView::Reports | TimelineView::Discussion) => max,
+            None => 0,
         }
     } else {
         scroll

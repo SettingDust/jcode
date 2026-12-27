@@ -648,6 +648,7 @@ impl App {
         } else {
             snapshot
         };
+        let snapshot = self.decorate_workers(snapshot, self.workers_visible());
         let snapshot = if self.observe_mode_enabled {
             self.decorate_side_panel_with_observe(snapshot, focus_observe)
         } else {
@@ -805,7 +806,7 @@ impl App {
     }
 
     fn prewarm_focused_side_panel(&self) {
-        if self.timeline_visible() {
+        if self.timeline_visible() || self.workers_visible() {
             return;
         }
         if self.idle_hibernation.frame.is_some() {

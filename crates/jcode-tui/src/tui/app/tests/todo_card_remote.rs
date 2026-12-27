@@ -296,7 +296,7 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 32)).unwrap();
     assert!(super::commands::handle_session_command(
         &mut app,
-        "/timeline agents"
+        "/workers on"
     ));
     for phase in ["thinking", "streaming"] {
         card["worker_live"][parser]["phase"] = phase.into();
@@ -329,6 +329,11 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
         "{text}"
     );
     app.disconnect_todo_workers();
+    let text = render_and_snap(&app, &mut terminal);
+    assert!(
+        !text.contains("Run tests") && !text.contains("Stopped"),
+        "{text}"
+    );
     assert!(super::commands::handle_session_command(
         &mut app,
         "/timeline live"
@@ -342,7 +347,7 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
 }
 
 #[test]
-fn gateway_lane_status_updates_timeline_and_clears_on_disconnect() {
+fn gateway_lane_status_updates_agents_only_and_clears_on_disconnect() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
@@ -388,19 +393,38 @@ fn gateway_lane_status_updates_timeline_and_clears_on_disconnect() {
             card["todos"][0]["status"] = task_status.into();
             assert!(app.receive_remote_todos(id.into(), card.to_string()));
         }
-        // TestBackend leaves an extra blank cell after a double-width emoji.
+        let tasks = render_and_snap(&app, &mut terminal)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(tasks.contains("Verify changes"), "{tasks}");
+        assert!(!tasks.contains("gateway-swarm:::"), "{tasks}");
+        if !label.is_empty() {
+            assert!(tasks.contains("🦊 checks"), "{tasks}");
+            assert!(!tasks.contains(label), "{status}: {tasks}");
+        }
+        assert!(super::commands::handle_session_command(
+            &mut app,
+            "/workers on"
+        ));
+        assert_eq!(app.side_panel.focused_page().unwrap().id, "session_agents");
         let text = render_and_snap(&app, &mut terminal)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            text.contains("Verify changes") && text.contains(label),
+            !text.contains("Verify changes") && text.contains(label),
             "{status}: {text}"
         );
         if !label.is_empty() {
             assert!(text.contains("🦊 checks"), "{text}");
         }
-        assert_eq!(text.contains("Running"), label == "Running");
+        assert_eq!(text.contains("Running"), label == "Running", "{text}");
+        assert!(super::commands::handle_session_command(
+            &mut app,
+            "/timeline live"
+        ));
+        assert_eq!(app.side_panel.focused_page().unwrap().id, "session_todos");
         assert!(!text.contains("extra") && !text.contains("gateway-swarm:::"));
         assert_eq!(
             crate::tui::TuiState::has_live_todo_worker(&app),
@@ -410,5 +434,64 @@ fn gateway_lane_status_updates_timeline_and_clears_on_disconnect() {
             app.todos_view_markdown.contains("◇ Verify changes"),
             task_status == "pending"
         );
+    }
+}
+
+#[test]
+fn workers_page_is_ephemeral_and_preserves_timeline_reports() {
+    use super::commands::handle_session_command;
+    use crate::side_panel::SidePanelPageSource;
+    use crate::tui::TimelineView;
+
+    let mut app = create_test_app();
+    app.is_remote = false;
+    assert!(handle_session_command(&mut app, "/timeline off"));
+    assert!(handle_session_command(&mut app, "/workers on"));
+    let page = app.side_panel.focused_page().unwrap();
+    assert_eq!(page.id, "session_agents");
+    assert_eq!(page.title, "Agents");
+    assert_eq!(page.source, SidePanelPageSource::Ephemeral);
+    assert!(!app.todos_view_enabled());
+    assert!(!app.side_panel.pages.iter().any(|p| p.id == "session_todos"));
+    assert!(handle_session_command(&mut app, "/workers off"));
+    assert!(
+        !app.side_panel
+            .pages
+            .iter()
+            .any(|p| p.id == "session_agents")
+    );
+    assert!(!app.todos_view_enabled());
+
+    assert!(handle_session_command(&mut app, "/timeline reports"));
+    for (command, focused) in [
+        ("/workers on", "session_agents"),
+        ("/timeline on", "session_todos"),
+        ("/timeline agents", "session_agents"),
+    ] {
+        assert!(handle_session_command(&mut app, command));
+        assert_eq!(app.timeline.view, TimelineView::Reports, "{command}");
+        assert_eq!(app.side_panel.focused_page().unwrap().id, focused);
+        for id in ["session_todos", "session_agents"] {
+            let count = app.side_panel.pages.iter().filter(|p| p.id == id).count();
+            assert_eq!(count, 1, "{command}: {id}");
+        }
+    }
+    assert!(handle_session_command(&mut app, "/workers off"));
+    assert!(app.todos_view_enabled());
+    assert_eq!(app.timeline.view, TimelineView::Reports);
+    assert!(
+        !app.side_panel
+            .pages
+            .iter()
+            .any(|p| p.id == "session_agents")
+    );
+    assert!(handle_session_command(&mut app, "/workers on"));
+    assert!(handle_session_command(&mut app, "/clear"));
+    assert!(!app.todos_view_enabled());
+    for page in &app.side_panel.pages {
+        assert!(!matches!(
+            page.id.as_str(),
+            "session_agents" | "session_todos"
+        ));
     }
 }

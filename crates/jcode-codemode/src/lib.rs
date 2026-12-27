@@ -38,6 +38,12 @@ pub struct ToolInfo {
 
 /// Harness side of the sandbox.
 pub trait Host: Send + Sync + 'static {
+    /// Name advertised to scripts. The original name remains callable and
+    /// is always used for dispatch. Hosts must avoid display name collisions.
+    fn public_name<'a>(&self, name: &'a str) -> &'a str {
+        name
+    }
+
     /// Execute a tool. `Ok` carries the tool result (already decoded to JSON
     /// when the output was JSON, otherwise a string). `Err` becomes a thrown
     /// `Error` inside the script.

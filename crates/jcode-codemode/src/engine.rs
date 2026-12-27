@@ -68,6 +68,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn tool(&self, name: &str) -> Option<&ToolInfo> {
+        self.tools.iter().find(|t| t.name == name).or_else(|| {
+            self.tools
+                .iter()
+                .find(|t| self.host.public_name(&t.name) == name)
+        })
+    }
+
     fn push_log(&self, level: &str, line: String) {
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let (lines, bytes, truncated) = &mut *guard;
@@ -275,7 +283,7 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
             let list: Vec<Value> = s
                 .tools
                 .iter()
-                .map(|t| json!({ "name": t.name, "description": first_line(&t.description) }))
+                .map(|t| json!({ "name": s.host.public_name(&t.name), "description": first_line(&t.description) }))
                 .collect();
             Value::Array(list).to_string()
         })?,
@@ -285,7 +293,7 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
     globals.set(
         "__hasTool",
         Function::new(ctx.clone(), move |name: String| -> bool {
-            s.tools.iter().any(|t| t.name == name)
+            s.tool(&name).is_some()
         })?,
     )?;
 
@@ -293,12 +301,10 @@ fn install_globals<'js>(ctx: &rquickjs::Ctx<'js>, shared: &Arc<Shared>) -> rquic
     globals.set(
         "__describeTool",
         Function::new(ctx.clone(), move |name: String| -> String {
-            s.tools
-                .iter()
-                .find(|t| t.name == name)
+            s.tool(&name)
                 .map(|t| {
                     json!({
-                        "name": t.name,
+                        "name": s.host.public_name(&t.name),
                         "description": t.description,
                         "input_schema": t.input_schema,
                     })
@@ -372,16 +378,14 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     if shared.cancelled.load(Ordering::Relaxed) {
         return envelope(Err("cancelled".into()));
     }
-    if !shared.tools.iter().any(|t| t.name == name) {
+    let Some(tool) = shared.tool(&name) else {
         let mut hint = String::new();
         let lower = name.to_lowercase();
         let similar: Vec<&str> = shared
             .tools
             .iter()
-            .filter(|t| {
-                t.name.to_lowercase().contains(&lower) || lower.contains(&t.name.to_lowercase())
-            })
-            .map(|t| t.name.as_str())
+            .map(|t| shared.host.public_name(&t.name))
+            .filter(|name| name.to_lowercase().contains(&lower) || lower.contains(&name.to_lowercase()))
             .take(5)
             .collect();
         if !similar.is_empty() {
@@ -390,7 +394,7 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
         return envelope(Err(format!(
             "unknown tool '{name}'.{hint} Use listTools() to see available tools."
         )));
-    }
+    };
     let count = shared.calls.fetch_add(1, Ordering::SeqCst) + 1;
     if count > shared.limits.max_tool_calls {
         return envelope(Err(format!(
@@ -403,7 +407,7 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
         Ok(value) => value,
         Err(err) => return envelope(Err(format!("arguments are not JSON: {err}"))),
     };
-    let fut = shared.host.call_tool(name, args);
+    let fut = shared.host.call_tool(tool.name.clone(), args);
     // Timeout and cancellation still tear down any outstanding work.
     let handle = AbortOnDropHandle::new(shared.host_tasks.spawn_on(fut, &shared.outer));
     match handle.await {

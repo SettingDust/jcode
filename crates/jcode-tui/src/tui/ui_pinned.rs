@@ -577,6 +577,10 @@ pub(super) fn draw_side_panel_markdown(
         return;
     };
 
+    if page.id == "session_agents" && page.file_path == "agents://current-session" {
+        timeline::draw_workers(frame,area,app,&page.content,scroll,focused);
+        return;
+    }
     if let Some(header) = app.timeline_header() {
         timeline::draw(frame, area, app, &page.content, scroll, focused, header);
         return;
