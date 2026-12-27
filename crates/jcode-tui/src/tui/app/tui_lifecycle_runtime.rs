@@ -137,7 +137,7 @@ impl App {
             );
         }
         let window_title = crate::process_title::terminal_window_title(
-            icon,
+            if core { session_icon } else { icon },
             display_title,
             Some(&fallback_label),
             is_canary && !core,
