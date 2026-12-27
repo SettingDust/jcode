@@ -57,6 +57,8 @@ struct ColorReports {
     expecting_until: Option<Instant>,
     split_escape: bool,
     windows_console: bool,
+    // Win32 can deliver ST as a plain backslash after dropping ESC.
+    pending_st_until: Option<Instant>,
 }
 
 impl ColorReports {
@@ -87,6 +89,14 @@ impl ColorReports {
 
     fn expire(&mut self, now: Instant) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
+            if self.windows_console
+                && self.expecting_until.is_some()
+                && parse_background_report(&self.body).is_some()
+            {
+                // Bound the grace period to the original deadline, even when
+                // the event loop wakes up much later.
+                self.pending_st_until = self.deadline().map(|end| end + PREFIX_TIMEOUT);
+            }
             // Replay an ordinary Alt+] chord, but never replay half a report.
             self.reset(!self.recognized());
         }
@@ -103,6 +113,14 @@ impl ColorReports {
         };
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             self.ready.push_back(event);
+            return;
+        }
+        // Only the very next press can finish an interrupted, valid reply.
+        if self.pending_st_until.take().is_some_and(|end| now < end)
+            && key.code == KeyCode::Char('\\')
+            && key.modifiers.is_empty()
+        {
+            self.expecting_until = None;
             return;
         }
         // A read ending exactly after ESC makes crossterm emit a bare Escape
@@ -158,13 +176,32 @@ impl ColorReports {
             self.ready.push_back(event);
             return;
         }
-        let terminator = (key.code == KeyCode::Char('\\') && (key.modifiers == KeyModifiers::ALT || windows_reply))
+        // Once the report starts its own timeout governs the terminator.
+        // A slow prefix may have used most of the query's response window.
+        let windows_tail =
+            self.windows_console && key.modifiers.is_empty() && self.expecting_until.is_some();
+        let terminator = (key.code == KeyCode::Char('\\')
+            && (key.modifiers == KeyModifiers::ALT || windows_tail))
             || (key.code == KeyCode::Char('\x07') && key.modifiers.is_empty())
             || (key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL);
         if terminator && self.recognized() {
             self.mode = parse_background_report(&self.body);
             self.expecting_until = None;
             self.reset(false);
+            return;
+        }
+        // A user key can arrive between the last color digit and ST. Forward
+        // it immediately, without appending it to the report or leaking ST.
+        if self.windows_console
+            && self.expecting_until.is_some()
+            && self.recognized()
+            && !matches!(key.code, KeyCode::Char(ch) if ch.is_ascii_hexdigit()
+                && self.body.rsplit('/').next().is_some_and(|last| last.len() < 4))
+            && parse_background_report(&self.body).is_some()
+        {
+            self.pending_st_until = Some(now + PREFIX_TIMEOUT);
+            self.reset(false);
+            self.ready.push_back(event);
             return;
         }
         if let KeyCode::Char(ch) = key.code
@@ -647,6 +684,83 @@ mod tests {
         let bracket = key(']', KeyModifiers::NONE);
         state.push_event(bracket.clone());
         assert_eq!(state.reports.ready.pop_front(), Some(bracket));
+    }
+
+    fn windows_body(now: Instant, body: &str) -> ColorReports {
+        let mut filter = ColorReports {
+            windows_console: true,
+            expecting_until: Some(now + REPORT_TIMEOUT),
+            ..ColorReports::default()
+        };
+        for ch in body.chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now);
+        }
+        filter
+    }
+
+    #[test]
+    fn windows_delayed_terminator_is_consumed_exactly_once() {
+        let now = Instant::now();
+        let end = now + REPORT_TIMEOUT;
+        let slash = key('\\', KeyModifiers::NONE);
+        let mut filter = windows_body(now, "]11;rgb:2828/2c2c/3434");
+        filter.expire(end);
+        let late = end + Duration::from_millis(100);
+        filter.push(slash.clone(), late);
+        assert!(filter.ready.is_empty());
+        filter.push(slash.clone(), late);
+        assert_eq!(filter.ready.pop_front(), Some(slash));
+    }
+
+    #[test]
+    fn windows_slow_prefix_keeps_its_own_terminator_window() {
+        let now = Instant::now();
+        let mut filter = windows_body(now, "");
+        for ch in "]11;rgb:2828/2c2c/3434".chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now + Duration::from_secs(1));
+        }
+        filter.push(key('\\', KeyModifiers::NONE), now + REPORT_TIMEOUT);
+        assert_eq!(filter.mode, Some(ThemeMode::Dark));
+        assert!(filter.ready.is_empty());
+    }
+
+    #[test]
+    fn windows_interleaved_input_survives_without_the_report_tail() {
+        let now = Instant::now();
+        for input in [
+            key('中', KeyModifiers::NONE),
+            Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+            key('x', KeyModifiers::NONE),
+            key('a', KeyModifiers::NONE),
+            key('/', KeyModifiers::NONE),
+        ] {
+            let mut filter = windows_body(now, "]11;rgb:2828/2c2c/3434");
+            filter.push(input.clone(), now);
+            filter.push(key('\\', KeyModifiers::NONE), now);
+            assert_eq!(filter.ready, [input]);
+        }
+    }
+
+    #[test]
+    fn windows_late_tail_guard_does_not_eat_paths_or_unrelated_keys() {
+        let now = Instant::now();
+        for (body, delay, input) in [
+            ("]11;rgb:00/00/00", REPORT_TIMEOUT, "C:\\src"),
+            ("]11;rgb:00/00/00", REPORT_TIMEOUT + PREFIX_TIMEOUT, "\\"),
+            ("]11;rgb:00/", REPORT_TIMEOUT, "\\"),
+            ("]11;rgb:gg/gg/gg", REPORT_TIMEOUT, "\\"),
+            ("]11;rgb:00/00/00\\", Duration::ZERO, "\\\\host"),
+        ] {
+            let mut filter = windows_body(now, body);
+            let keys: Vec<_> = input
+                .chars()
+                .map(|ch| key(ch, KeyModifiers::NONE))
+                .collect();
+            for event in &keys {
+                filter.push(event.clone(), now + delay);
+            }
+            assert_eq!(filter.ready, keys, "{body}");
+        }
     }
 
     fn key(ch: char, modifiers: KeyModifiers) -> Event {
