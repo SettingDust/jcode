@@ -56,6 +56,7 @@ struct ColorReports {
     mode: Option<ThemeMode>,
     expecting_until: Option<Instant>,
     split_escape: bool,
+    windows_console: bool,
 }
 
 impl ColorReports {
@@ -130,7 +131,7 @@ impl ColorReports {
                 self.reset(true);
             }
         }
-        if key.code == KeyCode::Esc
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('\x1b'))
             && key.modifiers.is_empty()
             && (self.recognized()
                 || (self.started.is_none()
@@ -141,7 +142,13 @@ impl ColorReports {
             self.held.push(event);
             return;
         }
-        if key.code == KeyCode::Char(']') && key.modifiers == KeyModifiers::ALT {
+        // Win32 replies with virtual key 0 can lose ESC in crossterm's
+        // control-character translation. Only accept unmodified delimiters
+        // while a query is outstanding, never in ordinary typed text.
+        let windows_reply = self.windows_console
+            && key.modifiers.is_empty()
+            && self.expecting_until.is_some_and(|until| now < until);
+        if key.code == KeyCode::Char(']') && (key.modifiers == KeyModifiers::ALT || windows_reply) {
             self.reset(!self.recognized());
             self.started = Some(now);
             self.held.push(event);
@@ -151,7 +158,8 @@ impl ColorReports {
             self.ready.push_back(event);
             return;
         }
-        let terminator = (key.code == KeyCode::Char('\\') && key.modifiers == KeyModifiers::ALT)
+        let terminator = (key.code == KeyCode::Char('\\') && (key.modifiers == KeyModifiers::ALT || windows_reply))
+            || (key.code == KeyCode::Char('\x07') && key.modifiers.is_empty())
             || (key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL);
         if terminator && self.recognized() {
             self.mode = parse_background_report(&self.body);
@@ -431,6 +439,7 @@ fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: b
         .and_then(|()| stdout.flush())
         .is_ok()
     {
+        state.reports.windows_console = cfg!(windows);
         state.reports.expecting_until = Some(now + REPORT_TIMEOUT);
     }
 }
@@ -615,6 +624,28 @@ mod tests {
 
         state.cache_query_at = Some(now + Duration::from_millis(100));
         assert_eq!(state.next_wake(now), now + Duration::from_millis(100));
+    }
+
+    #[test]
+    fn windows_replies_without_escape_refresh_only_after_queries() {
+        let now = Instant::now();
+        let mut state = RuntimeTheme::default();
+        state.reports.windows_console = true;
+        for (reply, mode) in [
+            ("]11;rgb:ffff/ffff/ffff\\", ThemeMode::Light),
+            ("]11;rgb:0000/0000/0000\\", ThemeMode::Dark),
+        ] {
+            state.reports.expecting_until = Some(now + REPORT_TIMEOUT);
+            for ch in reply.chars() {
+                state.push_event(key(ch, KeyModifiers::NONE));
+            }
+            assert_eq!(state.reports.mode.take(), Some(mode));
+            assert!(state.reports.ready.is_empty());
+            assert!(state.reports.expecting_until.is_none());
+        }
+        let bracket = key(']', KeyModifiers::NONE);
+        state.push_event(bracket.clone());
+        assert_eq!(state.reports.ready.pop_front(), Some(bracket));
     }
 
     fn key(ch: char, modifiers: KeyModifiers) -> Event {

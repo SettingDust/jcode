@@ -99,17 +99,19 @@ pub(super) fn runtime_queries_enabled() -> bool {
     auto_theme_enabled()
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
-        && terminal_background_query_supported(
-            // These optional hints must be valid UTF-8 to match known terminal names.
-            jcode_env::var_os("TERM")
-                .as_deref()
-                .and_then(std::ffi::OsStr::to_str),
-            jcode_env::var_os("TERM_PROGRAM")
-                .as_deref()
-                .and_then(std::ffi::OsStr::to_str),
-            jcode_env::var_os("LC_TERMINAL")
-                .as_deref()
-                .and_then(std::ffi::OsStr::to_str),
+        && current_terminal_supports_background_query()
+}
+
+fn windows_terminal_session(session: Option<&str>) -> bool {
+    session.is_some_and(|id| !id.trim().is_empty())
+}
+
+fn current_terminal_supports_background_query() -> bool {
+    windows_terminal_session(jcode_env::var("WT_SESSION").ok().as_deref())
+        || terminal_background_query_supported(
+            jcode_env::var("TERM").ok().as_deref(),
+            jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+            jcode_env::var("LC_TERMINAL").ok().as_deref(),
         )
 }
 
@@ -140,11 +142,7 @@ fn detect_terminal_theme() -> Option<ThemeMode> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return None;
     }
-    if !terminal_background_query_supported(
-        jcode_env::var("TERM").ok().as_deref(),
-        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
-        jcode_env::var("LC_TERMINAL").ok().as_deref(),
-    ) {
+    if !current_terminal_supports_background_query() {
         crate::logging::info(
             "Skipping terminal background query for a terminal without OSC query support",
         );
@@ -202,10 +200,11 @@ fn detect_terminal_theme() -> Option<ThemeMode> {
 fn terminal_identity() -> String {
     let value = |name: &str| jcode_env::var(name).unwrap_or_default();
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}{}",
         value("TERM"),
         value("TERM_PROGRAM"),
-        value("LC_TERMINAL")
+        value("LC_TERMINAL"),
+        if windows_terminal_session(Some(&value("WT_SESSION"))) { "|wt" } else { "" }
     )
 }
 
@@ -320,6 +319,13 @@ mod tests {
         for value in ["", "auto", " AUTO ", "unknown"] {
             assert!(super::is_auto_theme(value), "{value}");
         }
+    }
+
+    #[test]
+    fn windows_terminal_hint_requires_a_session_id() {
+        assert!(super::windows_terminal_session(Some("{session}")));
+        assert!(!super::windows_terminal_session(Some("  ")));
+        assert!(!super::windows_terminal_session(None));
     }
 
     #[test]
