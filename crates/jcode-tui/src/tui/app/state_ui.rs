@@ -2049,7 +2049,10 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         context_report.push_str("\nCompaction\n");
         context_report.push_str(&compaction_summary);
         if let Some(state) = &app.session.compaction {
-            context_report.push_str(&summary_layers::report(&state.summary_text));
+            context_report.push_str(&summary_layers::report(
+                &state.summary_text,
+                state.hierarchy.as_deref(),
+            ));
         }
         context_report.push_str("\n\nSession State\n");
         context_report.push_str(&format!(
