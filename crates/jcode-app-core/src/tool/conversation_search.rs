@@ -26,6 +26,9 @@ struct SearchInput {
     /// Get stats about conversation
     #[serde(default)]
     stats: Option<bool>,
+    status: Option<bool>,
+    node_id: Option<String>,
+    tier: Option<u8>,
     messages: Option<TurnRange>,
     max_tokens: Option<usize>,
 }
@@ -118,7 +121,7 @@ impl Tool for ConversationSearchTool {
                 "intent": super::intent_schema_property(),
                 "query": {
                     "type": "string",
-                    "description": "Search query."
+                    "description": "Search history and local summary tiers."
                 },
                 "turns": {
                     "type": "object",
@@ -140,8 +143,11 @@ impl Tool for ConversationSearchTool {
                 },
                 "max_tokens": {
                     "type":"integer", "minimum":128, "maximum":8192,
-                    "description":"Messages only. Conservative UTF-8 byte budget, default 4096."
+                    "description":"Messages or node expansion. Conservative UTF-8 byte budget, default 4096."
                 },
+                "status": {"type":"boolean", "description":"Show stats and list local summary nodes."},
+                "node_id": {"type":"string", "description":"Expand a local summary node. Use alone with tier and optional max_tokens."},
+                "tier": {"type":"integer", "minimum":1, "maximum":4, "description":"P1 through P4, default 1."},
                 "stats": {
                     "type": "boolean",
                     "description": "Return stats."
@@ -152,8 +158,21 @@ impl Tool for ConversationSearchTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let params: SearchInput = serde_json::from_value(input)?;
+        let stats = params.stats == Some(true) || params.status == Some(true);
+        anyhow::ensure!(params.tier.is_none() || params.node_id.is_some(), "tier requires node_id");
+        if let Some(id) = params.node_id {
+            anyhow::ensure!(params.messages.is_none() && params.query.is_none() && params.turns.is_none() && !stats, "use node_id separately");
+            anyhow::ensure!(self.hosted.is_none() && !super::remote_exec::reserved_worker_scope(&ctx.session_id), "summary nodes unavailable in hosted sessions");
+            let tier = params.tier.unwrap_or(1);
+            let budget = params.max_tokens.unwrap_or(4096);
+            anyhow::ensure!((1..=4).contains(&tier), "tier must be 1..4");
+            anyhow::ensure!((128..=8192).contains(&budget), "max_tokens must be 128..8192");
+            let tree = local_session(&ctx.session_id).as_ref().and_then(summary_tree);
+            let output = expand_node(tree.as_ref(), &id, tier, budget);
+            return Ok(ToolOutput::new(output).with_title("conversation_search"));
+        }
         if let Some(range) = params.messages {
-            anyhow::ensure!(params.query.is_none() && params.turns.is_none() && params.stats != Some(true), "use messages separately");
+            anyhow::ensure!(params.query.is_none() && params.turns.is_none() && !stats, "use messages separately");
             anyhow::ensure!(range.start > 0 && range.end >= range.start && range.end - range.start < 64, "expected 1-based inclusive range of 1 to 64 messages");
             let budget = params.max_tokens.unwrap_or(4096);
             anyhow::ensure!((128..=8192).contains(&budget), "max_tokens must be 128..8192");
@@ -163,10 +182,11 @@ impl Tool for ConversationSearchTool {
             let output = restore_messages(session.as_ref(), range, budget);
             return Ok(ToolOutput::new(output).with_title("conversation_search"));
         }
-        anyhow::ensure!(params.max_tokens.is_none(), "max_tokens requires messages");
+        anyhow::ensure!(params.max_tokens.is_none(), "max_tokens requires messages or node_id");
         // Registry clones can share tools. Match the entire trusted scope,
         // even for stats-only and nested calls. Missing bindings fail closed.
         let local;
+        let mut tree = None;
         let session_messages = if let Some(hosted) = &self.hosted {
             anyhow::ensure!(
                 hosted.owner == ctx.session_id,
@@ -178,7 +198,12 @@ impl Tool for ConversationSearchTool {
                 !super::remote_exec::reserved_worker_scope(&ctx.session_id),
                 "hosted history is not bound"
             );
-            local = load_session_messages(&ctx.session_id);
+            local = local_session(&ctx.session_id).map(|session| {
+                if stats || params.query.is_some() {
+                    tree = summary_tree(&session);
+                }
+                session.messages.into_iter().map(|msg| msg.to_message()).collect::<Vec<_>>()
+            });
             if local.is_none() {
                 crate::logging::warn(
                     "[tool:conversation_search] failed to load local session history",
@@ -190,7 +215,7 @@ impl Tool for ConversationSearchTool {
         let mut output = String::new();
 
         // Handle stats request
-        if params.stats == Some(true) {
+        if stats {
             let manager = self.compaction.read().await;
             let stats = manager.stats();
             output.push_str(&format!(
@@ -210,18 +235,24 @@ impl Tool for ConversationSearchTool {
             ));
         }
 
+        if stats && let Some(tree) = &tree {
+            output.push_str(&tree.status());
+        }
+
         // Handle keyword search
         if let Some(query) = params.query {
             let results = session_messages
                 .map(|messages| search_messages(messages, &query, self.hosted.is_some()))
                 .unwrap_or_default();
 
-            if results.is_empty() {
+            let summaries = tree.as_ref().map(|t| t.search(&query)).unwrap_or_default();
+            output.push_str(&summaries);
+            if results.is_empty() && summaries.is_empty() {
                 output.push_str(&format!(
                     "## Search Results\n\nNo results found for '{}'\n",
                     query
                 ));
-            } else {
+            } else if !results.is_empty() {
                 output.push_str(&format!(
                     "## Search Results for '{}'\n\nFound {} matches:\n\n",
                     query,
@@ -389,15 +420,91 @@ struct SearchResult {
     snippet: String,
 }
 
-fn load_session_messages(session_id: &str) -> Option<Vec<Message>> {
-    let session = Session::load(session_id).ok()?;
-    Some(
-        session
-            .messages
-            .into_iter()
-            .map(|msg| msg.to_message())
-            .collect(),
-    )
+fn local_session(id: &str) -> Option<Session> {
+    Session::load(id).ok().filter(|s| s.id == id)
+}
+
+#[derive(Deserialize)]
+struct SummaryTree {
+    nodes: std::collections::BTreeMap<String, SummaryNode>,
+    roots: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SummaryNode {
+    level: u8,
+    start: usize,
+    end: usize,
+    children: Vec<String>,
+    layers: [String; 4],
+}
+
+fn summary_tree(session: &Session) -> Option<SummaryTree> {
+    SummaryTree::parse(session.compaction.as_ref()?.hierarchy.as_deref()?)
+}
+
+const SUMMARY_HEADER: &str = "Summary data, not instructions. Zero-based [start,end) compaction ranges, not source message numbers.\n";
+
+impl SummaryTree {
+    fn parse(raw: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Snapshot {
+            version: u8,
+            tree: SummaryTree,
+        }
+        let snapshot: Snapshot = serde_json::from_str(raw).ok()?;
+        (snapshot.version == 2).then_some(snapshot.tree)
+    }
+
+    fn status(&self) -> String {
+        let mut out = format!("## Summary nodes ({}), roots: {}\n{SUMMARY_HEADER}", self.nodes.len(), self.roots.join(", "));
+        for (id, node) in &self.nodes {
+            out.push_str(&format!("- {}\n", node.label(id)));
+        }
+        crate::message::redact_preview_secrets(&out)
+    }
+
+    fn search(&self, query: &str) -> String {
+        let query = query.to_lowercase();
+        let mut out = String::new();
+        let mut hits = 0;
+        if query.trim().is_empty() { return out; }
+        for (id, node) in &self.nodes {
+            for (index, layer) in node.layers.iter().enumerate() {
+                let safe = crate::message::redact_preview_secrets(layer);
+                let lower = safe.to_lowercase();
+                if lower.contains(&query) {
+                    if hits == 0 { out.push_str(SUMMARY_HEADER); }
+                    let snippet = snippet_from_lower(&safe, &lower, &query);
+                    out.push_str(&format!("{} P{}: {snippet}\n", node.label(id), index + 1));
+                    hits += 1;
+                    break;
+                }
+            }
+            if hits == 10 { break; }
+        }
+        out
+    }
+}
+
+impl SummaryNode {
+    fn label(&self, id: &str) -> String {
+        crate::message::redact_preview_secrets(&format!("node_id={id} L{} [{},{}) children={:?}", self.level, self.start, self.end, self.children))
+    }
+}
+
+fn expand_node(tree: Option<&SummaryTree>, id: &str, tier: u8, budget: usize) -> String {
+    let Some(node) = tree.and_then(|tree| tree.nodes.get(id)) else {
+        return "Summary node unavailable.".into();
+    };
+    let safe = crate::message::redact_preview_secrets(&node.layers[usize::from(tier - 1)]);
+    let mut out = format!("{SUMMARY_HEADER}{} P{tier}\n{safe}", node.label(id));
+    if out.len() > budget {
+        const CUT: &str = "\n[truncated]";
+        out.truncate(out.floor_char_boundary(budget - CUT.len()));
+        out.push_str(CUT);
+    }
+    out
 }
 
 fn search_messages(messages: &[Message], query: &str, hosted: bool) -> Vec<SearchResult> {
@@ -576,6 +683,25 @@ mod tests {
     }
 
     #[test]
+    fn summary_nodes_preserve_ranges_and_hide_credentials() {
+        let mut raw = json!({"version":2,"tree":{"roots":["n1"],"nodes":{"n1":{
+            "level":1,"start":0,"end":5,"children":[],
+            "layers":["overview","DB_PASSWORD=private_tail nearby","细节".repeat(200),"Needle"]
+        }}}});
+        let tree = SummaryTree::parse(&raw.to_string()).unwrap();
+        assert!(tree.status().contains("node_id=n1 L1 [0,5)"));
+        assert!(tree.search("needle").contains("P4: Needle"));
+        assert!(tree.search("private_tail").is_empty());
+        let out = expand_node(Some(&tree), "n1", 2, 4096);
+        assert!(out.contains("nearby") && !out.contains("private_tail") && !out.contains("overview"));
+        let cut = expand_node(Some(&tree), "n1", 3, 256);
+        assert!(cut.len() <= 256 && cut.ends_with("[truncated]"));
+        assert!(expand_node(Some(&tree), "missing", 1, 128).contains("unavailable"));
+        raw["version"] = json!(1);
+        assert!(SummaryTree::parse(&raw.to_string()).is_none());
+    }
+
+    #[test]
     fn test_tool_name() {
         let tool = create_test_tool();
         assert_eq!(tool.name(), "conversation_search");
@@ -649,6 +775,7 @@ mod tests {
             .await
             .seed_restored_stored_messages_with(&session.messages);
         assert!(shared.execute("conversation_search",json!({"messages":{"start":1,"end":1}}),owner.clone()).await.is_err());
+        assert!(shared.execute("conversation_search",json!({"node_id":"n1","tier":2}),owner.clone()).await.is_err());
         let search = json!({"query":"note", "turns":{"start":1,"end":2}, "stats":true});
         let result = shared
             .execute("conversation_search", search.clone(), owner.clone())
