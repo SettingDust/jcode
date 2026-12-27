@@ -89,18 +89,19 @@ pub(crate) fn copy_pane_drag_point(
 
     let last_visible_point = || {
         let mut last_visible_line = last_visible_line;
-        let mut text = snapshot.wrapped_plain_line(last_visible_line)?;
+        let mut text = snapshot.wrapped_plain_line(last_visible_line);
         while pane == crate::tui::CopySelectionPane::Chat
             && last_visible_line > first_visible_line
-            && text.is_empty()
+            && text.as_deref() == Some("")
         {
             last_visible_line -= 1;
-            text = snapshot.wrapped_plain_line(last_visible_line)?;
+            text = snapshot.wrapped_plain_line(last_visible_line);
         }
+        let column = text.map_or(0, |text| line_display_width(&text));
         Some(crate::tui::CopySelectionPoint {
             pane,
             abs_line: last_visible_line,
-            column: line_display_width(&text),
+            column,
         })
     };
 

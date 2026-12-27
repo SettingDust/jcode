@@ -5,7 +5,7 @@ pub(crate) mod hashline;
 pub mod codemode_preview;
 pub mod ambient;
 mod apply_patch;
-mod bash;
+pub(crate) mod bash;
 #[cfg(windows)]
 pub use bash::fastsh_path;
 mod batch;
@@ -76,12 +76,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// Subcalls in a batch run on the foreground task. Script hosts must capture
-// this observer explicitly. Never propagate the gateway's full task locals.
-pub(crate) type ReceiptReporter = Arc<dyn Fn(&anyhow::Error) + Send + Sync>;
-tokio::task_local! {
-    pub(crate) static FOREGROUND_RECEIPTS: Option<ReceiptReporter>;
-}
+mod foreground_receipts;
+pub(crate) use foreground_receipts::{FOREGROUND_RECEIPTS, ReceiptReporter};
 
 #[path = "name_policy.rs"]
 mod name_policy;
@@ -134,9 +130,16 @@ struct SessionToolPolicy {
     owner: Option<u64>,
 }
 
-static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =
+type SessionPolicies = HashMap<String, SessionToolPolicy>;
+static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<SessionPolicies>> =
     LazyLock::new(|| StdRwLock::new(HashMap::new()));
 static NEXT_SESSION_TOOL_POLICY_OWNER: AtomicU64 = AtomicU64::new(1);
+
+fn session_policies_mut() -> std::sync::RwLockWriteGuard<'static, SessionPolicies> {
+    SESSION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Removes an Agent-owned policy when that Agent actually leaves memory.
 ///
@@ -149,9 +152,7 @@ pub(crate) struct SessionToolPolicyRegistration {
 
 impl Drop for SessionToolPolicyRegistration {
     fn drop(&mut self) {
-        let mut policies = SESSION_TOOL_POLICIES
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut policies = session_policies_mut();
         if policies
             .get(&self.session_id)
             .is_some_and(|policy| policy.owner == Some(self.owner))
@@ -168,9 +169,7 @@ pub(crate) fn register_session_tool_policy(
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
     let owner = NEXT_SESSION_TOOL_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut policies = session_policies_mut();
     policies.insert(
         session_id.to_string(),
         SessionToolPolicy {
@@ -192,10 +191,7 @@ pub(crate) fn set_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.insert(
+    session_policies_mut().insert(
         session_id.to_string(),
         SessionToolPolicy {
             creation_ceiling: None,
@@ -208,18 +204,11 @@ pub(crate) fn set_session_tool_policy(
 
 #[cfg(test)]
 pub(crate) fn clear_session_tool_policy(session_id: &str) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.remove(session_id);
+    session_policies_mut().remove(session_id);
 }
 
 pub(crate) fn install_creation_ceiling(session_id: &str, names: Option<&[String]>) {
-    if let Some(policy) = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(session_id)
-    {
+    if let Some(policy) = session_policies_mut().get_mut(session_id) {
         policy.creation_ceiling = names.map(|names| names.iter().cloned().collect());
     }
 }
@@ -239,9 +228,7 @@ pub(crate) fn restrict_swarm_child(parent: &str, child: &str) -> Result<()> {
     let Some(source) = session_tool_policy(parent) else {
         return Ok(());
     };
-    let mut map = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut map = session_policies_mut();
     let dest = map
         .get_mut(child)
         .ok_or_else(|| anyhow::anyhow!("missing worker policy"))?;
@@ -808,6 +795,20 @@ impl Registry {
         }
     }
 
+    fn check_builtin_policy(&self, session: &str, name: &str) -> Result<()> {
+        if let Some(policy) = session_tool_policy(session) {
+            if let Some(allowed) = policy.allowed_tools.as_ref()
+                && !self.tool_is_allowed(allowed, name)
+            {
+                anyhow::bail!("Tool '{}' is not allowed", name);
+            }
+            if self.tool_is_disabled(&policy.disabled_tools, name) {
+                anyhow::bail!("Tool '{}' is disabled", name);
+            }
+        }
+        Ok(())
+    }
+
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let _runtime_activity =
@@ -863,15 +864,8 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        if !is_custom && let Some(policy) = session_tool_policy(&ctx.session_id) {
-            if let Some(allowed) = policy.allowed_tools.as_ref()
-                && !self.tool_is_allowed(allowed, resolved_name)
-            {
-                return Err(anyhow::anyhow!("Tool '{}' is not allowed", resolved_name));
-            }
-            if self.tool_is_disabled(&policy.disabled_tools, resolved_name) {
-                return Err(anyhow::anyhow!("Tool '{}' is disabled", resolved_name));
-            }
+        if !is_custom {
+            self.check_builtin_policy(&ctx.session_id, resolved_name)?;
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
@@ -957,19 +951,16 @@ impl Registry {
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
         let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
-            remote_exec::execute(resolved_name, input.clone(), &ctx).await
+            remote_exec::execute_registered(self, resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
         // A compound caller may still be draining siblings when Stop arrives.
         if let Err(error) = &result
             && error.is::<remote_exec::UnknownToolOutcome>()
+            && let Some(report) = foreground_receipts::current()
         {
-            let _ = FOREGROUND_RECEIPTS.try_with(|report| {
-                if let Some(report) = report {
-                    report(error);
-                }
-            });
+            report(error);
         }
         let latency_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
