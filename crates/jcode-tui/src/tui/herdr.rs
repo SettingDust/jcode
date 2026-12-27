@@ -232,11 +232,38 @@ pub(super) fn show_title() -> bool {
 }
 
 pub(super) fn active() -> bool {
-    reporter().is_some()
+    core_terminal() || reporter().is_some()
+}
+
+// Herdr App runs on hc, a separate runtime from Herdr TUI. Only the
+// interactive client can address its own terminal via OSC 7501.
+pub(super) fn core_terminal() -> bool {
+    static CORE: OnceLock<bool> = OnceLock::new();
+    *CORE.get_or_init(|| {
+        use std::io::IsTerminal;
+        jcode_env::var("HC_TERMINAL_ID").is_ok_and(|id| !id.trim().is_empty())
+            && std::io::stdout().is_terminal()
+            && reporter().is_none()
+    })
+}
+
+static CORE_REPORTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn report_core(state: AgentState) -> bool {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let sent = write!(out, "\x1b]7501;state={}:app=jcode\x1b\\", state.as_str())
+        .and_then(|_| out.flush())
+        .is_ok();
+    if sent {
+        CORE_REPORTED.store(true, Ordering::Relaxed);
+    }
+    sent
 }
 
 pub(super) fn connected() -> bool {
-    reporter().is_some_and(|r| r.connected.load(Ordering::Relaxed))
+    CORE_REPORTED.load(Ordering::Relaxed)
+        || reporter().is_some_and(|r| r.connected.load(Ordering::Relaxed))
 }
 
 pub(super) fn sync(state: AgentState, id: &str, display: Display) {
@@ -269,6 +296,13 @@ pub(super) fn sync(state: AgentState, id: &str, display: Display) {
 
 /// Only quit releases ownership. Serialize cleanup after any in-flight report.
 pub fn release() {
+    if CORE_REPORTED.swap(false, Ordering::Relaxed) {
+        // PowerShell does not automatically clear status when the shell resumes.
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(b"\x1b]7501;state=clear\x1b\\").and_then(|_| out.flush());
+        return;
+    }
     let Some(Some(r)) = REPORTER.get() else {
         return;
     };

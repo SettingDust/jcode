@@ -125,9 +125,16 @@ impl App {
             .last_herdr
             .as_ref()
             .is_some_and(|(at, last, session)| {
-                *last == state && session == id && at.elapsed() < Duration::from_secs(1)
+                *last == state && session == id
+                    && (herdr::core_terminal() || at.elapsed() < Duration::from_secs(1))
             })
         {
+            return;
+        }
+        if herdr::core_terminal() {
+            if herdr::report_core(state) {
+                title.last_herdr = Some((Instant::now(), state, id.into()));
+            }
             return;
         }
         let activity = match &self.status {
@@ -241,7 +248,14 @@ impl App {
         if active && work.is_some() {
             state.last_work = work;
         }
-        let title = title_with_metrics(&state.base, self.display_edit_line_counts, work, active);
+        let title = if herdr::core_terminal() {
+            if !herdr::show_title() {
+                return;
+            }
+            state.base.clone()
+        } else {
+            title_with_metrics(&state.base, self.display_edit_line_counts, work, active)
+        };
         if state.last_sent != title
             && crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(&title)).is_ok()
         {
