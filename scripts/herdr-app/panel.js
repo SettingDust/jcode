@@ -44,7 +44,7 @@ export default class Panel extends View {
       if (current()?.address !== id) return;
       if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
         this.scroll = ScrollHandle.new();
-        if (this.selection) this.selection.page = null;
+        if (this.selection) { this.selection.page = null; this.selection.entry = null; }
         const session = data?.context?.session;
         this.selection = this.sessions.get(session) || {};
         if (session) {

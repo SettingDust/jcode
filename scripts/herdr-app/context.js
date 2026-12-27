@@ -75,25 +75,67 @@ function portions(items, floor=0) {
   });
 }
 
-function blockDetails(t,source,item,total,step) {
-  const [label,color]=palette[source.id];
-  const name=itemName(item), share=item.tokens/source.tokens;
+function readableBlock(source,item) {
+  return source.id==='results' || source.id==='chat' || (source.id==='tools' && item.label==='Tool calls');
+}
+
+// Keep one explicitly requested entry in memory. Late responses cannot replace a new selection.
+function loadEntry(cx,ctx,state,source,item,index=0,range=null,offset=0,previous=[]) {
+  const entry={loading:true,source:source.id,key:key(item),index,offset,previous};
+  state.entry=entry;
+  cx.spawn(async cx=>{
+    try {
+      const args=['session','context-entry',ctx.session,source.id,item.label,'--index',String(index),'--offset',String(offset)];
+      if(range)args.push('--range',range);
+      const result=await exec(`${home()}/.local/bin/jcode.exe`,args,{timeout:15000});
+      if(result.code!==0)throw Error();
+      Object.assign(entry,JSON.parse(result.stdout));
+    } catch {
+      entry.error='无法读取这条记录，请刷新后重试。';
+    }
+    entry.loading=false;
+    if(state.entry===entry)cx.notify();
+  });
+}
+
+function blockDetails(t,ctx,state,source,item,step) {
+  const color=palette[source.id][1];
+  const name=itemName(item);
   const title=h_flex().items_center().gap(7).h(24)
     .child(div().h(16).w(3).rounded(1).bg(color))
     .child(text(name,t.foreground,14).font_semibold().min_w(0).flex_1().truncate().id('ctx-name').tooltip(name))
-    .child(text(`≈ ${item.tokens} token`,color,12).font_medium());
+    .child(text(`≈ ${amount(item.tokens)} token`,t.muted,11));
   if(source.items.length>1) {
     for(const [delta,icon,hint] of [[-1,'‹','上一块'],[1,'›','下一块']]) {
       title.child(button(text(icon,t.muted,17).px(5).rounded(4).hover(e=>e.bg(t.hover)),
-        `step-${delta}`,()=>step(delta)).tooltip(hint));
+        `step-${delta}`,cx=>step(cx,delta)).tooltip(hint));
     }
   }
   const box=v_flex().gap(8).pt(10).pb(12).flex_none().child(title);
-  if(item.count>0)box.child(pair(text(`${item.count} 条结果`,t.muted),
-    text(`平均每次 ≈ ${Math.round(item.tokens/item.count)} token`,t.foreground)));
-  box.child(pair(text(`占${label} ${pct(share)}`,t.muted,11),text(`占全部来源 ${pct(item.tokens/total)}`,t.muted,11)))
-    .child(div().h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(pct(share,4)).bg(color)));
-  return box;
+  if(!readableBlock(source,item))return box.child(text('此项仅有用量统计，没有保存可读取的正文。',t.muted));
+  const link=(label,id,fn)=>button(text(label,color,12).py(3).hover(e=>e.text_color(t.foreground)),id,fn);
+  const refresh=cx=>loadEntry(cx,ctx,state,source,item);
+  const entry=state.entry;
+  if(!entry || entry.key!==key(item) || entry.source!==source.id) {
+    return box.child(link(item.count?`查看 ${item.count} 条结果  ›`:'查看正文  ›','open',refresh));
+  }
+  if(entry.loading)return box.child(text('正在读取…',t.muted));
+  if(entry.error || !entry.message)return box.child(text(entry.error || '当前范围内没有已保存的可见内容。',t.muted))
+    .child(link('刷新','retry',refresh));
+  const {index,count,range,previous,next}=entry;
+  const nav=h_flex().items_center().gap(10)
+    .child(text(`消息 ${entry.message} · ${index+1}/${count}`,t.muted,11).flex_1().truncate());
+  if(index>0)nav.child(link('较新','newer',cx=>loadEntry(cx,ctx,state,source,item,index-1,range)));
+  if(index+1<count)nav.child(link('较早','older',cx=>loadEntry(cx,ctx,state,source,item,index+1,range)));
+  nav.child(link('刷新','refresh',refresh));
+  box.child(nav).child(rule(t));
+  if(next || previous.length) {
+    const pages=h_flex().items_center().gap(12).child(text(`第 ${previous.length+1} 段`,t.muted,11).flex_1());
+    if(previous.length)pages.child(link('上一段','prev',cx=>loadEntry(cx,ctx,state,source,item,index,range,previous.at(-1),previous.slice(0,-1))));
+    if(next)pages.child(link('下一段','next',cx=>loadEntry(cx,ctx,state,source,item,index,range,next,[...previous,entry.offset||0])));
+    box.child(pages);
+  }
+  return box.child(text(entry.text || '（空内容）',t.foreground).w_full().min_w(0));
 }
 
 function summary(t, item, ctx, state) {
@@ -213,9 +255,10 @@ function detail(t,ctx,state,source,total) {
   if(!items.length)return box.child(text('暂无可展开的明细',t.muted));
   const ordered=[...items].sort((a,b)=>b.tokens-a.tokens);
   const chosen=ordered.find(item=>key(item)===state.selected) || ordered[0];
-  function focusItem(item) {
+  function focusItem(cx,item) {
     state.page=null; state.full=false;
     state.selected=key(item);
+    if(!history && readableBlock(source,item))loadEntry(cx,ctx,state,source,item);
     state.expanded=true;
   }
   if(history && state.chronological) {
@@ -225,7 +268,7 @@ function detail(t,ctx,state,source,total) {
       const row=v_flex().p(7).rounded(5).gap(4).hover(e=>e.bg(t.hover)).when(on,e=>e.bg(`${color}18`))
         .child(text(itemName(item),on?color:t.foreground).truncate())
         .child(pair(text(`消息 ${item.label}`,t.muted,11),text(`${item.tokens} token`,t.muted,11)));
-      box.child(button(row,`history-${i}`,()=>{if(on)state.expanded=!state.expanded;else focusItem(item);}));
+      box.child(button(row,`history-${i}`,cx=>{if(on)state.expanded=!state.expanded;else focusItem(cx,item);}));
       if (on && state.expanded) box.child(summary(t,item,ctx,state).pb(12));
       box.child(rule(t));
     }
@@ -234,13 +277,13 @@ function detail(t,ctx,state,source,total) {
   const height=history?224:274;
   const map=div().relative().w_full().h(height).flex_none();
   for(const [i,rect] of layout(ordered).entries()) {
-    map.child(button(tile(t,rect,color,rect.item===chosen,history,height),`tile-${i}`,()=>focusItem(rect.item)));
+    map.child(button(tile(t,rect,color,rect.item===chosen,history,height),`tile-${i}`,cx=>focusItem(cx,rect.item)));
   }
   box.child(map).child(div().h(12)).child(rule(t));
   if(history)return box.child(summary(t,chosen,ctx,state).pb(18));
-  return box.child(blockDetails(t,source,chosen,total,delta=>{
+  return box.child(blockDetails(t,ctx,state,source,chosen,(cx,delta)=>{
     const next=(ordered.indexOf(chosen)+delta+ordered.length)%ordered.length;
-    focusItem(ordered[next]);
+    focusItem(cx,ordered[next]);
   }));
 }
 
@@ -252,7 +295,7 @@ function usage(t,data,state) {
   if(!sources.length)return box.child(text(ctx?'等待上下文统计…':'等待新版 Jcode 上报上下文组成',t.muted).py(16));
   const source=sources.find(s=>s.id===state.source)||sources[0], total=sum(sources);
   function select(s) {
-    if(s!==source)Object.assign(state,{source:s.id,selected:null,page:null,full:false,expanded:false,chronological:false});
+    if(s!==source)Object.assign(state,{source:s.id,selected:null,page:null,entry:null,full:false,expanded:false,chronological:false});
   }
   const strip=h_flex().h(9).flex_none().w_full().overflow_hidden();
   let row;
