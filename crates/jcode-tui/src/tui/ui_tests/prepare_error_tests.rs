@@ -181,7 +181,7 @@ fn restored_batch_without_input_recovers_child_causes_and_copy_badge() {
     assert!(rows.iter().any(|r| r.contains("✗ bash")), "{rows:?}");
     assert!(
         rows.iter()
-            .any(|r| r.contains("╰─cat: f: Permission denied")),
+            .any(|r| r.contains("│   cat: f: Permission denied")),
         "{rows:?}"
     );
     assert!(rows.iter().any(|r| r.contains("✓ bash")), "{rows:?}");
@@ -206,11 +206,11 @@ fn restored_batch_placeholder_does_not_turn_clipped_shell_output_green() {
     let body = prepare::prepare_body(&state, 90, false);
     let rows = wrapped_row_texts(&body).join("\n");
     assert!(
-        rows.contains("⚠ batch") && rows.contains("? bash"),
+        rows.contains("╭─ ⚠ batch") && rows.contains("? bash"),
         "{rows}"
     );
     assert!(
-        rows.contains("✗ read") && rows.contains("╰─file not found"),
+        rows.contains("✗ read") && rows.contains("│   file not found"),
         "{rows}"
     );
     assert_eq!(body.copy_targets[0].content.as_ref(), raw);
@@ -236,7 +236,7 @@ fn partial_batch_shows_the_outer_error_and_known_sibling_receipts() {
     assert!(rows.contains("Do not repeat the batch"), "{rows}");
     assert!(rows.contains("✓ read") && rows.contains("✗ edit"), "{rows}");
     assert!(
-        rows.contains("╰─Tool outcome unknown: disconnected"),
+        rows.contains("│   Tool outcome unknown: disconnected"),
         "{rows}"
     );
     assert_eq!(body.copy_targets.len(), 1);

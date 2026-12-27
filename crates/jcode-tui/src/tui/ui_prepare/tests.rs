@@ -549,3 +549,18 @@ fn user_prompt_frame_preserves_wrapped_source_and_copy_offsets() {
         ["", "中文测试 abcdefghijklmnop", "next", ""]
     );
 }
+
+#[test]
+fn batch_title_keeps_copy_offsets_and_border_width() {
+    let mut acc = BodyAcc::default();
+    let title = "✓ batch · 检查 · 3 calls · 888ms, 303 tok";
+    acc.push_auto(Line::from(title));
+    acc.push_auto(Line::from("✓ read"));
+    acc.push_blank();
+    acc.frames.push((0..3, Style::default(), ""));
+    let prepared = acc.wrap(64);
+    assert_eq!(prepared.wrapped_lines.len(), 3);
+    assert!(prepared.wrapped_lines.iter().all(|row| row.width() == 62));
+    assert_eq!(prepared.wrapped_copy_offsets[..2], [3, 2]);
+    assert_eq!(prepared.raw_plain_lines.as_slice(), [title, "✓ read", ""]);
+}

@@ -4351,6 +4351,10 @@ fn inline_diff_header(
 }
 
 fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {
+    failure_line_with_prefix(summary, width, &format!("{}╰─", " ".repeat(indent)))
+}
+
+fn failure_line_with_prefix(summary: &str, width: usize, prefix: &str) -> Line<'static> {
     // Normalize only the preview. Strip controls before matching credentials
     // and redact before clipping so neither half of a token can leak.
     let mut summary = strip_ansi_escape_sequences(summary);
@@ -4362,10 +4366,10 @@ fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'sta
     let summary = crate::message::redact_preview_secrets(&summary);
     // Preserve the cause after long paths, not just the directory prefix.
     let summary =
-        jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
+        jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(prefix.chars().count()));
     super::truncate_line_with_ellipsis_to_width(
         &Line::from(Span::styled(
-            format!("{}╰─{}", " ".repeat(indent), summary),
+            format!("{prefix}{summary}"),
             Style::default().fg(dim_color()),
         )),
         width,

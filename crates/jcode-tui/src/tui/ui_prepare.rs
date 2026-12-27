@@ -2483,6 +2483,16 @@ fn wrap_framed_lines(
                     } else {
                         ("╰", "╯")
                     };
+                    // Batch summaries are already width-budgeted, styled tool rows.
+                    // Keep their raw text and map only the leading border as a gutter.
+                    if orig_idx == range.start && label.is_empty() && row.width() > 0 {
+                        let fill = user_width.saturating_sub(row.width() + 5);
+                        row.spans.insert(0, Span::styled("╭─ ", *style));
+                        row.spans.push(Span::styled(format!(" {}╮", "─".repeat(fill)), *style));
+                        row.alignment = Some(ratatui::layout::Alignment::Left);
+                        wrapped_copy_offsets[wrapped_idx + n] += 3;
+                        continue;
+                    }
                     let title = if orig_idx == range.start && !label.is_empty() {
                         format!("─ {label} ")
                     } else {

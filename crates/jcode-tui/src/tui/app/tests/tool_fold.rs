@@ -184,12 +184,22 @@ fn tool_fold_frame_opens_group_then_result() {
     let tc = batch.tool_data.as_mut().unwrap();
     tc.name = "batch".into();
     tc.input = serde_json::json!({"tool_calls":[{"tool":"read","parameters":{"file_path":"foo.rs"},"intent":"Inspect fixture"},{"tool":"edit","parameters":{"file_path":"foo.rs","old_string":"oldToken","new_string":"newToken"}}]});
+    tc.intent = Some("检查构建最终阶段".into());
+    batch.duration_secs = Some(0.888);
     batch.content="--- [1] read ---\nfoo\n\n--- [2] edit ---\nEdited foo.rs\n\nCompleted: 2 succeeded, 0 failed".into();
     app.display_messages = vec![result("left"), batch, result("right")];
     app.bump_display_messages_version();
     let view = render_and_snap(&app, &mut terminal);
     assert!(
-        view.contains("Batch")
+        view.lines().any(|line| {
+            line.replace(' ', "").contains("╭─✓batch·检查构建最终阶段·2calls")
+                && line.contains("888ms")
+                && line.contains("tok")
+                && line.contains('╮')
+        })
+            && view.replace(' ', "").matches("检查构建最终阶段").count() == 1
+            && !view.contains("├─ ✓")
+            && !view.contains("╰─ ")
             && view.contains("Inspect fixture")
             && view.contains("newToken")
             && !view.contains("--- [1]"),

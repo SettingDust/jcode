@@ -207,21 +207,18 @@ pub(super) fn render_message_into(
         }
         "tool" => {
             let msg = native.as_ref().unwrap_or(msg);
-            let batch = msg
-                .tool_data
-                .as_ref()
+            // Both copy targets and the header need the raw output status. A
+            // cache miss should not scan the entire result a second time.
+            let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
+            let failed = status.failed();
+            // Restored batches can retain only the numbered receipt and footer.
+            let batch = status.counts.is_some() || msg.tool_data.as_ref()
                 .is_some_and(|tc| tools_ui::canonical_tool_name(&tc.name) == "batch");
             let framed = width >= 20
-                && msg
-                    .tool_data
-                    .as_ref()
-                    .is_some_and(|tc| batch || tools_ui::is_edit_tool_name(&tc.name))
-                && msg
-                    .tool_data
-                    .as_ref()
-                    .is_none_or(|tc| !ctx.anchored_images.by_tool.contains_key(&tc.id));
+                && (batch || msg.tool_data.as_ref().is_some_and(|tc| tools_ui::is_edit_tool_name(&tc.name)))
+                && msg.tool_data.as_ref().is_none_or(|tc| !ctx.anchored_images.by_tool.contains_key(&tc.id));
             let start = acc.lines.len();
-            if framed {
+            if framed && !batch {
                 acc.push_blank();
             }
             let width = if framed {
@@ -230,10 +227,6 @@ pub(super) fn render_message_into(
                 width
             };
             let tool_start_line = acc.lines.len();
-            // Both copy targets and the header need the raw output status. A
-            // cache miss should not scan the entire result a second time.
-            let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
-            let failed = status.failed();
             let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
                 messages::render_tool_message_with_status(msg, width, mode, &status)
             });
@@ -243,7 +236,7 @@ pub(super) fn render_message_into(
                         !ctx.anchored_images.by_tool.contains_key(&tc.id)
                             && ((!batch && failed)
                                 || tools_ui::is_edit_tool_name(&tc.name)
-                                || (batch && native.is_some()))
+                                || (batch && !framed && native.is_some()))
                     })
                     && cached.len() > 1,
             );
@@ -324,7 +317,7 @@ pub(super) fn render_message_into(
                 acc.frames.push((
                     start..acc.lines.len(),
                     Style::default().fg(dim_color()),
-                    if batch { " Batch" } else { " Edit" },
+                    if batch { "" } else { " Edit" },
                 ));
             }
         }

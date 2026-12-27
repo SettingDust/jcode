@@ -3405,21 +3405,18 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
     };
     let lines = render_tool_message(&msg, 140, crate::config::DiffDisplayMode::Off);
     assert_eq!(lines.len(), 4);
-    assert_eq!(
-        extract_line_text(&lines[2]).find('╰').unwrap(),
-        extract_line_text(&lines[1]).split('✗').next().unwrap().chars().count()
-    );
+    assert!(lines.iter().all(|line| !extract_line_text(line).contains(['├','╰'])));
     assert!(extract_line_text(&lines[0]).contains("⚠ batch"));
     assert!(
         extract_line_text(&lines[1])
             .trim_start()
-            .starts_with("├─ ✗ read · Read 文件")
+            .starts_with("✗ read · Read 文件")
     );
     assert!(!extract_line_text(&lines[1]).contains("permission"));
     assert!(
         extract_line_text(&lines[2])
             .trim_start()
-            .starts_with("╰─permission denied")
+            .starts_with("permission denied")
     );
     assert!(
         lines[2]
@@ -3430,7 +3427,7 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
     assert!(
         extract_line_text(&lines[3])
             .trim_start()
-            .starts_with("╰─ ✓ bash · Check success")
+            .starts_with("✓ bash · Check success")
     );
     for width in [0, 1, 2, 8, 16, 32] {
         for line in render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off) {
@@ -3469,14 +3466,14 @@ fn compact_batch_distinguishes_source_from_real_shell_errors() {
     assert_eq!(rows.len(), 4, "{rows:?}");
     assert!(rows[1].contains("✓ bash"));
     assert!(rows[2].contains("✗ bash"));
-    assert_eq!(rows[3].trim(), "╰─no matches · exit 1");
+    assert_eq!(rows[3].trim(), "no matches · exit 1");
     msg.content = msg.content.replace(
         "Exit code: 1",
         "rg: missing.rs: No such file or directory\nExit code: 2",
     );
     assert_eq!(
         render(&msg)[3].trim(),
-        "╰─rg: missing.rs: No such file or directory"
+        "rg: missing.rs: No such file or directory"
     );
 }
 
@@ -3526,7 +3523,7 @@ fn render_tool_message_batch_level_failure_does_not_invent_successful_children()
     let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
     assert_eq!(lines.len(), 2);
     assert!(extract_line_text(&lines[0]).contains("✗ batch · Inspect sources"));
-    assert!(extract_line_text(&lines[1]).contains("╰─invalid tool_calls payload"));
+    assert!(extract_line_text(&lines[1]).contains("invalid tool_calls payload"));
 }
 
 #[test]

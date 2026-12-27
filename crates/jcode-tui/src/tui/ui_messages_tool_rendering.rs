@@ -211,7 +211,7 @@ pub(crate) fn render_tool_message_with_status(
         width as usize
     };
     let row_width = block_width.saturating_sub(1);
-    let token_suffix = tools_ui::tool_usage_suffix(
+    let mut token_suffix = tools_ui::tool_usage_suffix(
         token_badge.label,
         token_badge.color,
         msg.duration_secs,
@@ -230,7 +230,9 @@ pub(crate) fn render_tool_message_with_status(
     // The default compact row shows just the intent. Do not measure and
     // format a command, path or arguments only to discard them. The inline
     // diff also carries the path unless the edit failed.
-    let show_summary = (intent.is_none() || is_partial_batch || tools_ui::show_tool_call_details())
+    let show_summary = (intent.is_none()
+        || batch_counts.is_some()
+        || tools_ui::show_tool_call_details())
         && (!has_inline_diff || is_error);
     let summary = if !show_summary {
         String::new()
@@ -278,8 +280,27 @@ pub(crate) fn render_tool_message_with_status(
         }
     };
 
+    let status_prefix = if display_name == "batch" {
+        format!("{icon} ")
+    } else {
+        format!("  {icon} ")
+    };
+    // Keep the count beside timing when a long intent has to be shortened.
+    let summary = if batch_counts.is_some()
+        && intent.is_some()
+        && status_prefix.width() + display_name.width() + summary.width() + 3 + token_suffix.width()
+            <= row_width
+    {
+        token_suffix.spans.insert(
+            0,
+            Span::styled(format!(" · {summary}"), Style::default().fg(dim_color())),
+        );
+        String::new()
+    } else {
+        summary
+    };
     let mut tool_line = vec![
-        Span::styled(format!("  {} ", icon), Style::default().fg(icon_color)),
+        Span::styled(status_prefix, Style::default().fg(icon_color)),
         Span::styled(display_name, Style::default().fg(tool_color())),
     ];
     if let Some(intent) = intent {
@@ -330,7 +351,11 @@ pub(crate) fn render_tool_message_with_status(
         }
     }
     if let Some(reason) = status.failure.as_deref() {
-        lines.push(compact_failure_line(reason, row_width, 2));
+        lines.push(if tools_ui::canonical_tool_name(&tc.name) == "batch" {
+            failure_line_with_prefix(reason, row_width, "  ")
+        } else {
+            compact_failure_line(reason, row_width, 2)
+        });
         // A partial batch has both an outer warning and usable child receipts.
         if status.children.is_empty() {
             if centered {
@@ -411,7 +436,7 @@ pub(crate) fn render_tool_message_with_status(
         let all_failed = batch_counts.is_some_and(|counts| {
             counts.failed > 0 && counts.succeeded == 0 && counts.total() == status.children.len()
         });
-        for (index, child) in status.children.iter().enumerate() {
+        for child in &status.children {
             let params = tools_ui::batch_subcall_params(child.input);
             let intent = tools_ui::batch_subcall_intent(child.input, &params);
 
@@ -444,16 +469,8 @@ pub(crate) fn render_tool_message_with_status(
                 Some(row_width),
                 sub_result,
             );
-            if row_width >= 12
-                && let Some(prefix) = row.spans.first_mut()
-                && prefix.content.starts_with("    ")
-            {
-                let branch = if index + 1 == status.children.len() {
-                    " ╰─ "
-                } else {
-                    " ├─ "
-                };
-                prefix.content = format!("{branch}{}", &prefix.content[4..]).into();
+            if let Some(status) = row.spans.first_mut() {
+                status.content = status.content.trim_start().to_owned().into();
             }
             lines.push(row);
             if !sub_errored
@@ -480,10 +497,10 @@ pub(crate) fn render_tool_message_with_status(
             }
 
             if sub_errored {
-                lines.push(compact_failure_line(
+                lines.push(failure_line_with_prefix(
                     failure.unwrap_or("Batch did not return a diagnostic for this call"),
                     row_width,
-                    4,
+                    "  ",
                 ));
                 continue;
             }
