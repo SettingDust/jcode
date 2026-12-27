@@ -387,7 +387,15 @@ impl App {
                     return true;
                 };
                 let model = if matches!(self.journal.model.as_str(), "" | "local") {
-                    self.provider_model()
+                    if self.is_remote {
+                        let Some(model) = self.effective_remote_provider_model() else {
+                            self.set_status_notice("Waiting for the session model");
+                            return true;
+                        };
+                        model
+                    } else {
+                        self.provider_model()
+                    }
                 } else {
                     self.journal.model.clone()
                 };
