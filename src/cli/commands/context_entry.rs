@@ -13,7 +13,7 @@ fn arguments(name: &str, input: &Value) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
 }
 
-pub(super) fn run(
+pub(in crate::cli) fn run(
     id: &str,
     source: &str,
     label: &str,
