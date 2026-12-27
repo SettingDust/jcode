@@ -160,22 +160,23 @@ fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
     assert!(app.update_mouse_hover(2, row));
     assert!(!app.update_mouse_hover(4, row));
     terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
-    for x in [0, 1, 3, 5, 6, 7, 8] {
-        assert_eq!(
-            terminal.backend().buffer()[(x, row)]
-                .modifier
-                .contains(Modifier::REVERSED),
-            x < 6
-        );
+    let hovered = terminal.backend().buffer();
+    for x in [0, 5] {
+        assert_eq!(hovered[(x, row)].symbol(), " ");
     }
+    for x in [1, 3] {
+        let cell = &hovered[(x, row)];
+        assert_eq!(cell.symbol(), original[(x, row)].symbol());
+        assert_ne!(cell.fg, original[(x, row)].fg);
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        assert!(!cell.modifier.contains(Modifier::REVERSED));
+    }
+    assert_eq!(hovered[(7, row)], original[(7, row)]);
     assert!(app.update_mouse_hover(8, row));
     terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
     assert_eq!(terminal.backend().buffer()[(1, row)], original[(1, row)]);
-    assert!(
-        terminal.backend().buffer()[(8, row)]
-            .modifier
-            .contains(Modifier::REVERSED)
-    );
+    assert_eq!(terminal.backend().buffer()[(0, row)].symbol(), "[");
+    assert_eq!(terminal.backend().buffer()[(7, row)].symbol(), " ");
     assert!(app.update_mouse_hover(6, row));
     terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
     assert_eq!(terminal.backend().buffer()[(8, row)], original[(8, row)]);

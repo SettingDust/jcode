@@ -64,38 +64,54 @@ impl QuickPhraseBar {
                 area.right()
                     .saturating_sub(x.saturating_add(if paging { 5 } else { 0 }));
             let label = phrase.label.trim().replace(char::is_control, " ");
-            let mut line = Line::styled(format!("[{label}]"), style);
-            if line.width() > usize::from(available) {
+            let mut line = Line::from(label);
+            if line.width() + 2 > usize::from(available) {
                 if x != area.x {
                     next = Some(index);
                     break;
                 }
-                line = truncate_line_with_ellipsis_to_width(&line, usize::from(available));
+                line = truncate_line_with_ellipsis_to_width(
+                    &line,
+                    usize::from(available.saturating_sub(2)),
+                );
             }
-            let rect = Rect::new(x, area.y, line.width() as u16, 1);
-            frame.render_widget(line, rect);
+            let rect = Rect::new(x, area.y, line.width() as u16 + 2, 1);
+            self.draw_button(frame, rect, line, style);
             targets.push((rect, Action::Phrase(&phrase.text)));
             x = rect.right().saturating_add(1);
         }
         if next.is_some() || self.start.get() > 0 {
             let rect = Rect::new(area.right() - 4, area.y, 4, 1);
-            frame.render_widget(
-                Line::styled(if next.is_some() { "[>>]" } else { "[<<]" }, style),
-                rect,
-            );
+            let label = if next.is_some() { ">>" } else { "<<" };
+            self.draw_button(frame, rect, Line::from(label), style);
             targets.push((rect, Action::Page(next.unwrap_or(0))));
         }
-        if let Some(rect) = self.hovered.get() {
-            if targets.iter().any(|(target, _)| *target == rect) {
-                frame.buffer_mut().set_style(
-                    rect,
-                    Style::default().add_modifier(
-                        ratatui::style::Modifier::REVERSED | ratatui::style::Modifier::BOLD,
-                    ),
-                );
-            } else {
-                self.clear_hover();
-            }
+        if self
+            .hovered
+            .get()
+            .is_some_and(|rect| !targets.iter().any(|(target, _)| *target == rect))
+        {
+            self.clear_hover();
         }
+    }
+
+    fn draw_button(&self, frame: &mut Frame, rect: Rect, mut label: Line<'_>, style: Style) {
+        // Reserve both bracket cells even on hover so adjacent targets never move.
+        let hovered = self.hovered.get() == Some(rect);
+        let (left, right, style) = if hovered {
+            let bright = input_ui::brighten_command_color(style.fg);
+            (
+                " ",
+                " ",
+                style
+                    .fg(bright)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            )
+        } else {
+            ("[", "]", style)
+        };
+        label.spans.insert(0, Span::raw(left));
+        label.spans.push(Span::raw(right));
+        frame.render_widget(label.style(style), rect);
     }
 }
