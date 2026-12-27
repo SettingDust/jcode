@@ -301,7 +301,11 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
     for phase in ["thinking", "streaming"] {
         card["worker_live"][parser]["phase"] = phase.into();
         assert!(app.receive_remote_todos(id.into(), card.to_string()));
-        let text = render_and_snap(&app, &mut terminal);
+        // TestBackend leaves an extra blank cell after a double-width emoji.
+        let text = render_and_snap(&app, &mut terminal)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for label in [
             "🦊 parser",
             "🐼 proofs",
@@ -384,7 +388,11 @@ fn gateway_lane_status_updates_timeline_and_clears_on_disconnect() {
             card["todos"][0]["status"] = task_status.into();
             assert!(app.receive_remote_todos(id.into(), card.to_string()));
         }
-        let text = render_and_snap(&app, &mut terminal);
+        // TestBackend leaves an extra blank cell after a double-width emoji.
+        let text = render_and_snap(&app, &mut terminal)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
             text.contains("Verify changes") && text.contains(label),
             "{status}: {text}"
