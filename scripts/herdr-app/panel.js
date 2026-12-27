@@ -55,12 +55,20 @@ export default class Panel extends View {
     const data = agent && agent.address === this.id ? this.data : null;
     const close = () => run('layout.hide', {id:'panel'});
     const title = data?.title || readable(agent?.title ?? '');
-    const head = h_flex().h(36).items_center().flex_none().gap(8)
+    const isContext = this.kind === 'Context';
+    const head = h_flex().h(isContext ? 40 : 36).items_center().flex_none().gap(8)
       .child(div().font_semibold().child(this.kind)).child(div().flex_1())
-      .when(Boolean(agent), el => el.child(div().text_size(11.5).text_color(t[agent.status] ?? t.muted).child(this.kind === 'Context' ? ({working:'●  工作中', idle:'●  空闲', done:'●  已完成', blocked:'●  等待中'}[agent.status] || agent.status) : agent.status)))
+      .when(Boolean(agent), el => {
+        const color=t[agent.status] ?? t.muted;
+        if (!isContext) return el.child(div().text_size(11.5).text_color(color).child(agent.status));
+        const status={working:'工作中', idle:'空闲', done:'已完成', blocked:'等待中'}[agent.status];
+        return el.child(h_flex().items_center().gap(6)
+          .child(div().size(6).rounded(3).bg(agent.status==='idle'?'#6DDBB8':color))
+          .child(div().text_size(11).text_color(t.muted).child(status || agent.status)));
+      })
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
-        .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).child('×'));
-    const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(5)
+        .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
+    const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)
       .overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
     if (!agent) content.child(caption(t, 'Select a local Jcode tab'));
     else if (!data) content.child(caption(t, 'Waiting for Jcode session data…'));

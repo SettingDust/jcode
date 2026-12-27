@@ -36,7 +36,7 @@ function fan(start, end, color, height, left=0, right=1) {
     lines.move_to(a,0).cubic_bezier_to(b,'100%',a,'48%',b,'52%');
   }
   return div().relative().w_full().h(height).flex_none().overflow_hidden()
-    .child(paint(shape, `${color}16`)).child(paint(lines.build(),`${color}62`));
+    .child(paint(shape, `${color}20`)).child(paint(lines.build(),`${color}72`));
 }
 
 function capacity(t, data) {
@@ -60,16 +60,23 @@ function capacity(t, data) {
         .child(paint(whole,Background.pattern_slash('#9399AB33',1,7))))
       .when(used <= .67, e=>e.child(text(used < .4 ? `${desc}  ·  ${remaining}` : remaining,t.foreground,11).truncate())));
   box.child(bar);
-  if (used && data.context?.sources?.length) box.child(fan(0,used,'#A0AABD',56));
+  if (used && data.context?.sources?.length) box.child(fan(0,used,'#A0AABD',58));
   return box;
 }
 
 function portions(items, floor=0) {
-  const total=sum(items), free=1-floor*items.length;
+  const total=sum(items);
+  // Keep relative widths unless a small card needs room for its label.
+  let free=1, weight=total;
+  for (const item of [...items].sort((a,b)=>a.tokens-b.tokens)) {
+    if (item.tokens*free/weight >= floor) break;
+    free-=floor;
+    weight-=item.tokens;
+  }
   let end=0;
   return items.map(item=>{
     const start=end;
-    end+=floor+free*item.tokens/total;
+    end+=Math.max(floor,free*item.tokens/weight);
     return {...item,start,end,width:end-start};
   });
 }
@@ -79,21 +86,22 @@ function compare(t, source, selected, sources, total) {
   const value=sum(selected), compareChat=source.id!=='chat';
   const other=sources.find(s=>s.id===(compareChat?'chat':'results'));
   const name=selected.map(i=>labels[i.label]||i.label).join(' + ');
-  const box=v_flex().pt(13).gap(10).flex_none().child(pair(text(name,t.foreground,14).font_semibold().id('ctx-selected').tooltip(name),
+  const box=v_flex().pt(12).gap(11).flex_none().child(pair(text(name,t.foreground,14).font_semibold().id('ctx-selected').tooltip(name),
     text(`占${label} ${pct(value/source.tokens)}`,color,11.5)));
   const max=Math.max(value,other?.tokens || 0);
   const bar=(title,n,c)=>h_flex().items_center().gap(5).h(18).child(text(title,t.muted,11.5).w(61).truncate())
     .child(div().flex_1().child(div().h(7).rounded(2).w(pct(n/max,4)).bg(c)))
-    .child(text(amount(n),t.foreground).w(44).text_right());
+    .child(text(amount(n),t.foreground,12).w(39).text_right());
   box.child(bar(source.id==='results'?'所选工具':'所选项',value,color));
-  let note=`所选项占已用上下文的 ${pct(value/total)}`;
+  const subject=['','所选项','两项合计','三项合计'][selected.length];
+  let note=`${subject}占来源总量的 ${pct(value/total)}`;
   if (other) {
     const ref=compareChat?'全部对话':'工具结果';
     box.child(bar(ref,other.tokens,palette[other.id][1]));
     const diff=value-other.tokens;
-    note+=diff===0 ? `，与${ref}相同` : `，比${ref}${diff>0?'多':'少'} ${amount(Math.abs(diff))} token`;
+    note+=diff===0 ? `，\n与${ref}相同` : `，\n比${ref}${diff>0?'多':'少'} ${amount(Math.abs(diff))} token`;
   }
-  return box.child(text(`${note}。`,t.muted).pt(3));
+  return box.child(text(`${note}。`,t.foreground,12).pt(1));
 }
 
 function summary(t, item, ctx, state) {
@@ -142,8 +150,8 @@ function detail(t, ctx, state, source, sources, total) {
   const [label,color]=palette[source.id], history=source.id==='summary';
   const items=source.items.filter(i=>i.tokens>0);
   if (!history) items.sort((a,b)=>b.tokens-a.tokens);
-  const box=v_flex().flex_none().border_t_1().border_color(color)
-    .child(pair(text(label,color,15).font_semibold(),text(`${amount(source.tokens)} · 已用量的 ${pct(source.tokens/total)}`,t.muted,11.5)).h(49));
+  const box=v_flex().flex_none().child(div().h(2).bg(color))
+    .child(pair(text(label,color,16).font_semibold(),text(`${amount(source.tokens)} · 来源占比 ${pct(source.tokens/total)}`,t.muted,12)).h(50));
   if(!items.length)return box.child(text('暂无可展开的明细',t.muted));
   const pages=Math.ceil(items.length/3);
   const page=Math.min(state.index ?? (history?pages-1:0),pages-1);
@@ -154,22 +162,25 @@ function detail(t, ctx, state, source, sources, total) {
     const nav=step=>button(text(step<0?'‹':'›',t.foreground,16).px(9),`step-${step}`,()=>{
       state.index=(page+step+pages)%pages;state.selected=null;state.page=null;state.full=false;
     });
-    box.child(h_flex().h(27).items_center().child(text(history?'按消息范围':'按用量排序',t.muted,11).flex_1()).child(nav(-1))
+    box.child(h_flex().h(25).mb(5).items_center().child(text(history?'按消息范围':'按用量排序',t.muted,11).flex_1()).child(nav(-1))
       .child(text(`${page+1} / ${pages}`,t.muted,11)).child(nav(1)));
   }
   const strip=h_flex().w_full().h(48).flex_none();
   for (const [i,item] of group.entries()) {
     const on=selected.includes(item), name=labels[item.label]||item.label;
-    const cell=v_flex().mx(1).flex_1().min_w(0).rounded(4).px(6).gap(3).justify_center().border_1()
+    const cell=v_flex().h_full().mx(1).flex_1().min_w(0).rounded(4).px(6).gap(3).justify_center().border_1()
       .border_color(on?color:t.border).bg(on?`${color}30`:t.raised).hover(e=>e.border_color(color))
       .id(`ctx-tip-${i}`).tooltip(`${name} · ${item.tokens} tokens`).child(text(name,on?color:t.muted,11).truncate())
-      .child(text(amount(item.tokens),on?t.foreground:t.muted).font_medium());
+      .child(text(amount(item.tokens),on?t.foreground:t.muted,12).when(on,e=>e.font_semibold()));
     strip.child(button(h_flex().w(pct(item.width,4)).h_full().child(cell),`item-${i}`,()=>{
       state.page=null;state.full=false;
       state.selected=(history?[item]:on && selected.length>1?selected.filter(a=>a!==item):on?selected:[...selected,item]).map(key);
     }));
   }
-  box.child(strip);
+  for (const item of selected) {
+    strip.child(div().absolute().bottom(0).left(pct(item.start,4)).w(pct(item.width,4)).h(2).bg(color));
+  }
+  box.child(strip.relative());
   const zoom=div().h(40).w_full().relative().flex_none().overflow_hidden();
   const [first,last]=[selected[0],selected[selected.length-1]];
   if (selected.length===2 && first.end!==last.start) {
@@ -177,7 +188,7 @@ function detail(t, ctx, state, source, sources, total) {
     zoom.child(fan(first.start,first.end,color,40,0,split).absolute().top(0).left(0))
       .child(fan(last.start,last.end,color,40,split,1).absolute().top(0).left(0));
   } else zoom.child(fan(first.start,last.end,color,40));
-  return box.child(zoom).child(div().h(1).bg(color)).child(history?summary(t,selected[0],ctx,state):compare(t,source,selected,sources,total));
+  return box.child(zoom).child(div().h(2).bg(color)).child(history?summary(t,selected[0],ctx,state):compare(t,source,selected,sources,total));
 }
 
 export function context(t,data,state) {
@@ -189,22 +200,25 @@ export function context(t,data,state) {
   const source=sources.find(s=>s.id===state.source)||sources[0], total=sum(sources);
   const select=(el,s,id)=>button(el,id,()=>{if(s!==source)Object.assign(state,{source:s.id,index:null,page:null,full:false,selected:null});});
   const strip=h_flex().h(32).flex_none().w_full().overflow_hidden();
-  const list=v_flex().gap(3).flex_none().pt(15).child(rule(t))
+  const list=v_flex().gap(3).flex_none().pt(12).child(rule(t))
     .child(h_flex().items_center().h(42).child(text('切换来源',t.foreground,13).font_semibold().flex_1())
-      .child(text(ctx.estimated?'Token ≈':'Token',t.muted,11)).child(text('已用占比',t.muted,11).w(90).text_center()));
+      .child(text(ctx.estimated?'Token ≈':'Token',t.muted,11).w(52).text_right()).child(text('来源占比',t.muted,11).w(89).text_center()));
   for(const s of sources){
     const [label,color]=palette[s.id],on=source===s;
     const short=s.id==='summary'?'摘要':s.id==='tools'?'工具':s.id==='system'?'系统':label;
-    const title=s.width>(short.length>2 ? .34 : .25)?`${short}  ${amount(s.tokens)}`:s.width>.12?short:'';
-    const segment=h_flex().h_full().w(pct(s.width,4)).rounded(barRadius).overflow_hidden().items_center().justify_center().bg(on?color:`${color}BF`)
+    const value=amount(s.tokens);
+    const fullWidth=(short.length*12 + value.length*7 + 18)/255;
+    const title=s.width>=fullWidth ? `${short}  ${value}` : s.width>(short.length*12+8)/255 ? short : '';
+    const segment=h_flex().h_full().w(pct(s.width,4)).rounded(barRadius).overflow_hidden().items_center().justify_center()
+      .when(s.start>0,e=>e.border_l_1().border_color(t.surface)).bg(on?color:`${color}BF`)
       .hover(e=>e.bg(color)).tooltip(`${label} · ${s.tokens} tokens · ${pct(s.width)}`);
-    if(title)segment.child(text(title,'#141519',11).font_semibold().truncate());
+    if(title)segment.child(text(title,'#141519',11).font_medium().truncate());
     strip.child(select(segment,s,`source-${s.id}`));
-    const row=h_flex().h(31).rounded(5).px(8).gap(8).items_center().hover(e=>e.bg(t.hover))
+    const row=h_flex().h(31).rounded(5).px(4).gap(8).items_center().hover(e=>e.bg(t.hover))
       .when(on,e=>e.bg(`${color}1A`)).child(div().size(9).rounded(2).bg(color))
-      .child(text(label,on?color:t.foreground).flex_1().min_w(0).truncate())
-      .child(text(amount(s.tokens),t.foreground)).child(text(pct(s.width),t.muted).w(54).text_right())
-      .child(text(on?'✓':'›',on?color:t.muted,14).w(16).text_right());
+      .child(text(label,on?color:t.foreground).when(on,e=>e.font_semibold()).flex_1().min_w(0).truncate())
+      .child(text(amount(s.tokens),t.foreground).w(44).text_right().when(on,e=>e.font_semibold())).child(text(pct(s.width),on?t.foreground:t.muted).w(46).text_right())
+      .child(text(on?'✓':'›',on?color:t.muted,14).w(14).text_right());
     list.child(select(row,s,`row-${s.id}`));
   }
   return box.child(strip).child(fan(source.start,source.end,palette[source.id][1],76))
