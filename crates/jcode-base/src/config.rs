@@ -597,6 +597,14 @@ mod cloud_config_tests {
     }
 }
 
+/// Background reports only. Unconfigured clients retain local summaries.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TimelineConfig {
+    pub report_model: Option<String>,
+    pub report_reasoning_effort: Option<String>,
+}
+
 /// Main configuration struct
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -671,6 +679,7 @@ pub struct Config {
 
     /// Compaction configuration
     pub compaction: CompactionConfig,
+    pub timeline: TimelineConfig,
 
     /// Power-management configuration (prevent sleep while streaming)
     pub power: PowerConfig,

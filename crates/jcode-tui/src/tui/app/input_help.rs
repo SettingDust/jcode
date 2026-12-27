@@ -69,8 +69,8 @@ Switch between detailed activity and the overview.
 /timeline live | reports [15m|1h|4h|all]
 Press 1 for the plan or 2 for reports with the sidebar focused. Active sessions produce local reports every 15 minutes. Hourly and four-hour reports combine earlier reports.
 
-/timeline model [provider:model|local]
-Show or set the session model for reports and discussion. Local reports use no model. Discussions then use the current model.
+/timeline model [provider:model|local|default]
+Override reports and discussion for this session. Use default for configured reports or local for offline summaries. Both use the current model for discussion.
 
 /timeline discuss <t1 or report ID> [question]
 Open a thread or ask a question. Expand the plan for task numbers. Use /timeline reply <message> to follow up.

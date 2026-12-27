@@ -53,6 +53,17 @@ fn new_activity(last: &[String], next: &[String]) -> String {
     next[overlap..].join("\n")
 }
 impl Journal {
+    fn report_model(&self) -> &str {
+        match self.model.as_str() {
+            "local" => "",
+            "" => crate::config::config()
+                .timeline
+                .report_model
+                .as_deref()
+                .unwrap_or_default(),
+            model => model,
+        }
+    }
     pub(super) fn filtered(&self) -> bool {
         self.filter.is_some()
     }
@@ -250,7 +261,7 @@ impl App {
             crate::message::redact_secrets(&material)
         };
         let session = self.journal.session.clone();
-        let model = self.journal.model.clone();
+        let model = self.journal.report_model().to_owned();
         let (tx, rx) = mpsc::channel();
         self.journal.tick = Some(rx);
         rt.spawn(async move {
@@ -274,11 +285,7 @@ impl App {
         }
         if cmd == "model" {
             if !rest.is_empty() {
-                let value = if rest == "local" || rest == "default" {
-                    ""
-                } else {
-                    rest
-                };
+                let value = if rest == "default" { "" } else { rest };
                 if value.len() > 256
                     || value.contains(char::is_whitespace)
                     || value.contains(char::is_control)
@@ -292,12 +299,22 @@ impl App {
                 }
                 self.journal.model = value.to_owned();
             }
-            let model = if self.journal.model.is_empty() {
-                "local reports · current model for discussions"
+            let model = if matches!(self.journal.model.as_str(), "" | "local") {
+                "current"
             } else {
                 &self.journal.model
             };
-            self.set_status_notice(format!("Timeline · {model}"));
+            let reports = self.journal.report_model();
+            let cfg = &crate::config::config().timeline;
+            let effort = cfg
+                .report_reasoning_effort
+                .as_deref()
+                .filter(|_| cfg.report_model.as_deref() == Some(reports))
+                .unwrap_or_default();
+            let reports = if reports.is_empty() { "local" } else { reports };
+            self.set_status_notice(format!(
+                "Reports · {reports} {effort} · Discussion · {model}"
+            ));
             return true;
         }
         if cmd == "reports" {
@@ -369,7 +386,7 @@ impl App {
                     self.set_status_notice("Timeline model runtime unavailable");
                     return true;
                 };
-                let model = if self.journal.model.is_empty() {
+                let model = if matches!(self.journal.model.as_str(), "" | "local") {
                     self.provider_model()
                 } else {
                     self.journal.model.clone()

@@ -14,11 +14,24 @@ fn summary_prompt(minutes: u32) -> String {
 }
 
 pub async fn summarize(model: &str, interval_minutes: u32, material: &str) -> Result<String> {
-    run(model, material, &summary_prompt(interval_minutes), 600).await
+    let cfg = &crate::config::config().timeline;
+    let effort = if cfg.report_model.as_deref() == Some(model) {
+        cfg.report_reasoning_effort.clone()
+    } else {
+        None
+    };
+    run(
+        model,
+        material,
+        &summary_prompt(interval_minutes),
+        600,
+        effort,
+    )
+    .await
 }
 
 pub async fn answer(model: &str, material: &str) -> Result<String> {
-    run(model, material, ANSWER, 2000).await
+    run(model, material, ANSWER, 2000, None).await
 }
 
 fn model_request(model: &str) -> Result<String> {
@@ -47,7 +60,13 @@ fn recent_material(material: &str) -> &str {
     material[start..].trim()
 }
 
-async fn run(model: &str, material: &str, system: &str, limit: usize) -> Result<String> {
+async fn run(
+    model: &str,
+    material: &str,
+    system: &str,
+    limit: usize,
+    effort: Option<String>,
+) -> Result<String> {
     let material = recent_material(material);
     ensure!(!material.is_empty(), "Empty timeline material");
     let model = model.to_owned();
@@ -56,6 +75,9 @@ async fn run(model: &str, material: &str, system: &str, limit: usize) -> Result<
             let request = model_request(&model)?;
             let provider = MultiProvider::new();
             provider.set_model(&request)?;
+            if let Some(effort) = effort {
+                provider.set_reasoning_effort(&effort)?;
+            }
             Ok(provider)
         })
         .await
