@@ -99,10 +99,24 @@ export default class Workers extends View {
       if (current()?.address !== id) return;
       const changed = this.id !== id;
       const [action, at] = data?.panel ?? [];
-      if (!this.single && at && at !== this.data?.panel?.[1] && Date.now() - at < 3000) {
+      const focus = JSON.stringify(data?.documentFocus ?? null);
+      const focusChanged = focus !== JSON.stringify(this.data?.documentFocus ?? null);
+      const explicit = !this.single && at && at !== this.data?.panel?.[1] && Date.now() - at < 3000;
+      if (!this.single && (explicit || (data && focusChanged))) {
         const panel = findPanel(layout(), 'panel');
         const active = panel && !panel.hidden ? findPanel(panel, 'panel-body')?.active : null;
-        if (action === 'panel') run('layout.toggle', { id:'panel' });
+        if (!explicit || action === 'documents') {
+          // A content refresh must not reopen a manually dismissed panel.
+          const key = 'jcode.documentFocus.' + id;
+          const open = explicit ? active !== 'documents' : !!data.documentFocus && shared(key) !== focus;
+          if (open) {
+            run('layout.select', {stack:'panel-body', child:'documents'});
+            run('layout.show', {id:'panel'});
+          } else if (active === 'documents' && (explicit || (!changed && !data.documentFocus))) {
+            run('layout.hide', {id:'panel'});
+          }
+          setShared(key, focus);
+        } else if (action === 'panel') run('layout.toggle', { id:'panel' });
         else if (action === 'hide' || (action === 'timeline' && active === 'timeline')) {
           if (active === 'timeline') run('layout.hide', { id:'panel' });
         } else {
@@ -121,7 +135,7 @@ export default class Workers extends View {
       } else if (!this.single && !changed && this.data?.workers && data && !data.workers) {
         setShared('jcode.collapsed.agents',true);
       }
-      if (!changed && this.data?.used === data?.used && this.data?.limit === data?.limit
+      if (!changed && !focusChanged && this.data?.used === data?.used && this.data?.limit === data?.limit
           && this.data?.context?.sessionCache === data?.context?.sessionCache
           && JSON.stringify(this.data?.workerTasks) === JSON.stringify(data?.workerTasks)
           && JSON.stringify(this.data?.agents) === JSON.stringify(data?.agents)

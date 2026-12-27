@@ -34,7 +34,7 @@ function element() {
   return view;
 }
 
-function harness(zoom = 1) {
+function harness(zoom = 1, activePanel = null) {
   const state = new Map();
   const windows = new Map();
   const calls = [];
@@ -53,7 +53,7 @@ function harness(zoom = 1) {
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
-      layout: () => ({ children: [{ id: 'panel', size: { px: 368 } }] }),
+      layout: () => ({ children: [{ id: 'panel', size: { px: 368 }, children: [{id: 'panel-body', active: activePanel}] }] }),
       current: () => agent, snapshot: async () => data,
       shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
       run: (action, args) => calls.push([action, { ...args }]),
@@ -303,4 +303,36 @@ test('title, summary and body open the corresponding panel tab once', async () =
       ]);
     }
   }
+});
+
+
+test('document focus opens the native tab once, updates do not steal focus', async () => {
+  const h = harness();
+  const {stack} = await h.start();
+  h.update({documentFocus: ['session', 1, 'notes']});
+  await stack.tick();
+  assert.deepEqual(h.calls, [['layout.select', {stack:'panel-body', child:'documents'}], ['layout.show', {id:'panel'}]]);
+  h.update({documentFocus: ['session', 1, 'notes'], used: 51});
+  await stack.tick();
+  assert.equal(h.calls.length, 2);
+  h.update({documentFocus: ['session', 2, 'notes']});
+  await stack.tick();
+  assert.equal(h.calls.length, 4);
+  h.update({documentFocus: null});
+  await stack.tick();
+  assert.equal(h.calls.length, 4, 'leave other active tabs alone');
+});
+
+test('closing the last document or using Alt+M hides only the active Documents tab', async () => {
+  const h = harness(1, 'documents');
+  h.update({documentFocus: ['session', 3, 'plan']});
+  const {stack} = await h.start();
+  h.calls.length = 0;
+  h.update({panel: ['documents', Date.now()]});
+  await stack.tick();
+  assert.deepEqual(h.calls, [['layout.hide', {id:'panel'}]]);
+  h.update({documentFocus:null});
+  await stack.tick();
+  assert.equal(h.calls.at(-1)[0], 'layout.hide');
+  assert.equal(h.calls.length, 2);
 });

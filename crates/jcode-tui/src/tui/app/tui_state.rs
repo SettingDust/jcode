@@ -2129,6 +2129,12 @@ impl crate::tui::TuiState for App {
         })
     }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot {
+        // Keep the actual snapshot for linked-file refresh and tool updates.
+        if self.herdr_document_focused() {
+            static EMPTY: std::sync::LazyLock<crate::side_panel::SidePanelSnapshot> =
+                std::sync::LazyLock::new(Default::default);
+            return &EMPTY;
+        }
         &self.side_panel
     }
     fn side_panel_fullscreen(&self) -> bool {

@@ -10,7 +10,11 @@
 - `Timeline` 和 `Context` 标签与 `Files`、`Changes` 并列。默认按 `Alt+X` 切换 Timeline，按 `Alt+M` 切换右栏。
 - 点击加号可选择 Jcode。标签页和 Agents 列表显示动物图标和任务名，暂无任务名时显示「新会话」。
 
-已有布局可运行 `python scripts/herdr-app/install.py --update-panel` 更新右栏。
+已有 `jcode` 布局可运行 `python scripts/herdr-app/install.py --update-documents` 添加「文档」页签，并使用支持此功能的 Jcode 客户端。`panel` 和 `side_panel` 打开的 Markdown 会显示在 Herdr 右栏。点击标题可切换文档，文档聚焦时按 `Alt+M` 可开关该页签。普通内容更新会保留手选页，也不会重新打开已关闭的右栏。
+
+客户端运行时，文档标题和正文写入本机 `~/.jcode/herdr-panels/<终端编号>.documents.json`。删除 `~/.jcode/herdr-panels/documents` 可恢复终端内查看。PDF、交互式终端页面、SSH 会话和快照超过 Herdr 1 MiB 上限的文档仍在终端中显示。
+
+已有布局可运行 `python scripts/herdr-app/install.py --update-panel` 更新 Timeline 和 Context。
 
 - 在 Context 点击图例或色带切换来源。色块面积表示当前图内的估算用量。点击工具结果色块可在下方查看命令或参数和输出。对话色块按用户、助手显示可见正文。用「较早」「较新」切换记录，用「下一段」阅读长内容。仅按需读取已保存的活动消息，切换会话时清除正文。仅有统计的来源不提供正文。来源按已保存内容估算，同一会话内两次统计至少间隔 30 秒，缓存率取最近请求的缓存读取量与输入量之比。
 - 摘要图最多展示最近 24 个脱敏预览，每块上限 4096 字节。点击「历史摘要」标题可按时间查看，点击消息范围可读取对应可见对话。完整摘要用量可能高于可见预览合计。

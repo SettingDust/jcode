@@ -19,6 +19,9 @@ impl App {
     }
 
     pub(in crate::tui::app) fn toggle_side_panel(&mut self) {
+        if self.herdr_document_focused() && self.herdr_panels.get_mut().request("documents") {
+            return;
+        }
         if self.side_panel.focused_page().is_none()
             && !self.side_pane_has_visual_images()
             && self.herdr_panels.get_mut().request("panel")

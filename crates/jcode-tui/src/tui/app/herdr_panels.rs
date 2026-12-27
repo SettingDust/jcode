@@ -1,5 +1,6 @@
 //! Read-only Herdr Core panel snapshots. The UI never probes the filesystem.
 mod context;
+mod documents;
 use super::App;
 use crate::tui::TuiState as _;
 use crate::tui::info_widget::{GitInfo, format_tokens, short_age};
@@ -11,10 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+type PanelUpdate = (Value, context::Projection, Option<Value>);
+
 #[derive(Default)]
 pub(super) struct Panels {
     enabled: Arc<AtomicBool>,
-    sender: Option<SyncSender<Option<(Value, context::Projection)>>>,
+    documents: Arc<AtomicBool>,
+    sender: Option<SyncSender<Option<PanelUpdate>>>,
     thread: Option<std::thread::JoinHandle<()>>,
     checked: Option<Instant>,
     session: String,
@@ -74,8 +78,9 @@ impl Panels {
         if !safe_id(&id) {
             return;
         }
-        let (tx, rx) = sync_channel::<Option<(Value, context::Projection)>>(1);
+        let (tx, rx) = sync_channel::<Option<PanelUpdate>>(1);
         let enabled = self.enabled.clone();
+        let documents = self.documents.clone();
         let thread = std::thread::Builder::new()
             .name("herdr-panels".into())
             .spawn(move || {
@@ -87,12 +92,15 @@ impl Panels {
                 let path = directory.join(format!("{id}.json"));
                 let mut previous = Vec::new();
                 let mut composition = context::Composition::default();
+                let mut docs = documents::Writer::new(&directory, &id, documents);
                 for snapshot in rx {
                     let active = marker.is_file();
                     enabled.store(active, Ordering::Relaxed);
                     if !active {
                         cleanup(&path, &mut previous);
-                    } else if let Some((mut value, projection)) = snapshot {
+                        docs.clear();
+                    } else if let Some((mut value, projection, pages)) = snapshot {
+                        docs.attach(&mut value, pages);
                         composition.attach(&mut value, projection);
                         let _ = publish(&path, &mut previous, &value);
                     }
@@ -126,7 +134,11 @@ impl Panels {
                 let mut data = snapshot(app, title, &self.workers);
                 data["panel"] = json!(self.panel_action);
                 let projection = context::Projection::capture(app, session, &mut data);
-                (data, projection)
+                (
+                    data,
+                    projection,
+                    documents::capture(&app.side_panel, session),
+                )
             });
             let _ = tx.try_send(snapshot);
         }
@@ -295,7 +307,10 @@ fn snapshot(app: &App, title: &str, workers: &str) -> Value {
 }
 
 fn publish(path: &Path, previous: &mut Vec<u8>, value: &Value) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(value)?;
+    publish_bytes(path, previous, serde_json::to_vec(value)?)
+}
+
+fn publish_bytes(path: &Path, previous: &mut Vec<u8>, bytes: Vec<u8>) -> std::io::Result<()> {
     if *previous == bytes {
         return Ok(());
     }

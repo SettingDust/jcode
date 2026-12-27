@@ -457,7 +457,7 @@ impl App {
     /// Mirrors the renderer: a File diff pane is only drawn once an edit exists.
     pub(super) fn diff_pane_visible(&self) -> bool {
         !crate::tui::TuiState::swarm_panel_full_page(self)
-            && (self.side_panel.focused_page().is_some()
+            && (crate::tui::TuiState::side_panel(self).focused_page().is_some()
                 || (self.diff_mode.is_file() && self.display_edit_tool_message_count > 0))
     }
 

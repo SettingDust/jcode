@@ -67,6 +67,16 @@ def customize_tabs(text):
     return text.replace('Boolean(program?.icon)', 'Boolean(program?.icon) && lead?.app !== "jcode"')
 
 
+def document_tab(text):
+    if 'panelButton("documents"' in text:
+        return text
+    text = patch(text, 'const iconWidths = (2 +', 'const iconWidths = (3 +')
+    text = patch(text, '[...enabled, "timeline", "context"]',
+                 '[...enabled, "timeline", "context", "documents"]')
+    return patch(text, '.child(panelButton("context",',
+                 '.child(panelButton("documents", "文档", "mods/workspace-chrome/file-text.svg"))\n          .child(panelButton("context",')
+
+
 def customize_side(text):
     text = "import { readable } from './data.js';\n" + text
     text = patch(text, '.max_w(full && detail ? 112 : 200)',
@@ -128,6 +138,38 @@ def update_float():
     print('jcode-float', call('check', str(folder)).strip()[:180])
 
 
+def update_documents(*, refresh_float=True):
+    # Upgrade only Jcode-owned views and keep the current layout and tab customizations.
+    tabs = mods / 'jcode-tabs/main.js'
+    if not layout.is_file() or not tabs.is_file():
+        raise SystemExit('Install the Jcode layout first.')
+    tree = json.loads(layout.read_text(encoding='utf8'))
+    body = node(tree, 'panel-body')
+    if not body:
+        raise SystemExit('Missing panel-body in the Jcode layout.')
+    entry = {'id':'documents', 'type':'block', 'content':{'mod':'jcode-documents'}}
+    existing = node(tree, 'documents')
+    if existing and existing.get('content', {}).get('mod') != 'jcode-documents':
+        raise SystemExit('The documents ID is already in use.')
+    text = document_tab(tabs.read_text(encoding='utf8'))
+    folder = mods / 'jcode-documents'
+    folder.mkdir(exist_ok=True)
+    save(folder / 'mod.json', {'place':'none'})
+    install_data(folder)
+    shutil.copyfile(src / 'documents.js', folder / 'main.js')
+    print('jcode-documents', call('check', str(folder)).strip()[:180])
+    if refresh_float:
+        update_float()
+    write(tabs, text)
+    print('jcode-tabs', call('check', str(tabs.parent)).strip()[:180])
+    if not existing:
+        body['children'].append(entry)
+        save(layout, tree)
+    directory = Path.home() / '.jcode/herdr-panels'
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'documents').touch()
+
+
 def install():
     original = json.loads(call('status'))['layout']
     if original != 'main' or layout.exists():
@@ -138,7 +180,7 @@ def install():
                ('sheet-side', 'jcode-side', 'agents.js', customize_side),
                ('new-menu', 'jcode-menu', 'main.js', customize_menu)]
     names = [entry[1] for entry in sources] + ['jcode-panel', 'jcode-float']
-    for name in names:
+    for name in names + ['jcode-documents']:
         if (mods / name).exists():
             raise SystemExit('Refusing to replace an existing mod: ' + name)
     for base, _, file, customize in sources:
@@ -177,6 +219,7 @@ def install():
         save(layout, tree)
         directory = Path.home() / '.jcode/herdr-panels'
         directory.mkdir(parents=True, exist_ok=True)
+        update_documents(refresh_float=False)
         (directory / 'enabled').touch()
     except Exception:
         action('layout.switch', name=original)
@@ -185,10 +228,13 @@ def install():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--update-documents', action='store_true', help='Install or refresh the native Documents tab in an existing Jcode layout')
     parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
     parser.add_argument('--update-float', action='store_true', help='Refresh only the existing session cards')
     args = parser.parse_args()
-    if args.update_float:
+    if args.update_documents:
+        update_documents()
+    elif args.update_float:
         update_float()
     elif args.update_panel:
         update_panel()

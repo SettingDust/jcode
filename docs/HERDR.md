@@ -12,6 +12,10 @@ From the repository root, run `python scripts/herdr-app/install.py` to copy the 
 - Run `python scripts/herdr-app/install.py --update-float` to refresh the cards and icons in an existing layout.
 - The `Timeline` and `Context` tabs sit alongside `Files` and `Changes`. `Alt+X` toggles Timeline and `Alt+M` toggles the right panel by default. The + menu starts Jcode. Tabs and Agents show the animal icon and task title.
 
+For an existing `jcode` layout, run `python scripts/herdr-app/install.py --update-documents` and use a Jcode client with document support. The Documents (文档) tab displays Markdown from `panel` and `side_panel`. Select a page by title. `Alt+M` toggles the tab when a document has focus. A normal content update preserves your selection and leaves a dismissed panel closed.
+
+Jcode writes document titles and text to a separate local `~/.jcode/herdr-panels/<terminal>.documents.json` while the client is active. Remove `~/.jcode/herdr-panels/documents` to restore the terminal viewer. PDFs, interactive terminal pages, SSH sessions and document snapshots over Herdr’s 1 MiB file limit keep the terminal viewer.
+
 Update an existing panel with `python scripts/herdr-app/install.py --update-panel`. In Context, pick a source in the color strip or list. Click a tool block to read its command or arguments and output. Chat blocks show visible messages by role. Navigate older or newer records and page through long text. The panel reads saved active messages on demand and clears the text on session changes. Sources with counts alone have no text preview. Summary ranges use message numbers. Open the original to read visible dialogue on demand. Local snapshots include up to 24 redacted summary previews of up to 4096 bytes each. Source shares estimate saved content and refresh at most once per 30 seconds within a session. The Context tab shows the cache hit rate for the last reported prompt.
 
 The panels support only the default local `JCODE_HOME`. Client snapshots contain task names, models, context, and member activity and stay on this machine. Delete `~/.jcode/herdr-panels/enabled` to disable client snapshots.
