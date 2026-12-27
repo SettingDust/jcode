@@ -186,25 +186,60 @@ fn tool_fold_frame_opens_group_then_result() {
     tc.input = serde_json::json!({"tool_calls":[{"tool":"read","parameters":{"file_path":"foo.rs"},"intent":"Inspect fixture"},{"tool":"edit","parameters":{"file_path":"foo.rs","old_string":"oldToken","new_string":"newToken"}}]});
     tc.intent = Some("检查构建最终阶段".into());
     batch.duration_secs = Some(0.888);
-    batch.content="--- [1] read ---\nfoo\n\n--- [2] edit ---\nEdited foo.rs\n\nCompleted: 2 succeeded, 0 failed".into();
+    batch.content="--- [1] read ---\nreadPayload\n\n--- [2] edit ---\nEdited foo.rs\n\nCompleted: 2 succeeded, 0 failed".into();
     app.display_messages = vec![result("left"), batch, result("right")];
     app.bump_display_messages_version();
     let view = render_and_snap(&app, &mut terminal);
     assert!(
-        view.lines().any(|line| {
-            line.replace(' ', "").contains("╭─✓batch·检查构建最终阶段·2calls")
-                && line.contains("888ms")
-                && line.contains("tok")
-                && line.contains('╮')
-        })
-            && view.replace(' ', "").matches("检查构建最终阶段").count() == 1
-            && !view.contains("├─ ✓")
-            && !view.contains("╰─ ")
-            && view.contains("Inspect fixture")
+        view.lines().any(|line| line.replace(' ', "").contains("batch检查构建最终阶段2calls")
+            && line.contains("888ms") && line.contains("tok"))
+            && !view.contains("Inspect fixture")
             && view.contains("newToken")
             && !view.contains("--- [1]"),
         "{view}"
     );
+    click(&mut app, &terminal, "batch");
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(tree.contains("Inspect fixture") && !tree.contains("readPayload"), "{tree}");
+    click(&mut app, &terminal, "Inspect fixture");
+    let child = render_and_snap(&app, &mut terminal);
+    assert_eq!(child.matches("readPayload").count(), 1, "{child}");
+    assert_eq!(child.matches("newToken").count(), 1, "{child}");
+
+    let mut repeated = result("repeated");
+    let tc = repeated.tool_data.as_mut().unwrap();
+    tc.name = "functions.batch".into();
+    tc.input = serde_json::json!({"tool_calls":[
+        {"tool":"read","file_path":"one.rs","intent":"first read"},
+        {"tool":"read","file_path":"two.rs","intent":"second read"}
+    ]});
+    repeated.content = "--- [1] read ---\nfirstPayload\n\n--- [2] read ---\nError: missingFile\n\nCompleted: 1 succeeded, 1 failed".into();
+    app.display_messages = vec![repeated];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    render_and_snap(&app, &mut terminal);
+    click(&mut app, &terminal, "batch");
+    let tree = render_and_snap(&app, &mut terminal);
+    assert!(tree.contains("first read") && tree.contains("second read") && !tree.contains("missingFile"), "{tree}");
+    click(&mut app, &terminal, "second read");
+    let child = render_and_snap(&app, &mut terminal);
+    assert!(child.contains("missingFile") && !child.contains("firstPayload"), "{child}");
+    let copy = crate::tui::ui::visible_copy_target_for_key('s').expect("failed batch copy");
+    assert_eq!(copy.content.as_ref(), app.display_messages[0].content);
+
+    let mut solo = result("solo-batch");
+    let tc = solo.tool_data.as_mut().unwrap();
+    tc.name = "batch".into();
+    tc.input = serde_json::json!({"tool_calls":[{"tool":"read","file_path":"solo.rs"}]});
+    solo.content = "--- [1] read ---\nsoloPayload\n\nCompleted: 1 succeeded, 0 failed".into();
+    app.display_messages = vec![solo];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    let closed = render_and_snap(&app, &mut terminal);
+    assert!(closed.contains("batch ·") && !closed.contains("soloPayload"), "{closed}");
+    click(&mut app, &terminal, "solo.rs");
+    let opened = render_and_snap(&app, &mut terminal);
+    assert_eq!(opened.matches("soloPayload").count(), 1, "{opened}");
     let mut nested = result("nested");
     let tc = nested.tool_data.as_mut().unwrap();
     tc.name = "codemode".into();

@@ -230,7 +230,6 @@ impl Default for DisplayConfig {
                 "write".into(),
                 "edit".into(),
                 "apply_patch".into(),
-                "batch".into(),
             ],
             reasoning_display: Some(ReasoningDisplayMode::Full),
             diagram_mode: DiagramDisplayMode::default(),
@@ -405,7 +404,7 @@ mod tests {
         let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(
             missing.always_visible_tools,
-            ["write", "edit", "apply_patch", "batch"]
+            ["write", "edit", "apply_patch"]
         );
         let custom: DisplayConfig =
             serde_json::from_str(r#"{"always_visible_tools":["read"]}"#).unwrap();

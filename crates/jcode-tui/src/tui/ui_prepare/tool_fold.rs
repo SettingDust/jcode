@@ -43,10 +43,10 @@ fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
     let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
         return (Pin::None, None);
     };
-    let calls = (tools_ui::canonical_tool_name(&tc.name) == "codemode")
-        .then(|| codemode_calls(&msg.content))
-        .flatten();
-    let pin = if always_visible(&tc.name) {
+    let calls = nested_calls(msg, tc);
+    let pin = if always_visible(&tc.name)
+        || (tools_ui::canonical_tool_name(&tc.name) == "batch" && calls.is_none())
+    {
         Pin::Open
     } else if let Some((_, calls)) = &calls
         && calls.names.iter().any(|name| always_visible(name))
@@ -230,6 +230,8 @@ struct Preview {
     input: serde_json::Value,
     output: String,
     truncated: bool,
+    #[serde(skip)]
+    failed: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -254,6 +256,49 @@ fn codemode_calls(content: &str) -> Option<(&str, Calls)> {
     Some((body, calls))
 }
 
+fn nested_calls<'a>(
+    msg: &'a DisplayMessage,
+    tc: &crate::message::ToolCall,
+) -> Option<(&'a str, Calls)> {
+    match tools_ui::canonical_tool_name(&tc.name) {
+        "codemode" => return codemode_calls(&msg.content),
+        "batch" => {}
+        _ => return None,
+    }
+    // Preserve incomplete receipts and outer diagnostics in the native renderer.
+    let status = tools_ui::ToolStatus::new(Some(tc), &msg.content);
+    let total = status.children.len();
+    let counts = status.counts?;
+    if total == 0 || counts.total() != total || status.failure.is_some()
+        || counts.failed != status.children.iter().filter(|c| c.failure.is_some()).count()
+        || status.children.iter().any(|c| c.missing_status())
+    {
+        return None;
+    }
+    let mut calls = Calls {
+        names: Vec::with_capacity(total),
+        previews: Vec::with_capacity(total),
+        activity: Vec::new(),
+        total,
+    };
+    for child in status.children {
+        let mut input = tools_ui::batch_subcall_params(child.input);
+        if let Some(intent) = tools_ui::batch_subcall_intent(child.input, &input)
+            && let Some(params) = input.as_object_mut()
+        {
+            params.insert("intent".into(), intent.into());
+        }
+        calls.names.push(tools_ui::canonical_tool_name(child.name).to_owned());
+        calls.previews.push(Some(Preview {
+            input,
+            output: child.output?.to_owned(),
+            truncated: false,
+            failed: child.failure.is_some(),
+        }));
+    }
+    Some((&msg.content, calls))
+}
+
 fn child_key(index: usize, id: &str, child: usize) -> (String, bool) {
     (format!("child:{index}:{child}:{id}"), false)
 }
@@ -268,10 +313,10 @@ pub(crate) fn target_key(
         return key(msg, index, group);
     };
     let tc = msg.tool_data.as_ref()?;
-    if group || tools_ui::canonical_tool_name(&tc.name) != "codemode" {
+    if group {
         return None;
     }
-    let (_, calls) = codemode_calls(&msg.content)?;
+    let (_, calls) = nested_calls(msg, tc)?;
     if always_visible(calls.names.get(child)?) {
         return None;
     }
@@ -332,7 +377,7 @@ pub(super) fn render(
     if fixed {
         acc.tool_run = (i + 1, true);
         let tc = msg.tool_data.as_ref().unwrap();
-        if tools_ui::canonical_tool_name(&tc.name) == "batch"
+        if (calls.is_none() && tools_ui::canonical_tool_name(&tc.name) == "batch")
             || ctx.anchored_images.by_tool.contains_key(&tc.id)
         {
             return false;
@@ -439,9 +484,15 @@ pub(super) fn render(
     } else {
         FOLD_CLOSED
     };
+    let parent = tools_ui::canonical_tool_name(&tc.name);
+    let batch = parent == "batch";
+    if batch && ctx.anchored_images.by_tool.contains_key(&tc.id) {
+        return false;
+    }
     if !keep_open {
         acc.fold_rows.push((acc.lines.len(), false, None));
     }
+    let start = acc.lines.len();
     let single = calls.as_ref().is_some_and(|(_, calls)| calls.total == 1);
     if !single {
         tool_row(
@@ -491,21 +542,23 @@ pub(super) fn render(
                     FOLD_CLOSED
                 };
                 let activity = calls.activity.get(child).and_then(Option::as_ref);
-                let failed = activity.is_some_and(|(s, _)| s == "error");
+                let preview = calls.previews.get(child).and_then(Option::as_ref);
+                let failed = activity.is_some_and(|(s, _)| s == "error")
+                    || preview.is_some_and(|p| p.failed);
                 let badge = match activity {
                     Some((s, _)) if s == "background" => " ◷",
                     _ if failed => " ",
                     _ => "",
                 };
                 let prefix = if single {
-                    if keep_open { "codemode · ".into() } else { format!("{indent}{arrow} codemode · ") }
+                    if keep_open { format!("{parent} · ") } else { format!("{indent}{arrow} {parent} · ") }
                 } else if pinned {
                     "    ".into()
                 } else {
                     format!("    {arrow} ")
                 };
                 let text = format!("{prefix}{} {name}{badge}", icon(name));
-                let Some(Some(preview)) = calls.previews.get(child) else {
+                let Some(preview) = preview else {
                     row(acc, ctx.width, text);
                     if expanded {
                         let detail = activity.map_or_else(
@@ -545,7 +598,11 @@ pub(super) fn render(
                         if expanded || single {
                             messages::folded_usage(
                                 &preview.output,
-                                activity.map(|(_, ms)| *ms as f32 / 1000.0),
+                                if batch && single {
+                                    msg.duration_secs
+                                } else {
+                                    activity.map(|(_, ms)| *ms as f32 / 1000.0)
+                                },
                             )
                         } else {
                             Line::default()
@@ -567,7 +624,7 @@ pub(super) fn render(
                         || failed)
                 {
                     let mut inner = DisplayMessage::tool(
-                        if failed {
+                        if failed && !batch {
                             format!("Error: {}", preview.output)
                         } else {
                             preview.output.clone()
@@ -599,7 +656,7 @@ pub(super) fn render(
                     .get(child)
                     .and_then(Option::as_ref)
                     .map(|(_, ms)| *ms as f32 / 1000.0);
-                result.content = if failed {
+                result.content = if failed && !batch {
                     format!("Error: {}", preview.output)
                 } else {
                     preview.output.clone()
@@ -617,6 +674,14 @@ pub(super) fn render(
                     line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line);
                 }
+            }
+            if batch {
+                if calls.previews.iter().flatten().any(|p| p.failed)
+                    && let Some(target) = tool_message_copy_target(msg, acc.lines.len() - start)
+                {
+                    acc.copy_targets.push(offset_copy_target(target, start));
+                }
+                return true;
             }
             if !details {
                 return true;
