@@ -279,74 +279,6 @@ function usage(t,data,state) {
 
 const green='#6DD9B4';
 const metric=n=>n==null?'—':amount(n);
-const two=n=>String(n).padStart(2,'0');
-function dateLabel(d) {
-  return `${d.getFullYear()}-${two(d.getMonth()+1)}-${two(d.getDate())}`;
-}
-function eventRow(t,event,index,last,state) {
-  const {at,trigger,pre,post,saved,durationMs,compacted,active,dropped}=event;
-  const id=`${at}/${trigger}/${pre}/${post}`;
-  const open=state.event===id;
-  const reclaim=trigger==='adaptive-reclaim';
-  const color=reclaim?palette.results[1]:palette.summary[1];
-  const label=({'adaptive-reclaim':'工具结果回收',hard_compact:'紧急压缩',
-    'auto-recovery':'自动恢复',threshold:'阈值压缩',reactive:'响应式压缩',proactive:'主动压缩',semantic:'语义压缩'})[trigger] || '自适应压缩';
-  const d=new Date(at);
-  const clock=at?`${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`:'—';
-  const top=h_flex().items_center().gap(12).child(text(clock,t.muted))
-    .child(text(label,t.foreground).flex_1()).child(text(open?'⌄':'›',t.muted,15));
-  const header=v_flex().gap(6).rounded(4).hover(e=>e.bg(t.hover)).child(top)
-    .child(pair(text(`${metric(pre)}  →  ${metric(post)}`,t.foreground,14),text(`释放 ${metric(saved)}`,green)));
-  if(pre>0 && post!=null) header.child(div().h(4).rounded(2).bg(t.border)
-    .child(div().h_full().rounded(2).bg(color).w(pct(Math.min(1,post/pre)))));
-  const body=v_flex().flex_1().min_w(0).pb(21).child(button(header,`event-${index}`,()=>{
-    state.event=open?null:id;
-    state.folded=true;
-  }));
-  if(open) {
-    const details=v_flex().gap(9).pt(14);
-    const add=(name,value)=>details.child(pair(text(name,t.muted),text(value,t.foreground)));
-    if(pre>0 && saved!=null)add('释放比例',pct(saved/pre));
-    if(durationMs!=null)add('耗时',durationMs<1000?`${durationMs} 毫秒`:`${+(durationMs/1000).toFixed(1)} 秒`);
-    if(compacted>0)add('已压缩消息',`${compacted} 条`);
-    if(dropped>0)add('已移除消息',`${dropped} 条`);
-    if(active!=null)add('保留活跃消息',`${active} 条`);
-    body.child(details.child(rule(t)).child(text('压缩前后按估算 Token 统计',t.muted,11)));
-  }
-  return h_flex().items_stretch().gap(11).flex_none()
-    .child(div().relative().w(8).mt(6).flex_none().child(div().size(7).rounded(4).bg(color))
-      .when(!last,e=>e.child(div().absolute().left(3).top(7).w(1).h_full().bg(t.border))))
-    .child(body);
-}
-
-function logView(t,data,state) {
-  const events=data.context?.events;
-  const box=v_flex().w_full().flex_none().child(rule(t));
-  const title=h_flex().h(46).gap(8).items_center().child(text(state.hideLog?'›':'⌄',t.muted,15))
-    .child(text('自动压缩日志',t.foreground,14).font_semibold())
-    .child(text(events?String(events.length):'',t.muted,11).flex_1())
-    .child(text(data.compacting?'●  压缩中':'●  待命',data.compacting?t.working:green,11));
-  box.child(button(title,'log',()=>{state.hideLog=!state.hideLog;}));
-  if(state.hideLog)return box;
-  if(!events?.length)return box.child(text(events?'本次会话暂无自动压缩记录':'等待客户端上报压缩日志',t.muted).pb(16));
-  const rows=state.folded?[...events].sort((a,b)=>b.at-a.at):[events.reduce((a,b)=>a.at>b.at?a:b)];
-  const today=dateLabel(new Date());
-  let day;
-  for(const [index,event] of rows.entries()) {
-    const date=event.at?dateLabel(new Date(event.at)):'时间未知';
-    if(state.folded && date!==day) {
-      day=date;
-      box.child(pair(text(date===today?'今天':date,t.muted,11),text(index?'':'最新在前',t.muted,11)).h(35));
-    }
-    box.child(eventRow(t,event,index,index===rows.length-1,state));
-  }
-  if(!state.folded)return box.child(button(text('查看全部日志  ›',palette.summary[1]).pl(19).pb(14),'all-events',()=>{state.folded=true;}));
-  const complete=events.every(e=>e.saved!=null);
-  const saved=events.reduce((n,e)=>n+(e.saved??0),0);
-  return box.child(rule(t)).child(pair(text(`已记录 ${events.length} 次自动压缩`,t.muted,11),
-    text(complete?`累计释放 ${amount(saved)}`:'',t.foreground,11)).h(40));
-}
-
 export function context(t,data,state) {
   const header=h_flex().items_center().gap(9).h(31).flex_none()
     .child(text(state.folded?'›':'⌄',t.muted,15)).child(text('上下文占用',t.foreground,13).font_semibold());
@@ -358,10 +290,10 @@ export function context(t,data,state) {
   const box=v_flex().w_full().flex_none();
   if(state.folded) {
     const cache=data.context?.cache;
-    box.child(button(header,'usage',()=>{state.folded=false;state.event=null;}));
+    box.child(button(header,'usage',()=>{state.folded=false;}));
     box.child(div().h(4).rounded(2).bg(t.border).mt(6)
       .child(div().h_full().rounded(2).bg('#D7DAE1').w(pct(Math.min(1,ratio??0)))))
       .child(pair(text('提示缓存命中率',t.muted,11),text(cache==null?'—':pct(cache,2),green)).h(45));
   } else box.child(usage(t,data,state));
-  return box.child(logView(t,data,state));
+  return box;
 }

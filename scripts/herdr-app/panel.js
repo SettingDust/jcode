@@ -67,7 +67,7 @@ export default class Panel extends View {
     const head = h_flex().h(isContext ? 42 : 36).items_center().flex_none().gap(8)
       .child(h_flex().flex_1().h_full().items_center().font_semibold().child(this.kind).when(isContext && !!data,el=>el.id('toggle-context')
         .cursor_pointer().on_mouse_down('left',(_,cx)=>cx.stop_propagation()).tooltip(this.selection.folded?'展开上下文占用':'收起上下文占用')
-        .on_click((_,cx)=>{this.selection.folded=!this.selection.folded;this.selection.event=null;cx.notify();})))
+        .on_click((_,cx)=>{this.selection.folded=!this.selection.folded;cx.notify();})))
       .when(Boolean(agent), el => {
         const color=t[agent.status] ?? t.muted;
         if (!isContext) return el.child(div().text_size(11.5).text_color(color).child(agent.status));

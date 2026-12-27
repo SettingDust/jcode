@@ -321,7 +321,6 @@ impl CompactionManager {
             summary_chars: Some(self.summary_chars()),
             active_messages: Some(active.len()),
         });
-        self.record_publication(None);
     }
     pub fn rebuild_with(
         &mut self,

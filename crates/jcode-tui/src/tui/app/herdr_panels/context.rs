@@ -23,7 +23,6 @@ impl Projection {
             "session": session, "estimated": true,
             "cache": ratio(usage.last_cache_read_tokens, usage.last_cache_prompt_tokens),
             "sources": [],
-            "events": [],
         });
         Self {
             version: (
@@ -85,7 +84,6 @@ impl Composition {
             self.version = projection.version;
             self.checked = Some(Instant::now());
         }
-        context["events"] = json!(crate::compaction::recent_automatic_compactions(session));
         context["sources"] = self.sources.clone();
     }
 }

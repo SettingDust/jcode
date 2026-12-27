@@ -17,8 +17,6 @@
 
 use crate::message::{ContentBlock, Message, Role};
 mod activity;
-mod history;
-pub use history::{AutomaticCompaction, recent_automatic_compactions};
 pub use activity::background_compaction_active;
 use crate::provider::Provider;
 use crate::provider::openai_request::{
@@ -1274,7 +1272,6 @@ impl CompactionManager {
                         .map(|summary| summary.text.len()),
                     active_messages: Some(self.active_messages_count()),
                 });
-                self.record_publication(None);
                 crate::logging::info(&format!(
                     "[TIMING] compaction_complete: trigger={}, duration={}ms, pre_tokens={}, post_tokens={}, tokens_saved={}, messages_compacted={}, summary_chars={}, active_messages={}",
                     self.last_compaction
@@ -1615,7 +1612,6 @@ impl CompactionManager {
                 .map(|summary| summary.text.len()),
             active_messages: Some(self.active_messages_count()),
         });
-        self.record_publication(Some(reason));
         self.log_compaction_outcome(CompactionOutcomeLog {
             trigger: "hard_compact",
             pre_tokens,
