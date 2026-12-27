@@ -264,6 +264,7 @@ impl RuntimeTheme {
             && mode != jcode_tui_style::theme_mode()
         {
             jcode_tui_style::set_theme_mode(mode);
+            super::theme_detect::init_palette();
             return true;
         }
         false

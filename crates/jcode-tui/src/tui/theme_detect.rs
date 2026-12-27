@@ -57,7 +57,14 @@ pub fn init_theme_mode_for_resume(inherited_theme: Option<&str>) -> ThemeMode {
 /// one typo can never leave the TUI unstyled. Safe to call repeatedly; the TUI
 /// calls it again after `/colors` edits so changes apply without a restart.
 pub fn init_palette() {
-    let configured = &crate::config::config().display.colors;
+    let config = crate::config::config();
+    let mut configured = config.display.colors.clone();
+    if config.display.palette.eq_ignore_ascii_case("nord") {
+        for &(key,dark,light) in NORD {
+            let color = if jcode_tui_style::theme_mode() == ThemeMode::Light {light} else {dark};
+            configured.entry(key.to_owned()).or_insert_with(||color.to_owned());
+        }
+    }
     let (palette, errors) = jcode_tui_style::Palette::from_pairs(
         configured
             .iter()
@@ -385,5 +392,29 @@ mod tests {
         assert!(!silent_terminal_is_cached_at(None, "xterm||"));
         // Must not panic when there is nowhere to write.
         cache_silent_terminal_at(None, "xterm||");
+    }
+}
+
+// Nord Polar Night, Snow Storm, Frost and Aurora. Deepen light-mode
+// foregrounds for readability against a pale terminal surface.
+const NORD: &[(&str,&str,&str)] = &[
+    ("user", "#88C0D0", "#365976"), ("ai", "#A3BE8C", "#405F36"),
+    ("tool", "#81A1C1", "#3D5C79"), ("file_link", "#8FBCBB", "#285C60"),
+    ("dim", "#AAB6C9", "#4C566A"), ("accent", "#B48EAD", "#704A70"),
+    ("system", "#EBCB8B", "#795619"), ("queued", "#81A1C1", "#405A76"),
+    ("asap", "#D08770", "#893F2C"), ("pending", "#EBCB8B", "#795619"),
+    ("user_text", "#ECEFF4", "#2E3440"), ("user_bg", "#3B4252", "#E5E9F0"),
+    ("ai_text", "#D8DEE9", "#2E3440"), ("header_icon", "#88C0D0", "#2C576C"),
+    ("header_name", "#ECEFF4", "#2E3440"), ("header_session", "#B8C5D7", "#434C5E"),
+    ("success", "#A3BE8C", "#395A31"), ("warning", "#EBCB8B", "#725018"),
+    ("error", "#D97883", "#962F43"), ("info", "#88C0D0", "#2C576C"),
+    ("border", "#4C566A", "#8796AC"), ("selection_bg", "#434C5E", "#C9D7E7"),
+];
+
+#[test]
+fn nord_modes_parse() {
+    for light in [true,false] {
+        let (_,errors)=jcode_tui_style::Palette::from_pairs(NORD.iter().map(|&(k,d,l)|(k,if light{l}else{d})));
+        assert!(errors.is_empty(),"{errors:?}");
     }
 }

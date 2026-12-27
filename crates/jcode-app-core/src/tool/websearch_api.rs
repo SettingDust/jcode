@@ -4,6 +4,12 @@ use crate::config::WebSearchConfig;
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 
+fn agents_key(bytes: &[u8], engine: Engine) -> Option<String> {
+    let auth: Value = serde_json::from_slice(bytes).ok()?;
+    let entry = auth.get(format!("websearch-{}", engine.as_str()))?;
+    Some(entry.get("key")?.as_str()?.trim().to_owned())
+}
+
 fn key(
     engine: Engine,
     config: &WebSearchConfig,
@@ -19,6 +25,11 @@ fn key(
     direct
         .clone()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if !config.agents_auth { return None; }
+            let path = jcode_env::home_dir()?.join(".agents/auth.json");
+            agents_key(&std::fs::read(path).ok()?,engine).filter(|s| !s.is_empty())
+        })
         .or_else(|| env(name.trim()))
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -186,4 +197,12 @@ mod tests {
             assert_eq!(results[0].snippet, "match [redacted]");
         }
     }
+}
+
+#[test]
+fn websearch_agents_auth_scopes_keys_to_the_selected_engine() {
+    let fixture = br#"{"websearch-exa":{"key":" sample "},"other":{"key":"ignored"}}"#;
+    assert_eq!(agents_key(fixture,Engine::Exa).as_deref(), Some("sample"));
+    assert!(agents_key(fixture,Engine::Tinyfish).is_none());
+    assert!(agents_key(b"bad",Engine::Exa).is_none());
 }

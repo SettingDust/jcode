@@ -123,6 +123,8 @@ impl Default for CustomWebSearchConfig {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebSearchConfig {
+    /// Resolve websearch-<engine>.key in the local ~/.agents/auth.json.
+    pub agents_auth: bool,
     /// HTTP JSON provider configuration for engine = "custom".
     pub custom: Option<CustomWebSearchConfig>,
     /// Preferred engine when the tool input does not specify one.
@@ -189,6 +191,7 @@ impl std::fmt::Debug for WebSearchConfig {
 impl Default for WebSearchConfig {
     fn default() -> Self {
         Self {
+            agents_auth: false,
             custom: None,
             engine: WebSearchEngine::Duckduckgo,
             fallback_engines: vec![WebSearchEngine::Bing],
