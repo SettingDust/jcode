@@ -508,6 +508,8 @@ mcp_tools_token_threshold = 8000
 codemode = true
 
 [compaction]
+# Strategies: legacy, shadow, adaptive.
+strategy = "adaptive"
 # Reactive uses fixed thresholds. Proactive predicts future growth.
 mode = "reactive"
 # Reactive starts at either threshold, whichever is reached first.
@@ -523,9 +525,13 @@ proactive_floor_tokens = 150000
 # [compaction.providers.gemini]
 # reactive_threshold_tokens = 300000
 
-# Preparation requires a fraction strictly between 0 and 1.
+# Each threshold must be strictly between 0 and 1.
 [compaction.adaptive]
 prepare_threshold = 0.5
+execute_threshold = 0.65
+force_threshold = 0.85
+cache_ttl_secs = 300
+persist_previews = true
 tool_reduction = true
 agent_reduction = true
 cache_aware = true

@@ -296,6 +296,8 @@ pub struct CompactionConfig {
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
+    #[serde(deserialize_with = "deserialize_compaction_strategy")]
+    pub strategy: String,
     pub adaptive: AdaptiveCompactionConfig,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
     pub model: Option<String>,
@@ -372,6 +374,13 @@ pub struct AdaptiveCompactionConfig {
     /// Context fraction at which background preparation can begin.
     #[serde(deserialize_with = "deserialize_prepare_threshold")]
     pub prepare_threshold: f32,
+    #[serde(deserialize_with = "deserialize_execute_threshold")]
+    pub execute_threshold: f32,
+    #[serde(deserialize_with = "deserialize_force_threshold")]
+    pub force_threshold: f32,
+    #[serde(deserialize_with = "deserialize_cache_ttl_secs")]
+    pub cache_ttl_secs: u64,
+    pub persist_previews: bool,
     pub tool_reduction: bool,
     pub agent_reduction: bool,
     pub cache_aware: bool,
@@ -383,6 +392,10 @@ impl Default for AdaptiveCompactionConfig {
     fn default() -> Self {
         Self {
             prepare_threshold: 0.5,
+            execute_threshold: 0.65,
+            force_threshold: 0.85,
+            cache_ttl_secs: 300,
+            persist_previews: true,
             tool_reduction: true,
             agent_reduction: true,
             cache_aware: true,
@@ -392,14 +405,46 @@ impl Default for AdaptiveCompactionConfig {
     }
 }
 
+fn deserialize_compaction_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let strategy = String::deserialize(d)?;
+    match strategy.as_str() {
+        "legacy" | "shadow" | "adaptive" => Ok(strategy),
+        "hierarchical" => Ok("adaptive".to_owned()),
+        _ => Err(serde::de::Error::custom(
+            "compaction.strategy must be legacy, shadow or adaptive",
+        )),
+    }
+}
+
+fn deserialize_cache_ttl_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    std::num::NonZeroU64::deserialize(d)
+        .map(std::num::NonZeroU64::get)
+        .map_err(|_| serde::de::Error::custom("compaction.adaptive.cache_ttl_secs must be positive"))
+}
+
 fn deserialize_prepare_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    deserialize_adaptive_threshold(d, "prepare_threshold")
+}
+
+fn deserialize_execute_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    deserialize_adaptive_threshold(d, "execute_threshold")
+}
+
+fn deserialize_force_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    deserialize_adaptive_threshold(d, "force_threshold")
+}
+
+fn deserialize_adaptive_threshold<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    field: &str,
+) -> Result<f32, D::Error> {
     let threshold = f32::deserialize(d)?;
     if threshold > 0.0 && threshold < 1.0 {
         Ok(threshold)
     } else {
-        Err(serde::de::Error::custom(
-            "compaction.adaptive.prepare_threshold must be strictly between 0 and 1",
-        ))
+        Err(serde::de::Error::custom(format!(
+            "compaction.adaptive.{field} must be strictly between 0 and 1"
+        )))
     }
 }
 
@@ -509,6 +554,7 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             mode: CompactionMode::Reactive,
+            strategy: "adaptive".to_owned(),
             adaptive: AdaptiveCompactionConfig::default(),
             model: None,
             reasoning_effort: None,
