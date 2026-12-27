@@ -1753,6 +1753,7 @@ impl crate::tui::TuiState for App {
         };
 
         crate::tui::info_widget::InfoWidgetData {
+            herdr_float: self.herdr_panels.borrow().enabled(),
             startup_runtime_pending: self.is_remote && self.remote_startup_phase.is_some(),
             startup_usage_pending: startup_usage_slot_pending(
                 self.is_remote,

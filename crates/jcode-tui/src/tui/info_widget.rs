@@ -56,6 +56,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
+pub(super) use commits::short_age;
 use commits::{commits_has_data, render_commits_widget};
 use frame::Framed;
 use git::{
@@ -70,6 +71,7 @@ use swarm_background::{render_background_compact, render_background_widget, rend
 use text::clip;
 pub(crate) use tips::occasional_status_tip;
 use tips::render_tips_widget;
+pub(super) use usage_render::format_tokens;
 pub(crate) use usage_render::render_labeled_bar as render_usage_limit_bar;
 pub(crate) use usage_render::{LimitBar, limit_color as usage_limit_color};
 pub(crate) use usage_render::{render_inline_limit_bar, render_progress_bar};
@@ -701,6 +703,7 @@ const PAGE_SWITCH_SECONDS: u64 = 30;
 /// Data to display in the info widget
 #[derive(Debug, Default, Clone)]
 pub struct InfoWidgetData {
+    pub herdr_float: bool,
     pub context_info: Option<ContextInfo>,
     /// True when context state is being updated and no authoritative snapshot is available.
     pub context_info_stale: bool,
@@ -814,6 +817,13 @@ impl InfoWidgetData {
 
     /// Check if a specific widget kind has data to display
     pub fn has_data_for(&self, kind: WidgetKind) -> bool {
+        // Keep unrelated widgets (including diagrams) and non-integrated terminals.
+        if self.herdr_float
+            && (matches!(kind, WidgetKind::Overview | WidgetKind::Commits)
+                || is_overview_mergeable(kind))
+        {
+            return false;
+        }
         if Self::widget_disabled(kind) {
             return false;
         }

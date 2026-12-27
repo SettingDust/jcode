@@ -51,7 +51,7 @@ fn commits_has_data_at(info: &GitInfo, now: i64) -> bool {
     })
 }
 
-fn short_age(secs: i64) -> String {
+pub(in crate::tui) fn short_age(secs: i64) -> String {
     let secs = secs.max(0);
     if secs < 60 {
         "now".to_string()

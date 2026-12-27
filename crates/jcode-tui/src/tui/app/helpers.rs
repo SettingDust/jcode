@@ -1219,6 +1219,11 @@ pub(super) fn encode_rgba_as_png(width: usize, height: usize, rgba: &[u8]) -> Op
 
 #[cfg(test)]
 pub(super) fn gather_git_info() -> Option<GitInfo> {
+    cached_git_info()
+}
+
+/// Read the last snapshot without polling repository metadata or scheduling a probe.
+pub(super) fn cached_git_info() -> Option<GitInfo> {
     if crate::tui::is_ssh_remote() {
         return None;
     }

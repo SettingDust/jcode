@@ -1,5 +1,6 @@
 //! Read-only Herdr Core panel snapshots. The UI never probes the filesystem.
 use super::App;
+use crate::tui::info_widget::{GitInfo, format_tokens, short_age};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
@@ -137,6 +138,50 @@ impl Drop for Panels {
     }
 }
 
+fn git_rows(info: Option<&GitInfo>, now: i64) -> (Vec<Value>, Option<usize>, Vec<Value>) {
+    let Some(info) = info else {
+        return (Vec::new(), None, Vec::new());
+    };
+    let commits = info
+        .recent_commits
+        .iter()
+        .map(|commit| {
+            json!({
+                "hash": commit.hash, "subject": commit.subject,
+                "age": short_age(now.saturating_sub(commit.timestamp)),
+            })
+        })
+        .collect();
+    let unpushed = info
+        .ahead
+        .max(info.recent_commits.iter().filter(|c| c.unpushed).count());
+    let files = info.dirty_files.iter().map(|file| json!({
+        "path": file.path, "status": file.status, "added": file.added, "removed": file.removed,
+    })).collect();
+    (commits, Some(unpushed), files)
+}
+
+fn usage_summary(input: u64, output: u64, partial: bool, priced: bool) -> String {
+    if !partial && input == 0 && output == 0 {
+        return String::new();
+    }
+    let count = |n| {
+        if partial && n == 0 {
+            "?".to_owned()
+        } else {
+            format_tokens(n)
+        }
+    };
+    let note = if partial {
+        " · partial tokens"
+    } else if !priced {
+        " · price unknown"
+    } else {
+        ""
+    };
+    format!("{} in ↑ {} out{note}", count(input), count(output))
+}
+
 fn snapshot(app: &App, title: &str, workers: &str) -> Value {
     // Without a server payload current_todo_state may fall back to disk.
     let tasks: Vec<_> = if app.remote_todos_payload.is_some() {
@@ -152,11 +197,36 @@ fn snapshot(app: &App, title: &str, workers: &str) -> Value {
     } else {
         Vec::new()
     };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let (commits, unpushed, files) = git_rows(super::helpers::cached_git_info().as_ref(), now);
+    let (input, output) = app.observed_session_tokens();
+    let priced = app.cost.price_available()
+        && (app.cost.priced
+            || app.cost.remote_call.receipt_usd().is_some()
+            || app.streaming.response_output.pending_cost > 0.0);
+    let usage = usage_summary(input, output, app.session_tokens_partial(), priced);
+    let used = app.current_stream_context_tokens();
+    let remaining = match used {
+        Some(used) if app.context_limit > 0 => format!(
+            "{} ctx left",
+            crate::kv_cache_monitor::format_token_count(app.context_limit.saturating_sub(used))
+        ),
+        _ if app.streaming.streaming_context_stale || app.cost.remote_call.prompt_invalidated => {
+            "context syncing".into()
+        }
+        _ => "context not reported".into(),
+    };
     json!({
+        "commits": commits,
+        "unpushed": unpushed,
+        "overview": {"usage": usage, "files": files, "remaining": remaining},
         "title": title,
         "model": app.remote_provider_model.as_deref().unwrap_or_default(),
         "effort": app.remote_reasoning_effort.as_deref().unwrap_or_default(),
-        "used": app.current_stream_context_tokens(),
+        "used": used,
         "limit": app.context_limit,
         "compacting": app.remote_compacting,
         "tasks": tasks,
@@ -209,6 +279,72 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
         cleanup(&path, &mut previous);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn panel_git_rows_preserve_cached_details() {
+        use crate::tui::info_widget::{DirtyFile, RecentCommit};
+        assert_eq!(git_rows(None, 0), (vec![], None, vec![]));
+        assert_eq!(git_rows(Some(&GitInfo::default()), 0).1, Some(0));
+        let info = GitInfo {
+            ahead: 12,
+            recent_commits: vec![RecentCommit {
+                hash: "123abcd".into(),
+                subject: "提交".into(),
+                timestamp: 60,
+                unpushed: true,
+                ..Default::default()
+            }],
+            dirty_files: vec![
+                DirtyFile {
+                    status: 'M',
+                    path: "src/a b.rs".into(),
+                    added: Some(0),
+                    removed: Some(3),
+                    ..Default::default()
+                },
+                DirtyFile::new('?', "new.bin"),
+            ],
+            ..Default::default()
+        };
+        let (commits, unpushed, files) = git_rows(Some(&info), 180);
+        assert_eq!(
+            json!(commits),
+            json!([{"hash":"123abcd","subject":"提交","age":"2m"}])
+        );
+        assert_eq!(unpushed, Some(12));
+        assert_eq!(
+            json!(files),
+            json!([
+                {"path":"src/a b.rs","status":"M","added":0,"removed":3},
+                {"path":"new.bin","status":"?","added":null,"removed":null}
+            ])
+        );
+    }
+
+    #[test]
+    fn panel_overview_uses_session_counts() {
+        let mut app = App::new_for_remote(None);
+        app.remote_total_tokens = Some((39_100_000, 51_000));
+        app.context_limit = 216_000;
+        app.cost.remote_call.prompt_tokens = Some(0);
+        let data = snapshot(&app, "test", "");
+        assert!(data["commits"].is_array());
+        assert!(data.get("unpushed").is_some());
+        let overview = &data["overview"];
+        assert!(overview["files"].is_array());
+        assert_eq!(overview["usage"], "39.1M in ↑ 51.0K out · price unknown");
+        assert_eq!(overview["remaining"], "216K ctx left");
+        app.streaming.streaming_context_stale = true;
+        assert_eq!(
+            snapshot(&app, "test", "")["overview"]["remaining"],
+            "context syncing"
+        );
+        assert_eq!(
+            usage_summary(0, 1, true, false),
+            "? in ↑ 1 out · partial tokens"
+        );
+        assert_eq!(usage_summary(2, 1, false, true), "2 in ↑ 1 out");
     }
 
     #[test]
