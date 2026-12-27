@@ -23,24 +23,43 @@ pub(super) fn snapshot(messages: &[Message]) -> String {
             match block {
                 ContentBlock::Text { text, .. } => {
                     let text = text.trim_start();
-                    if text.starts_with('<') || crate::message::legacy_display_role(text).is_some() {
+                    if text.starts_with('<') || crate::message::legacy_display_role(text).is_some()
+                    {
                         continue;
                     }
                     if message.role == Role::User && task.is_empty() {
                         task = preview(text, 320);
-                    } else if message.role == Role::Assistant && progress.is_empty() && task.is_empty() {
+                    } else if message.role == Role::Assistant
+                        && progress.is_empty()
+                        && task.is_empty()
+                    {
                         progress = preview(text, 320);
                     }
                 }
-                ContentBlock::ToolResult { tool_use_id, is_error, .. } => {
-                    results.insert(tool_use_id, if *is_error == Some(true) { "error" } else { "ok" });
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    ..
+                } => {
+                    results.insert(
+                        tool_use_id,
+                        if *is_error == Some(true) {
+                            "error"
+                        } else {
+                            "ok"
+                        },
+                    );
                 }
-                ContentBlock::ToolUse { id, name, input, .. } => {
+                ContentBlock::ToolUse {
+                    id, name, input, ..
+                } => {
                     let status = results.remove(id).unwrap_or("unconfirmed");
                     if tools.len() < 5 {
                         tools.push(format!("{}: {status}", preview(name, 40)));
                     }
-                    if files.len() == 4 { continue; }
+                    if files.len() == 4 {
+                        continue;
+                    }
                     let mut record = |path: &str| {
                         let path = preview(path, 112);
                         if !path.is_empty() && files.len() < 4 {
@@ -49,13 +68,29 @@ pub(super) fn snapshot(messages: &[Message]) -> String {
                     };
                     match name.as_str() {
                         "edit" | "write" => {
-                            if let Some(path) = input["file_path"].as_str() { record(path); }
+                            if let Some(path) = input["file_path"].as_str() {
+                                record(path);
+                            }
                         }
                         "apply_patch" => {
                             if let Some(patch) = input["patch_text"].as_str() {
-                                for line in patch[..patch.floor_char_boundary(patch.len().min(16384))].lines() {
-                                    for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ", "file ", "new ", "remove ", "move "] {
-                                        if let Some(path) = line.strip_prefix(prefix) { record(path); }
+                                for line in patch
+                                    [..patch.floor_char_boundary(patch.len().min(16384))]
+                                    .lines()
+                                {
+                                    for prefix in [
+                                        "*** Update File: ",
+                                        "*** Add File: ",
+                                        "*** Delete File: ",
+                                        "*** Move to: ",
+                                        "file ",
+                                        "new ",
+                                        "remove ",
+                                        "move ",
+                                    ] {
+                                        if let Some(path) = line.strip_prefix(prefix) {
+                                            record(path);
+                                        }
                                     }
                                 }
                             }
@@ -68,10 +103,21 @@ pub(super) fn snapshot(messages: &[Message]) -> String {
         }
     }
     let mut lines = Vec::new();
-    for (label, value) in [("Task", task), ("Progress", progress), ("File operations", files.join(", ")), ("Tools", tools.join(", "))] {
-        if !value.is_empty() { lines.push(format!("{label}: {value}")); }
+    for (label, value) in [
+        ("Task", task),
+        ("Progress", progress),
+        ("File operations", files.join(", ")),
+        ("Tools", tools.join(", ")),
+    ] {
+        if !value.is_empty() {
+            lines.push(format!("{label}: {value}"));
+        }
     }
-    if lines.is_empty() { String::new() } else { format!("[W0 Recent work, newest first]\n{}", lines.join("\n")) }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("[W0 Recent work, newest first]\n{}", lines.join("\n"))
+    }
 }
 
 #[cfg(test)]
@@ -94,14 +140,17 @@ mod tests {
     fn reports_status_without_payloads() {
         let mut call = Message::assistant_text("");
         call.content = vec![
-            ContentBlock::ReasoningTrace { text: "hidden".into() },
+            ContentBlock::ReasoningTrace {
+                text: "hidden".into(),
+            },
             ContentBlock::ToolUse {
                 id: "a".into(),
                 name: "write".into(),
                 input: serde_json::json!({"file_path":"src/lib.rs", "content":"hidden"}),
                 thought_signature: Some("hidden".into()),
             },
-        ].into();
+        ]
+        .into();
         assert!(snapshot(std::slice::from_ref(&call)).contains("unconfirmed"));
         let text = snapshot(&[call, Message::tool_result("a", "hidden", true)]);
         assert!(text.contains("write src/lib.rs: error"));

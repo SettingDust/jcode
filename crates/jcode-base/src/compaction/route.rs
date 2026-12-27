@@ -177,6 +177,9 @@ mod tests {
             } else {
                 let state = manager.persisted_state().unwrap();
                 assert_eq!(state.compacted_count, 2);
+                let restored_index:serde_json::Value=serde_json::from_str(state.hierarchy.as_ref().unwrap()).unwrap();
+                assert_eq!(restored_index["tree"]["nodes"]["n1"]["end"],2);
+                assert!(state.summary_text.contains("[M1]"));
                 assert!(state.summary_text.contains("no push"));
                 let mut restored = CompactionManager::new();
                 restored.restore_persisted_state(&state, history.len());

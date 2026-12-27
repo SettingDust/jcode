@@ -5,7 +5,7 @@ use super::*;
 fn kagi_websearch_documented_config_parses() {
     let docs = include_str!("../../../../docs/kagi-web-search.md");
     let example = docs
-        .split("```toml\n")
+        .split("```toml")
         .nth(1)
         .unwrap()
         .split("```")

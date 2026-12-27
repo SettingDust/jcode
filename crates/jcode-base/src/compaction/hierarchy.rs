@@ -27,21 +27,36 @@ fn fingerprint(messages: &[Message]) -> Result<Key> {
 fn chars(messages: &[Message]) -> usize {
     messages.iter().map(message_char_count).sum()
 }
-fn project(rows: &[(String, Layers)], budget: usize) -> String {
-    let mut left = budget.saturating_sub(
-        rows.iter()
-            .map(|(id, t)| id.chars().count() + t[3].chars().count() + 2)
-            .sum(),
-    );
-    let mut out = Vec::new();
-    for (id, t) in rows.iter().rev() {
-        let extra = |text: &String| text.chars().count().saturating_sub(t[3].chars().count());
-        let selected = t.iter().find(|v| extra(v) <= left).unwrap_or(&t[3]);
-        left -= extra(selected);
-        out.push(format!("{id}\n{selected}"));
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Index {
+    version: u8,
+    covered: usize,
+    legacy: String,
+    tree: tree::Tree,
+}
+
+pub(super) fn sections(text: &str) -> Vec<ContentBlock> {
+    let mut parts = Vec::new();
+    for line in text.lines() {
+        if matches!(line, "[M0]" | "[M1]" | "[W0]") || parts.is_empty() {
+            parts.push(ContentBlock::Text {
+                text: if parts.is_empty() {
+                    "## Previous Conversation Summary\n\n".into()
+                } else {
+                    String::new()
+                },
+                cache_control: None,
+            });
+        }
+        if let Some(ContentBlock::Text { text, .. }) = parts.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
     }
-    out.reverse();
-    out.join("\n")
+    if let Some(ContentBlock::Text { text, .. }) = parts.last_mut() {
+        text.push_str("\n---\n\n");
+    }
+    parts
 }
 impl CompactionManager {
     pub(super) fn staged(&self) -> bool {
@@ -94,6 +109,17 @@ impl CompactionManager {
         let limit = ((self.token_budget as f32 * cfg.target_ratio) as usize)
             .saturating_mul(CHARS_PER_TOKEN)
             .saturating_sub(chars(&active[end..]) + SYSTEM_OVERHEAD_TOKENS * CHARS_PER_TOKEN);
+        let mut index = self
+            .index
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Index>(raw).ok())
+            .filter(|i| i.version == 2 && i.covered == offset && i.tree.valid(offset))
+            .unwrap_or_else(|| Index {
+                version: 2,
+                covered: offset,
+                legacy: old,
+                tree: Default::default(),
+            });
         let cache = self.stage.cache.clone();
         let label = if preview {
             "hierarchical-preview"
@@ -115,7 +141,7 @@ impl CompactionManager {
                     cfg.model.as_deref(),
                     cfg.reasoning_effort.as_deref(),
                 )?;
-                let mut rows = Vec::new();
+                let count = ranges.len();
                 for range in ranges {
                     let block = &source[range.clone()];
                     let mut hash = Sha256::new();
@@ -140,45 +166,55 @@ impl CompactionManager {
                             t
                         }
                     };
-                    rows.push((
-                        format!(
-                            "[L1 messages {}..{}; local records from 1]",
-                            offset + range.start + 1,
-                            offset + range.end
-                        ),
-                        layers,
-                    ));
+                    index
+                        .tree
+                        .push(offset + range.start, offset + range.end, layers);
                 }
-                let mut frozen = old;
-                if !preview
-                    && frozen.chars().count() > limit / 2
-                    && frozen.chars().count() > cfg.chunk_tokens
-                {
+                if !preview && index.tree.needs_merge() {
                     let merge = route::resolve(
                         provider,
                         cfg.merge_model.as_deref().or(cfg.model.as_deref()),
                         cfg.reasoning_effort.as_deref(),
                     )?;
-                    let merged = tiers::summarize(merge, &[Message::user(&frozen)]).await?;
-                    let next = format!("[L2 messages 1..{offset}]\n{}", merged[0]);
-                    if next.chars().count() < frozen.chars().count() {
-                        frozen = next;
-                    }
+                    index
+                        .tree
+                        .fold(merge, cfg.chunk_tokens.saturating_mul(CHARS_PER_TOKEN))
+                        .await?;
                 }
-                let delta = project(&rows, limit.saturating_sub(frozen.chars().count()));
-                let text = if frozen.is_empty() {
-                    delta
-                } else {
-                    format!("{frozen}\n{delta}")
-                };
+                index.covered = offset + end;
+                let work = work::snapshot(&source);
+                let available =
+                    limit.saturating_sub(work.chars().count() + index.legacy.chars().count() + 20);
+                let (frozen, delta) = index.tree.render(available);
+                let mut parts = Vec::new();
+                if !index.legacy.is_empty() || !frozen.is_empty() {
+                    parts.push(format!(
+                        "[M0]\n{}{}{}",
+                        index.legacy,
+                        if !index.legacy.is_empty() && !frozen.is_empty() {
+                            "\n"
+                        } else {
+                            ""
+                        },
+                        frozen
+                    ));
+                }
+                if !delta.is_empty() {
+                    parts.push(format!("[M1]\n{delta}"));
+                }
+                if !work.is_empty() {
+                    parts.push(format!("[W0]\n{work}"));
+                }
+                let text = parts.join("\n");
                 crate::logging::info(&format!(
                     "[compaction] {label} model={} blocks={} source_chars={} projected_summary_chars={} target_chars={limit}",
                     model.model(),
-                    rows.len(),
+                    count,
                     chars(&source),
                     text.chars().count()
                 ));
                 Ok(CompactionResult {
+                    hierarchy: Some(serde_json::to_string(&index)?),
                     summary_text: text,
                     openai_encrypted_content: None,
                     covers_up_to_turn: end,
@@ -221,10 +257,7 @@ mod tests {
     use super::*;
     #[test]
     fn compaction_projection_preserves_order_and_minimum() {
-        let layers = ["full", "med", "lo", "x"].map(String::from);
-        let rows = [("a".into(), layers.clone()), ("b".into(), layers)];
-        assert_eq!(project(&rows, 0), "a\nx\nb\nx");
-        assert_eq!(project(&rows, 11), "a\nx\nb\nfull");
+        assert_eq!(sections("[M0]\na\n[M1]\nb\n[W0]\nc").len(), 3);
         assert_ne!(
             fingerprint(&[Message::user("a")]).unwrap(),
             fingerprint(&[Message::user("b")]).unwrap()

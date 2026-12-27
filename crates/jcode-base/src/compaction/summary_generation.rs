@@ -61,6 +61,7 @@ pub(super) async fn generate_compaction_artifact(
             ));
         } else if native.openai_encrypted_content.is_some() || native.summary_text.is_some() {
             return Ok(CompactionResult {
+                hierarchy: None,
                 summary_text: native.summary_text.unwrap_or_default(),
                 openai_encrypted_content: native.openai_encrypted_content,
                 covers_up_to_turn: messages.len(),
@@ -96,6 +97,7 @@ pub(super) async fn generate_compaction_artifact(
     );
 
     Ok(CompactionResult {
+                hierarchy: None,
         summary_text: validate_compaction_summary(summary)?,
         openai_encrypted_content: None,
         covers_up_to_turn: messages.len(),

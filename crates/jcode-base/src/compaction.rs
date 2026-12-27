@@ -47,6 +47,7 @@ const HARD_THRESHOLD_PENDING_POLL_MS: u64 = 50;
 
 /// Result from background compaction task
 struct CompactionResult {
+    hierarchy: Option<String>,
     summary_text: String,
     openai_encrypted_content: Option<String>,
     covers_up_to_turn: usize,
@@ -84,6 +85,7 @@ pub use image_history::compact_request_images;
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
     stage: hierarchy::Stage,
+    index: Option<String>,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
     compacted_count: usize,
@@ -182,6 +184,7 @@ impl CompactionManager {
             active_summary: None,
             active_chars: ActiveCharEstimate::default(),
             stage: Default::default(),
+            index: None,
             pending_task: None,
             pending_trigger: None,
             pending_cutoff: 0,
@@ -392,6 +395,7 @@ impl CompactionManager {
         self.semantic_embed_cache_counter = 0;
         self.total_turns = total_messages;
         self.compacted_count = state.compacted_count.min(total_messages);
+        self.index = state.hierarchy.clone();
         self.active_chars
             .reset_pending(total_messages > self.compacted_count);
         self.active_summary = Some(Summary {
@@ -435,7 +439,7 @@ impl CompactionManager {
         match (self.active_summary.as_ref(), state) {
             (None, None) => true,
             (Some(summary), Some(state)) => {
-                summary.text == state.summary_text
+                self.index == state.hierarchy && summary.text == state.summary_text
                     && summary.openai_encrypted_content == state.openai_encrypted_content
                     && summary.covers_up_to_turn == state.covers_up_to_turn
                     && summary.original_turn_count == state.original_turn_count
@@ -451,6 +455,7 @@ impl CompactionManager {
             .as_ref()
             .map(|summary| crate::session::StoredCompactionState {
                 summary_text: summary.text.clone(),
+                hierarchy: self.index.clone(),
                 openai_encrypted_content: summary.openai_encrypted_content.clone(),
                 covers_up_to_turn: summary.covers_up_to_turn,
                 original_turn_count: summary.original_turn_count,
@@ -1320,6 +1325,7 @@ impl CompactionManager {
                 self.active_chars =
                     ActiveCharEstimate::from_messages(self.active_messages(all_messages));
 
+                self.index = result.hierarchy;
                 // Store summary
                 self.active_summary = Some(summary);
                 self.discard_oversized_openai_native_compaction();
@@ -1431,7 +1437,9 @@ impl CompactionManager {
 
                 result.push(Message {
                     role: Role::User,
-                    content: vec![summary_block].into(),
+                    content: if self.index.is_some() && summary.openai_encrypted_content.is_none() {
+                        hierarchy::sections(&summary.text).into()
+                    } else { vec![summary_block].into() },
                     timestamp: None,
                     tool_duration_ms: None,
                 });
@@ -1646,6 +1654,7 @@ impl CompactionManager {
             .saturating_add(cutoff)
             .min(all_messages.len());
         self.active_chars = remaining;
+        self.index = None;
         self.active_summary = Some(summary);
         self.observed_input_tokens = None;
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
@@ -1791,6 +1800,8 @@ mod summary_generation;
 mod route;
 mod tiers;
 mod hierarchy;
+mod tree;
+mod work;
 use summary_generation::generate_compaction_artifact;
 #[cfg(test)]
 use summary_generation::validate_compaction_summary;
