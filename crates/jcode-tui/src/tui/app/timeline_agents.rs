@@ -87,7 +87,7 @@ fn describe(member: &SwarmMemberStatus) -> (&str, Option<&str>) {
     (status, activity)
 }
 
-pub(super) fn rows(app: &App) -> Vec<String> {
+pub(super) fn groups(app: &App) -> Vec<Vec<String>> {
     let Some(current) = app.active_client_session_id() else {
         return Vec::new();
     };
@@ -99,12 +99,18 @@ pub(super) fn rows(app: &App) -> Vec<String> {
         }
         let name = label(&member.session_id, member.friendly_name.as_deref());
         let (status, activity) = describe(&member);
-        result.push(format!("{name} · {status}"));
+        let mut lines = vec![format!("{name} · {status}")];
         if let Some(text) = activity {
-            result.push(text.split_whitespace().collect::<Vec<_>>().join(" "));
+            lines.push(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
+        result.push(lines);
     }
     result
+}
+
+#[cfg(test)]
+fn rows(app: &App) -> Vec<String> {
+    groups(app).into_iter().flatten().collect()
 }
 
 #[cfg(test)]

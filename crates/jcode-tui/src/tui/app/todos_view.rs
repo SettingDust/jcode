@@ -73,8 +73,8 @@ impl App {
         }
         self.refresh_workers(false)
     }
-    pub(super) fn worker_rows(&self) -> Vec<String> {
-        let mut worker_rows = timeline_agents::rows(self);
+    pub(super) fn worker_groups(&self) -> Vec<Vec<String>> {
+        let mut groups = timeline_agents::groups(self);
         if self.remote_todos_payload.is_some() {
             let state = self.current_todo_state();
             let todos = &state.0;
@@ -98,10 +98,10 @@ impl App {
                     continue;
                 }
                 let activity = agent.activity.as_deref().unwrap_or(&agent.status);
-                worker_rows.push(format!("{label} · {activity}"));
+                let mut lines = vec![format!("{label} · {activity}")];
                 if let Some(live) = &agent.live_status {
                     let action = live.tool_name.as_deref().unwrap_or(&live.phase);
-                    worker_rows.push(format!("{action} · {}s", live.elapsed_ms / 1000));
+                    lines.push(format!("{action} · {}s", live.elapsed_ms / 1000));
                     {
                         let mut metrics = Vec::new();
                         if let Some(n) = live.input_tokens {
@@ -114,13 +114,14 @@ impl App {
                             metrics.push(format!("{:.1} tps", n as f64 / 1000.));
                         }
                         if !metrics.is_empty() {
-                            worker_rows.push(metrics.join(" "));
+                            lines.push(metrics.join(" "));
                         }
                     }
                 }
+                groups.push(lines);
             }
         }
-        worker_rows
+        groups
     }
 
     fn refresh_workers(&mut self, open: bool) -> bool {
@@ -138,7 +139,7 @@ impl App {
             self.side_panel_explicit_hidden = false;
         }
         self.workers.checked = Some(Instant::now());
-        let worker_rows = self.worker_rows();
+        let worker_rows: Vec<_> = self.worker_groups().into_iter().flatten().collect();
         let content = if worker_rows.is_empty() {
             "◆ No subagents in this session".to_owned()
         } else {

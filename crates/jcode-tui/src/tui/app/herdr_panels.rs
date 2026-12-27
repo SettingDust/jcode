@@ -20,7 +20,10 @@ pub(super) struct Panels {
 }
 
 fn safe_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 impl Panels {
@@ -36,7 +39,9 @@ impl Panels {
         if !self.enabled() {
             return false;
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
         self.last_open = now.as_nanos().max(self.last_open + 1);
         self.workers = self.last_open.to_string();
         true
@@ -47,29 +52,35 @@ impl Panels {
     }
 
     fn start(&mut self) {
-        let Ok(id) = jcode_env::var("HC_TERMINAL_ID") else { return };
+        let Ok(id) = jcode_env::var("HC_TERMINAL_ID") else {
+            return;
+        };
         if !safe_id(&id) {
             return;
         }
         let (tx, rx) = sync_channel::<Option<Value>>(1);
         let enabled = self.enabled.clone();
-        let thread = std::thread::Builder::new().name("herdr-panels".into()).spawn(move || {
-            let Ok(home) = crate::storage::jcode_dir() else { return };
-            let directory = home.join("herdr-panels");
-            let marker = directory.join("enabled");
-            let path = directory.join(format!("{id}.json"));
-            let mut previous = Vec::new();
-            for snapshot in rx {
-                let active = marker.is_file();
-                enabled.store(active, Ordering::Relaxed);
-                if !active {
-                    cleanup(&path, &mut previous);
-                } else if let Some(value) = snapshot {
-                    let _ = publish(&path, &mut previous, &value);
+        let thread = std::thread::Builder::new()
+            .name("herdr-panels".into())
+            .spawn(move || {
+                let Ok(home) = crate::storage::jcode_dir() else {
+                    return;
+                };
+                let directory = home.join("herdr-panels");
+                let marker = directory.join("enabled");
+                let path = directory.join(format!("{id}.json"));
+                let mut previous = Vec::new();
+                for snapshot in rx {
+                    let active = marker.is_file();
+                    enabled.store(active, Ordering::Relaxed);
+                    if !active {
+                        cleanup(&path, &mut previous);
+                    } else if let Some(value) = snapshot {
+                        let _ = publish(&path, &mut previous, &value);
+                    }
                 }
-            }
-            cleanup(&path, &mut previous);
-        });
+                cleanup(&path, &mut previous);
+            });
         if let Ok(thread) = thread {
             self.sender = Some(tx);
             self.thread = Some(thread);
@@ -77,7 +88,10 @@ impl Panels {
     }
 
     pub(super) fn sync(&mut self, app: &App, session: &str, title: &str) {
-        if self.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        if self
+            .checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
             return;
         }
         if self.checked.is_none() {
@@ -108,9 +122,15 @@ impl Drop for Panels {
 fn snapshot(app: &App, title: &str, workers: &str) -> Value {
     // Without a server payload current_todo_state may fall back to disk.
     let tasks: Vec<_> = if app.remote_todos_payload.is_some() {
-        app.current_todo_state().0.iter().map(|todo| json!({
-            "content": todo.content, "status": todo.status, "group": todo.group,
-        })).collect()
+        app.current_todo_state()
+            .0
+            .iter()
+            .map(|todo| {
+                json!({
+                    "content": todo.content, "status": todo.status, "group": todo.group,
+                })
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -122,7 +142,7 @@ fn snapshot(app: &App, title: &str, workers: &str) -> Value {
         "limit": app.context_limit,
         "compacting": app.remote_compacting,
         "tasks": tasks,
-        "agents": app.worker_rows(),
+        "agents": app.worker_groups(),
         "workers": workers,
     })
 }
@@ -148,8 +168,8 @@ fn cleanup(path: &Path, previous: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::todos_view::handle_todos_view_command;
+    use super::*;
 
     #[test]
     fn panel_ids_and_atomic_updates() {
@@ -180,7 +200,10 @@ mod tests {
         assert_eq!(empty["tasks"], json!([]));
         assert_eq!(empty["agents"], json!([]));
         assert_eq!(empty["workers"], "");
-        app.herdr_panels.get_mut().enabled.store(true, Ordering::Relaxed);
+        app.herdr_panels
+            .get_mut()
+            .enabled
+            .store(true, Ordering::Relaxed);
         assert!(handle_todos_view_command(&mut app, "/workers"));
         let first = app.herdr_panels.borrow().workers.clone();
         assert!(!first.is_empty());
