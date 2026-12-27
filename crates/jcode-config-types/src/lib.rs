@@ -296,14 +296,9 @@ pub struct CompactionConfig {
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
-    /// Summary strategy, independent of the trigger mode.
-    #[serde(deserialize_with = "deserialize_compaction_strategy")]
-    pub strategy: String,
     pub adaptive: AdaptiveCompactionConfig,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
-    pub merge_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(deserialize_with = "deserialize_chunk_tokens")]
@@ -370,7 +365,7 @@ pub struct CompactionConfig {
     pub providers: BTreeMap<String, ProviderCompactionConfig>,
 }
 
-/// Settings for the adaptive summary strategy.
+/// Adaptive compaction settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdaptiveCompactionConfig {
@@ -434,14 +429,6 @@ pub struct ProviderCompactionConfig {
     /// Zero disables the cap for this provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<usize>,
-}
-
-fn deserialize_compaction_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let value = String::deserialize(d)?;
-    match value.as_str() {
-        "legacy" | "hierarchical" | "shadow" | "adaptive" => Ok(value),
-        _ => Err(serde::de::Error::custom("compaction.strategy must be legacy, hierarchical, shadow or adaptive")),
-    }
 }
 
 fn deserialize_summary_model<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -522,10 +509,8 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             mode: CompactionMode::Reactive,
-            strategy: "legacy".into(),
             adaptive: AdaptiveCompactionConfig::default(),
             model: None,
-            merge_model: None,
             reasoning_effort: None,
             chunk_tokens: 8192,
             target_ratio: 0.35,
