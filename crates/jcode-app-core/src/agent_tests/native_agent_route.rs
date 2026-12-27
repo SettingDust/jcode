@@ -338,7 +338,7 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
             }
             assert!(agent.session.messages.len() >= before);
             agent.add_message(Role::User, user_text("continue"));
-            assert!(agent.native_agent_messages().len() < before);
+            assert!(agent.native_agent_messages().await.len() < before);
         }
     }
 }
@@ -363,7 +363,7 @@ async fn serverless_relay_manual_compaction_does_not_execute_another_turn() {
     assert!(!summary.contains("context overflow"), "{summary}");
     assert!(summary.contains("Manual checkpoint"), "{summary}");
     agent.add_message(Role::User, user_text("resume now"));
-    let messages = agent.native_agent_messages();
+    let messages = agent.native_agent_messages().await;
     assert!(messages.len() < before);
     assert!(
         matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains(summary))
@@ -470,12 +470,12 @@ async fn antigravity_handoff_only_on_first_turn_after_a_provider_switch() {
     );
     agent.log_env_snapshot("set_route_selection");
     agent.add_message(Role::User, user_text("continue"));
-    let messages = agent.native_agent_messages();
+    let messages = agent.native_agent_messages().await;
     assert!(
         matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains("previous decision") && !text.contains("background secret"))
     );
     assert_eq!(messages[0].content.len(), 2);
     agent.add_message(Role::Assistant, user_text("native answer"));
     agent.add_message(Role::User, user_text("next"));
-    assert_eq!(agent.native_agent_messages()[0].content.len(), 1);
+    assert_eq!(agent.native_agent_messages().await[0].content.len(), 1);
 }

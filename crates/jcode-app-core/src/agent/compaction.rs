@@ -2,6 +2,23 @@ use super::*;
 use crate::compaction::LocalCompactionReason;
 
 impl Agent {
+    pub(super) async fn final_request_messages(
+        &self,
+        mut messages: Vec<Message>,
+    ) -> Result<Vec<Message>> {
+        if crate::config::config().features.message_timestamps && !self.provider.owns_agent_loop() {
+            messages = Message::with_timestamps(&messages);
+        }
+        if self.provider.uses_jcode_compaction() {
+            self.registry
+                .compaction()
+                .read()
+                .await
+                .fit_request_payload(&mut messages)?;
+        }
+        Ok(messages)
+    }
+
     pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
@@ -61,12 +78,10 @@ impl Agent {
 
     // A relay summary request would execute another hosted agent turn. Use
     // the same thresholds, but build a synchronous local checkpoint instead.
-    pub(super) fn preflight_relay_context(&mut self) {
+    pub(super) async fn preflight_relay_context(&mut self) {
         let compaction = self.registry.compaction();
+        let manager = compaction.write().await;
         let reason = {
-            let Ok(manager) = compaction.try_read() else {
-                return;
-            };
             let history = self.session.provider_messages();
             if manager.hard_context_usage_with(history) >= crate::compaction::CRITICAL_THRESHOLD {
                 LocalCompactionReason::Critical
@@ -76,7 +91,7 @@ impl Agent {
                 return;
             }
         };
-        let (notice, _) = self.checkpoint_relay(reason);
+        let (notice, _) = self.checkpoint_relay_locked(manager, reason);
         logging::info(&format!("Serverless checkpoint (threshold): {notice}"));
     }
 
@@ -97,9 +112,17 @@ impl Agent {
     // A summary request through this relay would start another real agent turn.
     fn checkpoint_relay(&mut self, reason: LocalCompactionReason) -> (String, bool) {
         let compaction = self.registry.compaction();
-        let Ok(mut manager) = compaction.try_write() else {
+        let Ok(manager) = compaction.try_write() else {
             return ("Compaction is busy. Try again shortly.".into(), false);
         };
+        self.checkpoint_relay_locked(manager, reason)
+    }
+
+    fn checkpoint_relay_locked(
+        &mut self,
+        mut manager: tokio::sync::RwLockWriteGuard<'_, crate::compaction::CompactionManager>,
+        reason: LocalCompactionReason,
+    ) -> (String, bool) {
         let dropped = match manager.compact_locally_with(self.session.provider_messages(), reason) {
             Ok(count) => count,
             Err(reason) => return (format!("Cannot compact: {reason}"), false),

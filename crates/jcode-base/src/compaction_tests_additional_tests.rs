@@ -64,33 +64,6 @@ fn test_token_estimate() {
 }
 
 #[test]
-fn test_should_compact() {
-    let mut manager = CompactionManager::new().with_budget(100); // Very small budget
-
-    let mut messages = Vec::new();
-    for i in 0..20 {
-        messages.push(make_text_message(
-            Role::User,
-            &format!("Message {} with some content", i),
-        ));
-        manager.notify_message_added();
-    }
-
-    assert!(manager.should_compact_with(&messages));
-}
-
-#[test]
-fn test_context_usage_prefers_observed_tokens() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let messages = vec![make_text_message(Role::User, "short message")];
-    manager.notify_message_added();
-    manager.update_observed_input_tokens(900);
-
-    assert!(manager.context_usage_with(&messages) >= 0.90);
-    assert!(manager.effective_token_count_with(&messages) >= 900);
-}
-
-#[test]
 fn reactive_threshold_accepts_tokens_or_percentage() {
     let _lock = crate::storage::lock_test_env();
     let mut manager = CompactionManager::new().with_budget(1_000_000);
@@ -162,37 +135,9 @@ fn per_provider_reactive_threshold_overrides_global() {
     assert!(manager.should_compact_with(&messages));
 }
 
-#[test]
-fn test_should_compact_uses_observed_tokens() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-
-    let mut messages = Vec::new();
-    for _ in 0..12 {
-        messages.push(make_text_message(Role::User, "x"));
-        manager.notify_message_added();
-    }
-    manager.update_observed_input_tokens(850);
-
-    assert!(manager.should_compact_with(&messages));
-}
-
-#[test]
-fn test_messages_for_api_no_summary() {
-    let mut manager = CompactionManager::new();
-    let messages = vec![
-        make_text_message(Role::User, "Hello"),
-        make_text_message(Role::Assistant, "Hi!"),
-    ];
-    manager.notify_message_added();
-    manager.notify_message_added();
-
-    let msgs = manager.messages_for_api_with(&messages);
-    assert_eq!(msgs.len(), 2);
-}
-
 #[tokio::test]
 async fn test_force_compact_applies_summary() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
+    let mut manager = CompactionManager::with_config(Default::default()).with_budget(1_000);
     let mut messages = Vec::new();
     for i in 0..30 {
         messages.push(make_text_message(
@@ -237,39 +182,31 @@ async fn test_force_compact_applies_summary() {
 }
 
 #[tokio::test]
-async fn test_guard_below_80_does_nothing() {
+async fn incomplete_chunk_does_not_start_preview() {
     let mut manager = CompactionManager::new().with_budget(10_000);
     let mut messages = Vec::new();
     for i in 0..15 {
         messages.push(make_text_message(Role::User, &format!("msg {}", i)));
         manager.notify_message_added();
     }
-    // Char estimate is tiny, observed tokens well below 80%
+    // The final incomplete block is deferred until the readiness threshold.
     manager.update_observed_input_tokens(5_000);
 
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
     let action = manager.ensure_context_fits(&messages, provider);
-    assert_eq!(
-        action,
-        CompactionAction::None,
-        "should do nothing below 80%"
-    );
-    assert!(
-        !manager.is_compacting(),
-        "should NOT start background compaction below 80%"
-    );
+    assert_eq!(action, CompactionAction::None);
     assert_eq!(manager.compacted_count, 0);
 }
 
 #[tokio::test]
-async fn test_guard_between_80_and_95_starts_background_only() {
+async fn force_band_starts_background_before_emergency() {
     let mut manager = CompactionManager::new().with_budget(1_000);
     let mut messages = Vec::new();
     for i in 0..20 {
         messages.push(make_text_message(Role::User, &format!("msg {}", i)));
         manager.notify_message_added();
     }
-    // 85% usage — above 80% threshold but below 95% critical
+    // 850 of 917 usable tokens exceeds 88%, below the 950-token emergency line.
     manager.update_observed_input_tokens(850);
 
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);

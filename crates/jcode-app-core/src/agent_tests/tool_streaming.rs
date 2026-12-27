@@ -696,7 +696,7 @@ async fn check_swarm_parallelism_delivery(streaming: bool) {
         }
     }
     assert_eq!(injections, usize::from(streaming));
-    let (messages, _) = agent.messages_for_provider();
+    let (messages, _) = agent.messages_for_provider().await;
     let index = messages
         .iter()
         .position(|m| message_text(m) == reminder)

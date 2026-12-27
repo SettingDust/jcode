@@ -510,6 +510,7 @@ codemode = true
 [compaction]
 # Strategies: legacy, shadow, adaptive.
 strategy = "adaptive"
+target_ratio = 0.25
 # Reactive uses fixed thresholds. Proactive predicts future growth.
 mode = "reactive"
 # Reactive starts at either threshold, whichever is reached first.
@@ -529,8 +530,9 @@ proactive_floor_tokens = 150000
 [compaction.adaptive]
 prepare_threshold = 0.5
 execute_threshold = 0.65
-force_threshold = 0.85
-cache_ttl_secs = 300
+force_threshold = 0.88
+# After 25 idle minutes, consider the next request a cache refresh opportunity.
+cache_ttl_secs = 1500
 persist_previews = true
 tool_reduction = true
 agent_reduction = true

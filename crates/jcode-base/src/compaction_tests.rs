@@ -1036,6 +1036,15 @@ fn test_recover_within_budget_truncates_when_tail_still_too_large() {
     }
     manager.update_observed_input_tokens(50_000);
 
+    let mut request = messages[messages.len() - 2..].to_vec();
+    manager.fit_request_payload(&mut request).unwrap();
+    assert!(message_char_count(&request[1]) < 4000);
+    assert!(message_char_count(messages.last().unwrap()) > 20_000);
+    assert!(
+        manager
+            .fit_request_payload(&mut [Message::user(&"x".repeat(5000))])
+            .is_err()
+    );
     let recovery = manager.recover_within_budget(&mut messages);
     assert!(recovery.did_anything());
     assert!(

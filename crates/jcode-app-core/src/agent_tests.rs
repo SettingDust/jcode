@@ -1129,7 +1129,15 @@ async fn messages_for_provider_replays_persisted_native_compaction_in_auto_mode(
         .apply_openai_native_compaction("enc_auto".to_string(), 1)
         .expect("persist native compaction");
 
-    let (messages, event) = agent.messages_for_provider();
+    let compaction = agent.registry.compaction();
+    let guard = compaction.read().await;
+    let (messages, event) = {
+        let request = agent.messages_for_provider();
+        tokio::pin!(request);
+        assert!(futures::poll!(&mut request).is_pending());
+        drop(guard);
+        request.await
+    };
     assert!(event.is_none());
     assert!(!messages.is_empty());
     match &messages[0].content[0] {
@@ -1184,7 +1192,7 @@ async fn oversized_openai_native_compaction_is_persisted_as_text_fallback() {
             .contains("OpenAI native compaction state was discarded")
     );
 
-    let (messages, event) = agent.messages_for_provider();
+    let (messages, event) = agent.messages_for_provider().await;
     assert!(event.is_none());
     assert!(!messages.is_empty());
     assert!(messages.iter().all(|message| {
@@ -1205,6 +1213,32 @@ async fn oversized_openai_native_compaction_is_persisted_as_text_fallback() {
             .iter()
             .any(|message| message.role == Role::Assistant)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn critical_request_releases_compaction_lock_until_timeout() {
+    use crate::compaction::{CompactionAction, CompactionManager};
+
+    let provider: Arc<dyn Provider> = Arc::new(DelayedProvider {
+        open_delay: Duration::from_secs(60),
+        first_event_delay: Duration::ZERO,
+    });
+    let messages: Vec<_> = (0..30)
+        .map(|i| Message::user(&format!("turn {i} {}", "x".repeat(120))))
+        .collect();
+    let lock = tokio::sync::RwLock::new(CompactionManager::new().with_budget(16_384));
+    let mut manager = lock.write().await;
+    manager
+        .force_compact_with(&messages, provider.clone())
+        .unwrap();
+    manager.update_observed_input_tokens(16_384);
+    let request = CompactionManager::ensure_context_fits_async(&lock, manager, &messages, provider);
+    tokio::pin!(request);
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(lock.try_write().is_ok());
+    tokio::time::advance(Duration::from_secs(16)).await;
+    let (_, action) = request.await;
+    assert!(matches!(action, CompactionAction::HardCompacted(_)));
 }
 
 #[tokio::test]
@@ -1234,7 +1268,7 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     let mut event = None;
     let mut compacted_messages = Vec::new();
     while Instant::now() < deadline {
-        let (messages, maybe_event) = agent.messages_for_provider();
+        let (messages, maybe_event) = agent.messages_for_provider().await;
         if maybe_event.is_some() {
             event = maybe_event;
             compacted_messages = messages;

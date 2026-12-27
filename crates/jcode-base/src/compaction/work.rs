@@ -1,3 +1,4 @@
+use super::reduction::{Outcome, outcome};
 use super::*;
 
 fn preview(text: &str, limit: usize) -> String {
@@ -39,21 +40,21 @@ pub(super) fn snapshot(messages: &[Message]) -> String {
                 ContentBlock::ToolResult {
                     tool_use_id,
                     is_error,
-                    ..
+                    content,
                 } => {
-                    results.insert(
-                        tool_use_id,
-                        if *is_error == Some(true) {
-                            "error"
-                        } else {
-                            "ok"
-                        },
-                    );
+                    results.insert(tool_use_id, (content.as_str(), *is_error));
                 }
                 ContentBlock::ToolUse {
                     id, name, input, ..
                 } => {
-                    let status = results.remove(id).unwrap_or("unconfirmed");
+                    let status = match results
+                        .remove(id)
+                        .map(|(body, error)| outcome(name, body, error))
+                    {
+                        Some(Outcome::Ok) => "ok",
+                        Some(Outcome::Error) => "error",
+                        Some(Outcome::Unconfirmed) | None => "unconfirmed",
+                    };
                     if tools.len() < 5 {
                         tools.push(format!("{}: {status}", preview(name, 40)));
                     }

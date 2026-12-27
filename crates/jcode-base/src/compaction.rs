@@ -47,7 +47,7 @@ const HARD_THRESHOLD_PENDING_POLL_MS: u64 = 50;
 
 /// Result from background compaction task
 struct CompactionResult {
-    hierarchy: Option<String>,
+    hierarchy: Option<hierarchy::Index>,
     summary_text: String,
     openai_encrypted_content: Option<String>,
     covers_up_to_turn: usize,
@@ -184,7 +184,10 @@ pub struct CompactionManager {
 
 impl CompactionManager {
     pub fn new() -> Self {
-        let cfg = crate::config::config().compaction.clone();
+        Self::with_config(crate::config::config().compaction.clone())
+    }
+
+    fn with_config(cfg: crate::config::CompactionConfig) -> Self {
         let mode = cfg.mode.clone();
         Self {
             compacted_count: 0,
@@ -996,13 +999,12 @@ impl CompactionManager {
         };
         match self.mode {
             CompactionMode::Reactive => {
+                let tokens = self.effective_token_count_with(all_messages);
                 let reactive_threshold = self.effective_reactive_threshold();
                 let reactive_threshold_tokens = self.effective_reactive_threshold_tokens();
                 (self.pending_task.is_none() || self.preview_pending())
-                    && (self.context_usage_with(all_messages) >= reactive_threshold
-                        || (reactive_threshold_tokens > 0
-                            && self.effective_token_count_with(all_messages)
-                                >= reactive_threshold_tokens))
+                    && (tokens as f32 / self.token_budget as f32 >= reactive_threshold
+                        || (reactive_threshold_tokens > 0 && tokens >= reactive_threshold_tokens))
                     && active.len() > min_tail
             }
             CompactionMode::Proactive => {
@@ -1020,20 +1022,21 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) {
-        if self.preview_pending() && self.should_compact_with(all_messages) {
-            self.cancel_preview();
+        if self.adaptive_enabled() {
+            self.begin_cache_pass(all_messages);
         }
+        self.start_scheduled(all_messages, provider);
+    }
+
+    fn start_scheduled(&mut self, all_messages: &[Message], provider: Arc<dyn Provider>) {
         if self.pending_task.is_some()
             || self.suppress_compaction_until_new_message
             || self.last_compaction.is_some()
         {
             return;
         }
-        if self.adaptive_enabled()
-            || (self.compaction_config.strategy == "shadow"
-                && self.has_readable_history()
-                && !self.should_compact_with(all_messages))
-        {
+        let shadow = self.compaction_config.strategy == "shadow" && self.has_readable_history();
+        if self.adaptive_enabled() || (shadow && !self.should_compact_with(all_messages)) {
             if let Err(e) = self.start_adaptive(all_messages, provider, false, None) {
                 crate::logging::warn(&format!("[adaptive] {e}"));
             }
@@ -1045,7 +1048,7 @@ impl CompactionManager {
     /// Ensure context fits before an API call.
     ///
     /// Starts background compaction when the configured strategy triggers.
-    /// Reactive defaults to 80% or 400K tokens, whichever comes first.
+    /// Adaptive previews do not alter the published request.
     /// If context is critically full
     /// (>=95%), also performs an immediate hard-compact (drops old messages) so
     /// the next API call doesn't fail with "prompt too long".
@@ -1054,6 +1057,36 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) -> CompactionAction {
+        self.prepare_context(all_messages);
+        self.finish_context_check(all_messages, provider)
+    }
+
+    /// Keep the guard through request projection, releasing it only while
+    /// waiting for a pending summary. Run adaptive accounting once per request.
+    pub async fn ensure_context_fits_async<'a>(
+        lock: &'a tokio::sync::RwLock<Self>,
+        mut manager: tokio::sync::RwLockWriteGuard<'a, Self>,
+        all_messages: &[Message],
+        provider: Arc<dyn Provider>,
+    ) -> (tokio::sync::RwLockWriteGuard<'a, Self>, CompactionAction) {
+        manager.prepare_context(all_messages);
+        if manager.pending_task.is_some()
+            && manager.hard_context_usage_with(all_messages) >= CRITICAL_THRESHOLD
+        {
+            let waited;
+            (manager, waited) =
+                Self::wait_for_pending_compaction_at_hard_threshold(lock, manager, all_messages)
+                    .await;
+            crate::logging::info(&format!(
+                "[compaction] Hard-threshold wait complete: waited_ms={}, applied={}, timed_out={}",
+                waited.waited_ms, waited.applied, waited.timed_out,
+            ));
+        }
+        let action = manager.finish_context_check(all_messages, provider);
+        (manager, action)
+    }
+
+    fn prepare_context(&mut self, all_messages: &[Message]) {
         self.refresh_context_cap();
         self.check_and_apply_compaction_with(all_messages);
         if self.compaction_config.strategy == "shadow"
@@ -1066,72 +1099,37 @@ impl CompactionManager {
             self.begin_cache_pass(all_messages);
             self.reclaim_local(all_messages);
         }
-        // If we're already critically full, hard-compact synchronously *before*
-        // kicking off any background compaction. Starting a background task here
-        // would only get aborted by the hard compact (its summary is computed
-        // against the pre-hard-compact offsets), so skip the wasted work and the
-        // risk of a stale `pending_cutoff` being applied later.
-        // The operator cap (`max_context_tokens`) is a soft target: crossing it
-        // starts background compaction below. Synchronous hard compaction only
-        // fires near the model's real window, so a 200K cap on a 1M model never
-        // drops history while the async summary is still being produced.
-        let usage = self.hard_context_usage_with(all_messages);
-        if usage >= CRITICAL_THRESHOLD {
-            let mut needs_hard_compact = true;
-            if self.pending_task.is_some() {
-                crate::logging::warn(&format!(
-                    "[compaction] Context at {:.1}% with background compaction in flight — waiting up to {}ms before hard compact",
-                    usage * 100.0,
-                    HARD_THRESHOLD_PENDING_WAIT_MS,
-                ));
-                let waited = self.wait_for_pending_compaction_at_hard_threshold(all_messages);
-                let post_wait_usage = self.hard_context_usage_with(all_messages);
-                crate::logging::info(&format!(
-                    "[compaction] Hard-threshold wait complete: waited_ms={}, applied={}, timed_out={}, usage_now={:.1}%",
-                    waited.waited_ms,
-                    waited.applied,
-                    waited.timed_out,
-                    post_wait_usage * 100.0,
-                ));
-                if post_wait_usage < CRITICAL_THRESHOLD {
-                    // Let the normal soft-threshold path decide whether to start again.
-                    needs_hard_compact = false;
-                } else {
-                    crate::logging::warn(&format!(
-                        "[compaction] Context still at {:.1}% after waiting for in-flight compaction; escalating to hard compact",
-                        post_wait_usage * 100.0,
+    }
+
+    fn finish_context_check(
+        &mut self,
+        all_messages: &[Message],
+        provider: Arc<dyn Provider>,
+    ) -> CompactionAction {
+        // Only the real model window warrants dropping history. Recheck after
+        // any wait, since another caller may already have applied the summary.
+        if self.hard_context_usage_with(all_messages) >= CRITICAL_THRESHOLD {
+            match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
+                Ok(dropped) => {
+                    let post_usage = self.context_usage_with(all_messages);
+                    crate::logging::info(&format!(
+                        "[compaction] Hard compact dropped {} messages, context now at {:.1}%",
+                        dropped,
+                        post_usage * 100.0,
                     ));
+                    return CompactionAction::HardCompacted(dropped);
                 }
-            } else {
-                crate::logging::warn(&format!(
-                    "[compaction] Context at {:.1}% (critical threshold {:.0}%) — performing synchronous hard compact",
-                    usage * 100.0,
-                    CRITICAL_THRESHOLD * 100.0,
-                ));
-            }
-            if needs_hard_compact {
-                match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
-                    Ok(dropped) => {
-                        let post_usage = self.context_usage_with(all_messages);
-                        crate::logging::info(&format!(
-                            "[compaction] Hard compact dropped {} messages, context now at {:.1}%",
-                            dropped,
-                            post_usage * 100.0,
-                        ));
-                        return CompactionAction::HardCompacted(dropped);
-                    }
-                    Err(reason) => {
-                        crate::logging::error(&format!(
-                            "[compaction] Hard compact failed at critical threshold: {}",
-                            reason
-                        ));
-                    }
+                Err(reason) => {
+                    crate::logging::error(&format!(
+                        "[compaction] Hard compact failed at critical threshold: {}",
+                        reason
+                    ));
                 }
             }
         }
 
         let was_compacting = self.is_compacting();
-        self.maybe_start_compaction_with(all_messages, provider);
+        self.start_scheduled(all_messages, provider);
         let bg_started = !was_compacting && self.is_compacting();
 
         if bg_started {
@@ -1146,50 +1144,31 @@ impl CompactionManager {
         }
     }
 
-    fn wait_for_pending_compaction_at_hard_threshold(
-        &mut self,
+    async fn wait_for_pending_compaction_at_hard_threshold<'a>(
+        lock: &'a tokio::sync::RwLock<Self>,
+        mut manager: tokio::sync::RwLockWriteGuard<'a, Self>,
         all_messages: &[Message],
-    ) -> HardThresholdWait {
-        let start = Instant::now();
+    ) -> (tokio::sync::RwLockWriteGuard<'a, Self>, HardThresholdWait) {
+        let start = tokio::time::Instant::now();
         let timeout = std::time::Duration::from_millis(HARD_THRESHOLD_PENDING_WAIT_MS);
         let poll = std::time::Duration::from_millis(HARD_THRESHOLD_PENDING_POLL_MS);
-
-        while start.elapsed() < timeout {
-            if self
-                .pending_task
-                .as_ref()
-                .map(|task| task.is_finished())
-                .unwrap_or(false)
-            {
-                self.check_and_apply_compaction_with(all_messages);
-                return HardThresholdWait {
-                    waited_ms: start.elapsed().as_millis() as u64,
-                    applied: self.last_compaction.is_some(),
-                    timed_out: false,
-                };
-            }
-            std::thread::sleep(poll);
-        }
-
-        if self
+        while manager
             .pending_task
             .as_ref()
-            .map(|task| task.is_finished())
-            .unwrap_or(false)
+            .is_some_and(|task| !task.is_finished())
+            && start.elapsed() < timeout
         {
-            self.check_and_apply_compaction_with(all_messages);
-            return HardThresholdWait {
-                waited_ms: start.elapsed().as_millis() as u64,
-                applied: self.last_compaction.is_some(),
-                timed_out: false,
-            };
+            drop(manager);
+            tokio::time::sleep(poll.min(timeout.saturating_sub(start.elapsed()))).await;
+            manager = lock.write().await;
         }
-
-        HardThresholdWait {
+        manager.check_and_apply_compaction_with(all_messages);
+        let waited = HardThresholdWait {
             waited_ms: start.elapsed().as_millis() as u64,
-            applied: false,
-            timed_out: true,
-        }
+            applied: manager.last_compaction.is_some(),
+            timed_out: manager.pending_task.is_some(),
+        };
+        (manager, waited)
     }
 
     /// Force immediate compaction (for manual /compact command).
@@ -1230,8 +1209,8 @@ impl CompactionManager {
 
         // Get result
         match futures::executor::block_on(task) {
-            Ok(Ok(result)) => {
-                if self.discard_stage(all_messages, &result) {
+            Ok(Ok(mut result)) => {
+                if self.discard_stage(all_messages, &mut result) {
                     self.pending_trigger = None;
                     self.pending_cutoff = 0;
                     return;
@@ -1242,17 +1221,7 @@ impl CompactionManager {
                     .unwrap_or_else(|| self.mode_trigger_label().to_string());
                 self.log_compaction_state("apply_start", &trigger, all_messages);
 
-                // Defense-in-depth: `pending_cutoff` was computed against the
-                // active slice as it existed when the background task started. If
-                // the active slice has since shrunk (e.g. an interleaving hard
-                // compaction advanced `compacted_count`), the produced summary no
-                // longer aligns with the current offsets, and applying the stale
-                // cutoff would over-advance `compacted_count` and wipe out live
-                // messages (observed as "kept 0 recent messages"). A soft
-                // compaction must always leave a healthy active tail, so detect
-                // the mismatch and discard the stale result instead of applying
-                // it. Hard compacts already abort the pending task, so this is a
-                // belt-and-suspenders guard.
+                // The source may still match after the protected tail was shortened.
                 let active_len = self.active_messages(all_messages).len();
                 let leaves_no_healthy_tail =
                     self.pending_cutoff > active_len.saturating_sub(MIN_TURNS_TO_KEEP);
@@ -1282,10 +1251,8 @@ impl CompactionManager {
                 self.active_chars =
                     ActiveCharEstimate::from_messages(self.active_messages(all_messages));
 
-                self.index = result.hierarchy;
-                self.restore_receipts();
-                // Store summary
                 self.active_summary = Some(summary);
+                self.install_index(result.hierarchy);
                 self.discard_oversized_openai_native_compaction();
                 self.clear_observed_input_tokens();
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;
@@ -1344,6 +1311,7 @@ impl CompactionManager {
                 self.pending_cutoff = 0;
             }
             Err(e) => {
+                self.stage.failed();
                 crate::logging::error(&format!("[compaction] Task panicked: {}", e));
                 self.pending_trigger = None;
                 self.pending_cutoff = 0;
@@ -1653,6 +1621,30 @@ impl CompactionManager {
         });
 
         Ok(dropped_count)
+    }
+
+    /// Last check on the inference copy, after reminders and timestamps. Keep
+    /// the session source intact even when a single turn exceeds the window.
+    pub fn fit_request_payload(&self, messages: &mut [Message]) -> Result<()> {
+        let window = self.model_token_budget;
+        let overhead = estimate_compaction_tokens(None, 0, window);
+        let budget = self.calibrated_char_budget(window.saturating_sub(overhead));
+        let size = |messages: &[Message]| messages.iter().map(message_char_count).sum::<usize>();
+        if size(messages) <= budget {
+            return Ok(());
+        }
+        let result_count = messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            .count();
+        let limit = EMERGENCY_TOOL_RESULT_MAX_CHARS.min(budget / result_count.max(1));
+        emergency_truncate_large_payloads(messages, limit, EMERGENCY_IMAGE_MAX_CHARS);
+        anyhow::ensure!(
+            size(messages) <= budget,
+            "Estimated request still exceeds the {window}-token model window after emergency compaction. Shorten the current turn or use a larger context window."
+        );
+        Ok(())
     }
 
     /// Emergency truncation: shorten large tool results in active messages.

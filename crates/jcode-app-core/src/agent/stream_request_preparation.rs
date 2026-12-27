@@ -5,12 +5,12 @@ use super::*;
 impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
-    pub(in crate::agent) fn native_agent_messages(&mut self) -> Vec<Message> {
+    pub(in crate::agent) async fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
-            self.preflight_relay_context();
+            self.preflight_relay_context().await;
             // Send the active native history, including any restored summary.
             // The gateway reconciles this prefix with its own tool rounds.
-            let (messages, _) = self.messages_for_provider();
+            let (messages, _) = self.messages_for_provider().await;
             return if messages
                 .last()
                 .is_some_and(|message| message.role == Role::User)
@@ -89,7 +89,7 @@ impl Agent {
     /// The remote loop builds its own tools. Do not send the local registry,
     /// but let the serverless provider see the policy-checked renderer marker
     /// it needs to opt this request into an interactive response.
-    pub(in crate::agent) fn native_agent_request(
+    pub(in crate::agent) async fn native_agent_request(
         &mut self,
     ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
         let mut tools = ToolSnapshot::default();
@@ -99,7 +99,7 @@ impl Agent {
         (
             tools,
             self.native_agent_system_prompt(),
-            self.native_agent_messages(),
+            self.native_agent_messages().await,
         )
     }
 
@@ -134,7 +134,7 @@ impl Agent {
     ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
-            return self.native_agent_request();
+            return self.native_agent_request().await;
         }
         // Start provider transport setup before deriving and potentially
         // compacting the request history. This is the first point where the
@@ -144,7 +144,7 @@ impl Agent {
         self.provider
             .prewarm(&tools, &split_prompt.static_part)
             .await;
-        let (messages, compaction_event) = self.messages_for_provider();
+        let (messages, compaction_event) = self.messages_for_provider().await;
         if let Some(event) = compaction_event {
             // Reset cache tracker and tool lock on compaction since the message history changes
             self.cache_tracker.reset();

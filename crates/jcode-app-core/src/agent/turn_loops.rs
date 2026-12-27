@@ -82,7 +82,7 @@ impl Agent {
             }
             self.bind_provider_workspace();
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
-                self.native_agent_request()
+                self.native_agent_request().await
             } else {
                 // Start provider transport setup before deriving and potentially
                 // compacting the request history. This is the first point where the
@@ -92,7 +92,7 @@ impl Agent {
                 self.provider
                     .prewarm(&tools, &split_prompt.static_part)
                     .await;
-                let (messages, compaction_event) = self.messages_for_provider();
+                let (messages, compaction_event) = self.messages_for_provider().await;
                 if let Some(event) = compaction_event {
                     // Reset cache tracker and tool lock on compaction since the message history changes
                     self.cache_tracker.reset();
@@ -204,10 +204,8 @@ impl Agent {
                 model: Some(self.provider.model()),
             }));
 
-            let stamped = (crate::config::config().features.message_timestamps
-                && !self.provider.owns_agent_loop())
-            .then(|| Message::with_timestamps(&messages_with_memory));
-            let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
+            let messages_with_memory = self.final_request_messages(messages_with_memory).await?;
+            let send_messages = messages_with_memory.as_slice();
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
             self.provider.set_session_id(&self.session.id);
@@ -273,7 +271,6 @@ impl Agent {
 
             // The provider returned an owned stream, so the request transcript
             // copies are no longer needed while the response is consumed.
-            drop(stamped);
             drop(messages_with_memory);
             drop(memory_pending);
             drop(messages);

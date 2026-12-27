@@ -90,7 +90,7 @@ fn compaction_legacy_defaults() {
     assert_eq!(c.mode, CompactionMode::Reactive);
     assert!(c.model.is_none());
     assert_eq!(c.chunk_tokens, 8192);
-    assert_eq!(c.target_ratio, 0.35);
+    assert_eq!(c.target_ratio, 0.25);
     assert_eq!(c.keep_recent_turns, 2);
     assert_eq!(c.summary_timeout_secs, 120);
 }
@@ -99,13 +99,17 @@ fn compaction_legacy_defaults() {
 fn compaction_migrates_strategy_and_ignores_merge_model() {
     for strategy in ["legacy", "hierarchical", "shadow", "adaptive"] {
         let value = serde_json::json!({"mode":"proactive","model":"p/a",
-            "chunk_tokens":4096,"target_ratio":0.25,"keep_recent_turns":3,"summary_timeout_secs":60});
+            "chunk_tokens":4096,"target_ratio":0.375,"keep_recent_turns":3,"summary_timeout_secs":60});
         let mut input = value.clone();
         input["strategy"] = strategy.into();
         input["merge_model"] = "".into();
         let c: CompactionConfig = serde_json::from_value(input).unwrap();
         let out = serde_json::to_value(c).unwrap();
-        let expected = if strategy == "hierarchical" { "adaptive" } else { strategy };
+        let expected = if strategy == "hierarchical" {
+            "adaptive"
+        } else {
+            strategy
+        };
         assert_eq!(out["strategy"], expected);
         assert!(out.get("merge_model").is_none());
         for (key, expected) in value.as_object().unwrap() {
@@ -119,9 +123,9 @@ fn compaction_adaptive_defaults_and_overrides() {
     let old: CompactionConfig = serde_json::from_str("{}").unwrap();
     assert_eq!(old.strategy, "adaptive");
     let a = old.adaptive;
-    assert_eq!(a.cache_ttl_secs, 300);
+    assert_eq!(a.cache_ttl_secs, 1500);
     assert_eq!(a.execute_threshold, 0.65);
-    assert_eq!(a.force_threshold, 0.85);
+    assert_eq!(a.force_threshold, 0.88);
     assert!(a.persist_previews);
     assert_eq!(a.prepare_threshold, 0.5);
     assert!(a.tool_reduction && a.agent_reduction && a.cache_aware && a.decay && a.archive);
@@ -131,7 +135,8 @@ fn compaction_adaptive_defaults_and_overrides() {
         "adaptive": {"prepare_threshold": 0.25, "archive": false,
             "execute_threshold": 0.6, "force_threshold": 0.9,
             "cache_ttl_secs": 42, "persist_previews": false}
-    })).unwrap();
+    }))
+    .unwrap();
     let out = serde_json::to_value(config).unwrap();
     assert_eq!(out["adaptive"]["prepare_threshold"], 0.25);
     let parsed: CompactionConfig = serde_json::from_value(out.clone()).unwrap();
@@ -152,7 +157,10 @@ fn compaction_rejects_unknown_strategy_and_invalid_cache_settings() {
         r#"{"adaptive":{"cache_ttl_secs":-1}}"#,
         r#"{"adaptive":{"persist_previews":"true"}}"#,
     ] {
-        assert!(serde_json::from_str::<CompactionConfig>(input).is_err(), "{input}");
+        assert!(
+            serde_json::from_str::<CompactionConfig>(input).is_err(),
+            "{input}"
+        );
     }
 }
 
@@ -162,16 +170,27 @@ fn compaction_adaptive_invalid_threshold() {
         for threshold in [-0.1, 0.0, 1.0, 1.1] {
             let input = serde_json::json!({"adaptive": {(field): threshold}});
             let err = serde_json::from_value::<CompactionConfig>(input).unwrap_err();
-            assert!(err.to_string().contains(&format!("compaction.adaptive.{field}")));
+            assert!(
+                err.to_string()
+                    .contains(&format!("compaction.adaptive.{field}"))
+            );
         }
     }
 }
 
 #[test]
 fn compaction_invalid_settings() {
-    for input in [r#"{"mode":"unknown"}"#, r#"{"model":" "}"#,
-        r#"{"chunk_tokens":0}"#, r#"{"target_ratio":0}"#, r#"{"target_ratio":1}"#,
-        r#"{"summary_timeout_secs":0}"#] {
-        assert!(serde_json::from_str::<CompactionConfig>(input).is_err(), "{input}");
+    for input in [
+        r#"{"mode":"unknown"}"#,
+        r#"{"model":" "}"#,
+        r#"{"chunk_tokens":0}"#,
+        r#"{"target_ratio":0}"#,
+        r#"{"target_ratio":1}"#,
+        r#"{"summary_timeout_secs":0}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<CompactionConfig>(input).is_err(),
+            "{input}"
+        );
     }
 }

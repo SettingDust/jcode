@@ -199,10 +199,8 @@ impl Agent {
             ));
             let api_start = Instant::now();
 
-            let stamped = (crate::config::config().features.message_timestamps
-                && !self.provider.owns_agent_loop())
-            .then(|| Message::with_timestamps(&messages_with_memory));
-            let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
+            let messages_with_memory = self.final_request_messages(messages_with_memory).await?;
+            let send_messages = messages_with_memory.as_slice();
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
@@ -365,7 +363,6 @@ impl Agent {
             // `complete_split` has consumed the request and returned an owned
             // response stream. Keeping these full transcript snapshots alive
             // while tokens arrive needlessly multiplies active-session memory.
-            drop(stamped);
             drop(messages_with_memory);
             drop(memory_pending);
             drop(messages);

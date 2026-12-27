@@ -58,14 +58,20 @@ impl Tree {
     fn expand<'a>(&'a self, id: &'a str, out: &mut Vec<&'a str>) {
         let node = &self.nodes[id];
         let mut cursor = node.start;
-        if node.level > 1 && !node.children.is_empty() && node.children.iter().all(|child| {
-            let Some(n) = self.nodes.get(child) else { return false };
-            if n.level != node.level - 1 || n.start != cursor || n.end <= cursor {
-                return false;
-            }
-            cursor = n.end;
-            true
-        }) && cursor == node.end {
+        if node.level > 1
+            && !node.children.is_empty()
+            && node.children.iter().all(|child| {
+                let Some(n) = self.nodes.get(child) else {
+                    return false;
+                };
+                if n.level != node.level - 1 || n.start != cursor || n.end <= cursor {
+                    return false;
+                }
+                cursor = n.end;
+                true
+            })
+            && cursor == node.end
+        {
             for child in &node.children {
                 self.expand(child, out);
             }
@@ -95,7 +101,12 @@ impl Tree {
     }
 
     pub(super) fn truncate_from(&mut self, start: usize) -> bool {
-        let Some(end) = self.roots.last().and_then(|id| self.nodes.get(id)).map(|n| n.end) else {
+        let Some(end) = self
+            .roots
+            .last()
+            .and_then(|id| self.nodes.get(id))
+            .map(|n| n.end)
+        else {
             return self.roots.is_empty() && start == 0;
         };
         self.replace_range(start, end, None)
@@ -112,7 +123,9 @@ impl Tree {
     }
 
     fn replace_range(&mut self, start: usize, end: usize, replacement: Option<Tree>) -> bool {
-        let Some(last) = self.roots.last().and_then(|id| self.nodes.get(id)) else { return false };
+        let Some(last) = self.roots.last().and_then(|id| self.nodes.get(id)) else {
+            return false;
+        };
         let covered = last.end;
         if !self.valid(covered) || start > end || end > covered {
             return false;
@@ -125,8 +138,12 @@ impl Tree {
                 ids.iter().position(|id| self.nodes[*id].start == pos)
             }
         };
-        let (Some(lo), Some(hi)) = (boundary(start), boundary(end)) else { return false };
-        if lo == hi { return true; }
+        let (Some(lo), Some(hi)) = (boundary(start), boundary(end)) else {
+            return false;
+        };
+        if lo == hi {
+            return true;
+        }
         let mut roots: Vec<String> = ids.into_iter().map(str::to_owned).collect();
         let mut added = Vec::new();
         self.next_id = self.next_id.max(self.len());
@@ -141,7 +158,8 @@ impl Tree {
         // Retire overlapping ancestors as well as the old leaves.
         let removed: std::collections::HashSet<_> = roots.splice(lo..hi, added).collect();
         let keep: std::collections::HashSet<_> = roots.iter().map(String::as_str).collect();
-        self.nodes.retain(|id, n| keep.contains(id.as_str()) || n.end <= start || n.start >= end);
+        self.nodes
+            .retain(|id, n| keep.contains(id.as_str()) || n.end <= start || n.start >= end);
         self.tiers.retain(|id, _| !removed.contains(id));
         self.roots = roots;
         if start < self.frozen_end {
@@ -152,13 +170,7 @@ impl Tree {
         true
     }
 
-    pub(super) fn adaptive(
-        &mut self,
-        budget: usize,
-        freeze: bool,
-        decay: bool,
-        archive: bool,
-    ) -> (String, String, String) {
+    pub(super) fn anchors(&self) -> String {
         let ids = self.units();
         let mut seen = std::collections::HashSet::new();
         let mut state = Vec::new();
@@ -169,6 +181,21 @@ impl Tree {
                 }
             }
         }
+        state.join("\n")
+    }
+
+    pub(super) fn frozen_len(&self) -> usize {
+        self.frozen.len()
+    }
+
+    pub(super) fn adaptive(
+        &mut self,
+        budget: usize,
+        freeze: bool,
+        decay: bool,
+        archive: bool,
+    ) -> (String, String) {
+        let ids = self.units();
         let split = if freeze {
             0
         } else {
@@ -177,7 +204,7 @@ impl Tree {
         let remaining = if freeze || self.frozen.is_empty() {
             budget
         } else {
-            budget.saturating_sub(self.frozen.chars().count() + 1)
+            budget.saturating_sub(self.frozen.len() + "\n[M1]\n".len())
         };
         let (text, selected) = self.select(&ids[split..], remaining, decay, archive);
         let end = ids.last().map_or(0, |id| self.nodes[*id].end);
@@ -185,10 +212,10 @@ impl Tree {
             self.frozen_end = end;
             self.frozen = text;
             self.tiers = selected;
-            (self.frozen.clone(), String::new(), state.join("\n"))
+            (self.frozen.clone(), String::new())
         } else {
             self.tiers.extend(selected);
-            (self.frozen.clone(), text, state.join("\n"))
+            (self.frozen.clone(), text)
         }
     }
 
@@ -204,10 +231,10 @@ impl Tree {
         for (i, &id) in ids.iter().enumerate() {
             let node = &self.nodes[id];
             let header = node.header(id);
-            let overhead = header.chars().count() + 2; // body and row separators
+            let overhead = header.len() + 2; // body and row separators
             let mut costs = [0; 5];
             for (cost, body) in costs.iter_mut().zip(&node.layers) {
-                *cost = overhead + body.chars().count();
+                *cost = overhead + body.len();
             }
             rows.push(Row {
                 header,
@@ -222,7 +249,10 @@ impl Tree {
                 tier: 1,
             });
         }
-        let natural = rows.iter().map(|r| r.cost(r.choose(decay, 1.0))).sum::<usize>();
+        let natural = rows
+            .iter()
+            .map(|r| r.cost(r.choose(decay, 1.0)))
+            .sum::<usize>();
         let pressure = (natural.saturating_sub(1) as f64 / budget.max(1) as f64).max(0.1);
         let mut used = 0usize;
         for row in &mut rows {
@@ -322,7 +352,10 @@ mod tests {
 
     #[test]
     fn adaptive_curve_and_budget() {
-        assert_eq!([25, 50, 75, 100].map(|i| natural_tier(24, i, 1.0)), [4, 3, 2, 2]);
+        assert_eq!(
+            [25, 50, 75, 100].map(|i| natural_tier(24, i, 1.0)),
+            [4, 3, 2, 2]
+        );
         let mut tree = Tree::default();
         for i in 0..100 {
             let mut digest = layers();
@@ -331,7 +364,7 @@ mod tests {
         }
         for budget in [0, 1, 80, 1000, 4000] {
             let result = tree.adaptive(budget, true, true, true);
-            assert!(result.0.chars().count() <= budget);
+            assert!(result.0.len() <= budget);
             assert_eq!(result, tree.adaptive(budget, true, true, true));
             if budget == 0 {
                 assert!(tree.tiers.values().all(|&tier| tier == 5));
@@ -354,10 +387,10 @@ mod tests {
         assert!(!prefix.contains("no push"));
         let mut tree: Tree = serde_json::from_value(serde_json::to_value(tree).unwrap()).unwrap();
         tree.push(1, 2, digest);
-        let (m0, m1, state) = tree.adaptive(200, false, true, true);
+        let (m0, m1) = tree.adaptive(200, false, true, true);
         assert_eq!(m0, prefix);
         assert!(m1.contains("n2") && !m1.contains("n1"));
-        assert_eq!(state, "[n2] no push");
+        assert_eq!(tree.anchors(), "[n2] no push");
         assert!(tree.adaptive(0, true, true, true).0.is_empty());
     }
 
@@ -404,7 +437,8 @@ mod tests {
                 "n2": {"level":2,"start":0,"end":2,"layers":layers().layers,"children":["n1"]},
                 "n1": {"level":1,"start":0,"end":2,"layers":layers().layers,"children":[]}
             }
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(tree.valid(2));
         assert_eq!(tree.units(), ["n1"]);
         assert!(tree.references().contains("n1"));

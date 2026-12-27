@@ -3,20 +3,59 @@ use crate::message::TOOL_OUTPUT_MISSING_TEXT;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-const AUTO_CHARS: usize = 4096;
+const AUTO_BYTES: usize = 4096;
 const PREFIX: &str = "[Tool result reduced";
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Outcome {
+    Ok,
+    Error,
+    Unconfirmed,
+}
+
+pub(super) fn outcome(name: &str, content: &str, is_error: Option<bool>) -> Outcome {
+    if is_error == Some(true) {
+        return Outcome::Error;
+    }
+    // ToolResult does not carry the process metadata. A nonzero footer is
+    // reason to preserve a failure, but arbitrary stdout cannot certify success.
+    if matches!(
+        name,
+        "bash" | "shell" | "exec_command" | "bg" | "batch" | "codemode"
+    ) {
+        static EXIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)\b(?:exit[ _-]?(?:code|status)|exited with code)"?\s*[:=]?\s*"?(-?[0-9]+)\b"#).unwrap()
+        });
+        if EXIT
+            .captures_iter(content)
+            .any(|m| m[1].parse::<i32>().is_ok_and(|code| code != 0))
+        {
+            return Outcome::Error;
+        }
+        return Outcome::Unconfirmed;
+    }
+    if content.contains(TOOL_OUTPUT_MISSING_TEXT)
+        || content.contains("run_in_background")
+        || content.contains("running in background")
+        || content.contains("pending approval")
+        || content.contains("awaiting approval")
+    {
+        return Outcome::Unconfirmed;
+    }
+    Outcome::Ok
+}
 
 struct Receipt {
     call: (usize, usize),
     result: (usize, usize),
     tag: String,
-    chars: usize,
+    bytes: usize,
     saving: usize,
     automatic: bool,
 }
 
 fn placeholder(tag: &str) -> String {
-    format!("{PREFIX}, success. Restore with conversation_search(tag=\"{tag}\")]")
+    format!("{PREFIX}. Restore with conversation_search(tag=\"{tag}\")]")
 }
 
 fn tag(id: &str, body: &str) -> String {
@@ -89,10 +128,10 @@ fn receipts(messages: &[Message]) -> Vec<Receipt> {
                 unreachable!()
             };
             let tag = tag(id, content);
-            let chars = content.chars().count();
+            let bytes = content.len();
             let protected = i >= cutoff
                 || signed.contains(&call.0)
-                || *is_error == Some(true)
+                || outcome(name, content, *is_error) != Outcome::Ok
                 || matches!(
                     name.as_str(),
                     "ask_user"
@@ -101,34 +140,28 @@ fn receipts(messages: &[Message]) -> Vec<Receipt> {
                         | "request_user_input_async"
                         | "permission"
                         | "approve"
-                )
-                || content.contains("pending approval")
-                || content.contains("awaiting approval");
+                );
             let saving = if protected {
                 0
             } else {
-                chars.saturating_sub(placeholder(&tag).chars().count())
+                bytes.saturating_sub(placeholder(&tag).len())
             };
             let automatic = matches!(
                 name.as_str(),
                 "read"
                     | "agentgrep"
                     | "grep"
-                    | "bash"
-                    | "shell"
-                    | "exec_command"
                     | "edit"
                     | "write"
                     | "apply_patch"
                     | "webfetch"
                     | "websearch"
-            ) && !content.contains("run_in_background")
-                && !content.contains("running in background");
+            );
             entries.push(Receipt {
                 call,
                 result: (i, j),
                 tag,
-                chars,
+                bytes,
                 saving,
                 automatic,
             });
@@ -186,7 +219,7 @@ fn select(
             eligible(r)
                 && r.saving > 0
                 && if requested.is_empty() {
-                    r.automatic && r.chars >= AUTO_CHARS
+                    r.automatic && r.bytes >= AUTO_BYTES
                 } else {
                     requested.contains(&r.tag)
                 }
@@ -258,7 +291,7 @@ mod tests {
 
     #[test]
     fn distance_counts_authored_turns_and_preserves_auto_rules() {
-        let mut source = history(&"x".repeat(AUTO_CHARS));
+        let mut source = history(&"x".repeat(AUTO_BYTES));
         source.push(Message::user("<system-reminder>notice</system-reminder>"));
         source.push(Message::user("second"));
         assert!(distant(&source, 0).is_empty());
@@ -273,7 +306,7 @@ mod tests {
 
     #[test]
     fn distance_uses_only_blocks_after_each_receipt() {
-        let body = "x".repeat(AUTO_CHARS);
+        let body = "x".repeat(AUTO_BYTES);
         let mut source = history(&body);
         let tags = plan(&source, 0, &[]);
         // The only newer text is "next", exactly one estimated token.
@@ -299,6 +332,7 @@ mod tests {
         manager.compaction_config.adaptive.cache_aware = false;
         let tags = plan(&history, 0, &[]);
         assert_eq!(manager.queue_reduction(tags.clone()), 1);
+        manager.begin_cache_pass(&history);
         manager.reclaim_local(&history);
         let state = manager.persisted_state().unwrap();
         assert_eq!(state.compacted_count, 0);
@@ -346,7 +380,14 @@ mod tests {
         };
         assert_eq!(tool_use_id, "a");
         assert_eq!(*is_error, None);
-        assert_eq!(saving, 500 - content.chars().count());
+        assert_eq!(saving, "字".repeat(500).len() - content.len());
+        let budget = |messages: &[Message]| {
+            messages
+                .iter()
+                .map(|m| jcode_compaction_core::content_char_count(&m.content))
+                .sum::<usize>()
+        };
+        assert_eq!(budget(&source) - budget(&request), saving);
         assert!(content.contains(&tag));
         assert_eq!(apply(&mut request, 0, &tags), 0);
         assert!(expand(&request, &tag).is_none());
@@ -355,7 +396,7 @@ mod tests {
 
     #[test]
     fn rejects_current_failed_signed_and_pending_groups() {
-        let body = "x".repeat(AUTO_CHARS);
+        let body = "x".repeat(AUTO_BYTES);
         let mut source = history(&body);
         let tags = plan(&source, 0, &[]);
         assert_eq!(tags.len(), 1);
@@ -387,19 +428,42 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_distant_requires_two_eligible_passes() {
-        let mut source = history(&"x".repeat(AUTO_CHARS));
-        source.extend([Message::user("two"), Message::user("three")]);
-        let mut m = super::super::CompactionManager::new().with_budget(100000);
-        m.update_observed_input_tokens(86000);
-        m.begin_cache_pass(&source);
-        m.reclaim_local(&source);
-        assert!(m.persisted_state().is_none());
-        m.begin_cache_pass(&source);
-        m.reclaim_local(&source);
-        assert!(m.persisted_state().is_some());
-        assert!(
-            matches!(&m.messages_for_api_with(&source)[2].content[0],ContentBlock::ToolResult{content,..} if content.starts_with(PREFIX))
-        );
+    fn automatic_threshold_uses_utf8_bytes() {
+        let source = history(&"🙂".repeat(AUTO_BYTES / 4));
+        assert_eq!(plan(&source, 0, &[]).len(), 1);
+    }
+
+    #[test]
+    fn execution_status_protects_explicit_and_automatic_reduction() {
+        for (name, suffix, status) in [
+            ("bash", "Exit code: 0\nExit code: 7", "error"),
+            ("exec_command", "Process exited with code 101", "error"),
+            (
+                "shell",
+                "Command terminated without an exit code.",
+                "unconfirmed",
+            ),
+            ("bash", "Exit code: 0", "unconfirmed"),
+            ("bash", "", "unconfirmed"),
+            ("bg", r#"{"exit_code":9}"#, "error"),
+        ] {
+            let body = format!("{}\n{suffix}", "x".repeat(AUTO_BYTES));
+            let mut source = history(&body);
+            let mut tool = call("a");
+            if let ContentBlock::ToolUse {
+                name: tool_name, ..
+            } = &mut tool
+            {
+                *tool_name = name.into();
+            }
+            source[1].content = vec![tool].into();
+            let (tag, saving) = recoverable_tool_tags(&source).pop().unwrap();
+            assert_eq!(saving, 0);
+            assert!(plan(&source, 0, &[]).is_empty());
+            assert!(plan(&source, 0, std::slice::from_ref(&tag)).is_empty());
+            assert_eq!(apply(&mut source, 0, std::slice::from_ref(&tag)), 0);
+            assert!(expand(&source, &tag).is_some());
+            assert!(super::super::work::snapshot(&source).contains(&format!("{name}: {status}")));
+        }
     }
 }

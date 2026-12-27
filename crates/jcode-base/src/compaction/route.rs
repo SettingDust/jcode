@@ -176,7 +176,7 @@ mod tests {
     }
     #[tokio::test]
     async fn adaptive_publish_restore_and_rebuild() {
-        let mut manager = CompactionManager::new();
+        let mut manager = CompactionManager::with_config(Default::default());
         manager.compaction_config.keep_recent_turns = 2;
         manager.compaction_config.chunk_tokens = 512;
         let mut history = vec![
@@ -216,7 +216,7 @@ mod tests {
     }
     #[tokio::test]
     async fn default_compaction_rejects_stale_source() {
-        let mut manager = CompactionManager::new();
+        let mut manager = CompactionManager::with_config(Default::default());
         manager.compaction_config.keep_recent_turns = 2;
         let mut history = vec![
             Message::user(&"x".repeat(4096)),
@@ -225,9 +225,60 @@ mod tests {
             Message::user("now"),
         ];
         manager.force_compact_with(&history, chat()).unwrap();
+        // Prove the provider returned a usable artifact before changing its source.
+        let task = manager.pending_task.take().unwrap();
+        let result = task.await.unwrap().unwrap();
+        manager.pending_task = Some(tokio::spawn(async move { Ok(result) }));
         history[0] = Message::user("different");
         settle(&mut manager, &history).await;
         assert!(manager.persisted_state().is_none());
+    }
+
+    #[tokio::test]
+    async fn hot_history_stays_frozen_until_one_combined_publication() {
+        let mut m = CompactionManager::with_config(Default::default()).with_budget(272_000);
+        let mut call = Message::assistant_text("");
+        call.content = vec![ContentBlock::ToolUse {
+            id: "tail".into(),
+            name: "read".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        }]
+        .into();
+        let mut history = vec![
+            Message::user(&"x".repeat(120_000)),
+            Message::assistant_text("done"),
+            Message::user("inspect"),
+            call,
+            Message::tool_result("tail", &"z".repeat(8000), false),
+            Message::user("continue"),
+        ];
+        m.update_observed_input_tokens(202_000);
+        m.observe_cache_read(Some(200_000));
+        let action = m.ensure_context_fits(&history, chat());
+        assert!(matches!(action, CompactionAction::BackgroundStarted { .. }));
+        settle(&mut m, &history).await;
+        let frozen = m.messages_for_api_with(&history);
+        assert_eq!(
+            serde_json::to_value(frozen).unwrap(),
+            serde_json::to_value(&history).unwrap()
+        );
+        assert!(m.take_compaction_event().is_none());
+        m.update_observed_input_tokens(220_000);
+        m.ensure_context_fits(&history, chat());
+        assert!(m.pending_task.is_some());
+        // A late suggestion and an appended turn must be part of the same view.
+        let tag = recoverable_tool_tags(&history)[0].0.clone();
+        assert_eq!(m.queue_reduction(vec![tag.clone()]), 1);
+        history.push(Message::assistant_text("new tail"));
+        settle(&mut m, &history).await;
+        let event = m.take_compaction_event().unwrap();
+        assert_eq!(event.messages_compacted, Some(2));
+        let api = m.messages_for_api_with(&history);
+        let text = serde_json::to_string(&api).unwrap();
+        assert!(text.contains(&tag) && text.contains("new tail") && !text.contains("zzzz"));
+        assert!(m.receipts.queue.is_empty() && m.take_compaction_event().is_none());
+        assert!(expand_tool_tag(&history, &tag).is_some());
     }
 
     #[tokio::test]
@@ -261,7 +312,7 @@ mod tests {
             }
             return;
         };
-        let mut m = CompactionManager::new().with_budget(100_000);
+        let mut m = CompactionManager::with_config(Default::default()).with_budget(100_000);
         m.set_preview_session("durable");
         m.compaction_config.chunk_tokens = 512;
         let h = vec![
@@ -271,11 +322,12 @@ mod tests {
             Message::user("now"),
         ];
         m.update_observed_input_tokens(55000);
+        m.begin_cache_pass(&h);
         m.start_adaptive(&h, chat(), phase == "read", None).unwrap();
         settle(&mut m, &h).await;
         assert_eq!(m.compacted_count, if phase == "read" { 2 } else { 0 });
         if phase == "read" {
-            let mut other = CompactionManager::new();
+            let mut other = CompactionManager::with_config(Default::default());
             other.set_preview_session("different");
             other.compaction_config.chunk_tokens = 512;
             other.force_compact_with(&h, chat()).unwrap();
@@ -286,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_and_shadow_publish_plain_summaries_only() {
         for strategy in ["legacy", "shadow"] {
-            let mut m = CompactionManager::new().with_budget(100_000);
+            let mut m = CompactionManager::with_config(Default::default()).with_budget(100_000);
             m.compaction_config.strategy = strategy.into();
             m.compaction_config.chunk_tokens = 512;
             let h = vec![Message::user(&"x".repeat(2100)); 16];

@@ -9,59 +9,82 @@ pub(in super::super) struct Receipts {
     pub(in super::super) queue: Vec<String>,
 }
 
-fn capacity(window: usize) -> usize {
-    // Leave bounded room for the next generation and estimate drift.
-    window.saturating_sub((window / 12).min(22000))
-}
-fn history_budget(
-    manager: &CompactionManager,
-    cfg: &CompactionConfig,
-    window: usize,
-    tail: usize,
-) -> usize {
-    let target = (capacity(window) as f32 * cfg.target_ratio) as usize;
-    manager
-        .calibrated_char_budget(target.saturating_sub(SYSTEM_OVERHEAD_TOKENS.min(window / 4)))
-        .saturating_sub(tail)
-}
+use scheduler::{Pass, capacity};
+
 impl Index {
-    fn project(&mut self, cfg: &CompactionConfig, limit: usize, refresh: bool) -> String {
+    pub(super) fn project(
+        &mut self,
+        cfg: &CompactionConfig,
+        limit: usize,
+        refresh: bool,
+    ) -> String {
         let policy = &cfg.adaptive;
-        let budget =
-            limit.saturating_sub(self.snapshot.chars().count() + self.legacy.chars().count() + 24);
-        let (mut frozen, mut delta, anchors) =
-            self.tree
-                .adaptive(budget, false, policy.decay, policy.archive);
-        let available = budget.saturating_sub(anchors.chars().count());
-        let size = |s: &str| s.chars().count();
-        let freeze = refresh
-            || !policy.cache_aware
-            || size(&frozen) > available
-            || size(&delta) > available / 2
-            || frozen.is_empty();
-        if freeze || available != budget {
-            (frozen, delta, _) =
-                self.tree
-                    .adaptive(available, freeze, policy.decay, policy.archive);
-        }
-        let mut parts = Vec::new();
-        for (name, items) in [
-            ("M0", [self.legacy.as_str(), &frozen]),
-            ("M1", [&delta[..], ""]),
-            ("W0", [&self.snapshot[..], &anchors]),
-        ] {
-            let text = items
-                .into_iter()
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if !text.is_empty() {
-                parts.push(format!("[{name}]\n{text}"));
+        let anchors = self.tree.anchors();
+        // Keep the legacy summary (it may have no searchable source), task,
+        // progress and active anchors even when they exceed the soft target.
+        let mut state = Vec::new();
+        let mut optional = Vec::new();
+        for line in self.snapshot.lines() {
+            if line.starts_with("File operations: ") || line.starts_with("Tools: ") {
+                optional.push(line);
+            } else {
+                state.push(line);
             }
         }
-        if parts.is_empty() && self.covered > 0 {
-            parts
-                .push("[M0]\nOlder history archived. Use conversation_search for evidence.".into());
+        // Each state item pays for its preceding newline. When history is
+        // present it also pays for the separator before W0.
+        let legacy = if self.legacy.is_empty() {
+            0
+        } else {
+            "[M0]\n".len() + self.legacy.len()
+        };
+        let mut state_cost = "[W0]".len() + state.iter().map(|s| s.len() + 1).sum::<usize>();
+        if !anchors.is_empty() {
+            state_cost += anchors.len() + 1;
+        }
+        let state_limit = limit.saturating_sub(legacy + usize::from(legacy > 0));
+        for line in optional {
+            if state_cost + line.len() < state_limit {
+                state.push(line);
+                state_cost += line.len() + 1;
+            }
+        }
+        if !anchors.is_empty() {
+            state.push(&anchors);
+        }
+        let history = if state.is_empty() {
+            limit
+        } else {
+            limit.saturating_sub(state_cost + 1)
+        };
+        let budget = history.saturating_sub(if legacy > 0 {
+            legacy + 1
+        } else {
+            "[M0]\n".len()
+        });
+        let frozen_len = self.tree.frozen_len();
+        let freeze = refresh || !policy.cache_aware || frozen_len == 0 || frozen_len > budget;
+        let (frozen, delta) = self
+            .tree
+            .adaptive(budget, freeze, policy.decay, policy.archive);
+        let mut parts = Vec::new();
+        let m0 = [self.legacy.as_str(), &frozen]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !m0.is_empty() {
+            parts.push(format!("[M0]\n{m0}"));
+        }
+        if !delta.is_empty() {
+            parts.push(format!("[M1]\n{delta}"));
+        }
+        if !state.is_empty() {
+            parts.push(format!("[W0]\n{}", state.join("\n")));
+        }
+        let archived = "[M0]\nOlder history archived. Use conversation_search for evidence.";
+        if parts.is_empty() && self.covered > 0 && archived.len() <= limit {
+            return archived.into();
         }
         parts.join("\n")
     }
@@ -160,85 +183,125 @@ impl CompactionManager {
             &self.receipts.published,
         );
     }
+    pub(in super::super) fn install_index(&mut self, index: Option<Index>) {
+        self.index = index
+            .as_ref()
+            .map(|i| serde_json::to_string(i).expect("serializable history index"));
+        self.receipts.published.clear();
+        self.schedule.bookmark.clear();
+        if let Some(index) = index {
+            self.receipts.published = index.reduced;
+            self.schedule.bookmark = index.distant;
+        }
+        self.receipts.queue.clear();
+    }
+
+    /// Compute savings on the two complete views. An already reduced receipt
+    /// in the new summary prefix must not be charged a second time.
+    pub(super) fn project_history(
+        &mut self,
+        all: &[Message],
+        index: &mut Index,
+        manual: bool,
+    ) -> Option<String> {
+        let tail = all.get(index.covered..)?;
+        let cfg = &self.compaction_config;
+        let limit = capacity(self.token_budget);
+        let mut remaining = ActiveCharEstimate::from_messages(tail).value();
+        if cfg.adaptive.tool_reduction {
+            let candidates = recoverable_tool_tags(tail);
+            if index.covered == self.compacted_count {
+                self.receipts
+                    .queue
+                    .retain(|tag| candidates.iter().any(|(id, _)| id == tag));
+            }
+            index.distant = self
+                .schedule
+                .bookmark
+                .iter()
+                .filter(|t| candidates.iter().any(|(id, _)| id == *t))
+                .cloned()
+                .collect();
+            index.reduced.clear();
+            for (tag, saving) in candidates {
+                if saving > 0
+                    && (self.receipts.published.contains(&tag)
+                        || self.receipts.queue.contains(&tag)
+                        || self.schedule.eligible.contains(&tag))
+                {
+                    remaining = remaining.saturating_sub(saving);
+                    index.reduced.push(tag);
+                }
+            }
+        } else {
+            index.reduced.clear();
+            index.distant.clear();
+        }
+        let overhead = estimate_compaction_tokens(None, 0, self.token_budget);
+        let target = (limit as f32 * cfg.target_ratio) as usize;
+        let wrapper = "## Previous Conversation Summary\n\n\n\n---\n\n".len();
+        let budget = self
+            .calibrated_char_budget(target.saturating_sub(overhead))
+            .saturating_sub(remaining + wrapper);
+        let text = index.project(cfg, budget, manual || self.schedule.pass == Pass::Emergency);
+        if manual {
+            return Some(text);
+        }
+        let before = self
+            .active_message_chars_with(all)
+            .saturating_sub(self.reduced_chars(all))
+            + self.summary_chars();
+
+        let before = before + usize::from(self.summary_chars() > 0) * wrapper;
+        let saved =
+            before.saturating_sub(remaining + text.len() + usize::from(!text.is_empty()) * wrapper);
+        let minimum = if cfg.adaptive.cache_aware && self.schedule.pass != Pass::Emergency {
+            16_000.max(limit / 10)
+        } else {
+            1
+        };
+        (self.scale_payload(saved / CHARS_PER_TOKEN) >= minimum).then_some(text)
+    }
+
     pub(in super::super) fn reclaim_local(&mut self, all: &[Message]) {
         if self.pending_task.is_some() || self.last_compaction.is_some() {
             return;
         }
-        let policy = &self.compaction_config.adaptive;
-        use scheduler::Pass;
-        let pressure = matches!(
-            self.schedule.pass,
-            Pass::Execute | Pass::Force | Pass::Emergency
-        ) || self.should_compact_with(all);
-        let queued = !self.receipts.queue.is_empty();
-        if !pressure && (!queued || (policy.cache_aware && self.schedule.pass != Pass::Tools)) {
+        let pass = self.schedule.pass;
+        if pass == Pass::Defer {
             return;
         }
         let active = self.active_messages(all);
-        let mut tags = self.receipts.published.clone();
-        if policy.tool_reduction {
-            if pressure {
-                let window = self.calibrated_char_budget(self.token_budget) / CHARS_PER_TOKEN;
-                let now = reduction::distant(active, window);
-                if self.schedule.pass == Pass::Emergency {
-                    tags.extend(reduction::plan(active, self.compacted_count, &[]));
-                } else {
-                    let old: std::collections::HashSet<_> = self.schedule.bookmark.iter().collect();
-                    tags.extend(now.iter().filter(|tag| old.contains(tag)).cloned());
-                }
-                self.schedule.bookmark = now;
-            }
-            if queued {
-                tags.extend(reduction::plan(
-                    active,
-                    self.compacted_count,
-                    &self.receipts.queue,
-                ));
-            }
-            tags.sort();
-            tags.dedup();
-        }
-        let mut index = self.adaptive_index();
-        let mut tail = active.to_vec();
-        let saved = reduction::apply(&mut tail, self.compacted_count, &tags);
-        let before = self.effective_token_count_with(all);
-        let net = saved.saturating_sub(self.reduced_chars(all));
-        let old = self
-            .active_summary
-            .as_ref()
-            .map(|s| s.text.as_str())
-            .unwrap_or_default();
-        let mut text = old.to_owned();
-        if pressure
-            && index.tree.len() > 0
-            && before.saturating_sub(net / CHARS_PER_TOKEN) > capacity(self.token_budget) * 3 / 5
-        {
-            let limit = history_budget(
-                self,
-                &self.compaction_config,
-                self.token_budget,
-                chars(&tail),
-            );
-            let next = index.project(&self.compaction_config, limit, true);
-            if next.chars().count() < old.chars().count() {
-                text = next;
+        if self.compaction_config.adaptive.tool_reduction && pass != Pass::Tools {
+            let window = self.calibrated_char_budget(self.token_budget) / CHARS_PER_TOKEN;
+            let now = reduction::distant(active, window);
+            self.schedule.eligible = if pass == Pass::Emergency {
+                reduction::plan(active, self.compacted_count, &[])
             } else {
-                index = self.adaptive_index();
-            }
+                now.iter()
+                    .filter(|tag| self.schedule.bookmark.contains(tag))
+                    .cloned()
+                    .collect()
+            };
+            self.schedule.bookmark = now;
         }
-        if net == 0 && text == old {
+        // Ordinary publication is owned by the historian, even when local
+        // reductions are ready. Only urgent or explicitly tool-only passes
+        // can publish here.
+        if !matches!(pass, Pass::Emergency | Pass::Tools) {
             return;
         }
-        index.distant = self.schedule.bookmark.clone();
-        index.reduced = tags;
-        let Ok(raw) = serde_json::to_string(&index) else {
+        self.publish_local(all);
+    }
+
+    fn publish_local(&mut self, all: &[Message]) {
+        let mut index = self.adaptive_index();
+        let Some(text) = self.project_history(all, &mut index, false) else {
             return;
         };
-        self.receipts.published = index.reduced;
-        self.receipts
-            .queue
-            .retain(|tag| !self.receipts.published.contains(tag));
-        self.index = Some(raw);
+        let before = self.effective_token_count_with(all);
+        let active = self.active_messages(all);
+        self.install_index(Some(index));
         self.active_summary = Some(Summary {
             text,
             openai_encrypted_content: None,
@@ -308,14 +371,11 @@ impl CompactionManager {
         }
         let cfg = self.compaction_config.clone();
         let shadow = cfg.strategy == "shadow";
-        if !manual && self.schedule.pass == scheduler::Pass::Tools {
+        let pass = self.schedule.pass;
+        if !manual && !shadow && matches!(pass, Pass::Defer | Pass::Tools | Pass::Emergency) {
             return Ok(());
         }
-        let preview = shadow
-            || (!manual
-                && self.schedule.pass == scheduler::Pass::Defer
-                && !self.should_compact_with(all));
-        let _ = self.effective_token_count_with(all);
+        let preview = shadow || (!manual && matches!(pass, Pass::Prepare | Pass::Ready));
         let scope = if cfg.adaptive.persist_previews && rebuild.is_none() {
             self.schedule.scope.clone()
         } else {
@@ -323,14 +383,11 @@ impl CompactionManager {
         };
         if !manual
             && (self.stage.retry.is_some_and(|t| Instant::now() < t)
-                || preview
-                    && (self.context_usage_with(all) < cfg.adaptive.prepare_threshold
-                        || self.stage.warmed >= all.len()))
+                || shadow && self.context_usage_with(all) < cfg.adaptive.prepare_threshold)
         {
             return Ok(());
         }
         let offset = self.compacted_count;
-        let mut index = self.adaptive_index();
         let active = self.active_messages(all);
         let (base, input, keep) = match &rebuild {
             Some(r) => (r.start, &all[r.clone()], 0),
@@ -353,6 +410,7 @@ impl CompactionManager {
             }
         }
         if preview
+            && pass != Pass::Ready
             && ranges.last().is_some_and(|r| {
                 chars(&input[r.clone()]) < cfg.chunk_tokens.saturating_mul(CHARS_PER_TOKEN)
             })
@@ -360,29 +418,21 @@ impl CompactionManager {
             ranges.pop();
         }
         let Some(end) = ranges.last().map(|r| r.end) else {
-            return if manual {
-                Err("No complete unprotected turns".into())
-            } else {
-                Ok(())
-            };
+            if manual {
+                return Err("No complete unprotected turns".into());
+            }
+            if !preview {
+                self.publish_local(all);
+            }
+            return Ok(());
         };
+        if preview && self.stage.warmed >= offset + end {
+            return Ok(());
+        }
+        let mut index = self.adaptive_index();
         let source = input[..end].to_vec();
         let advance = if rebuild.is_some() { 0 } else { end };
         let covered = offset + advance;
-        let mut tail = active[advance..].to_vec();
-        let remaining = recoverable_tool_tags(&tail);
-        index.distant = self
-            .schedule
-            .bookmark
-            .iter()
-            .filter(|t| remaining.iter().any(|(tag, _)| tag == *t))
-            .cloned()
-            .collect();
-        index
-            .reduced
-            .retain(|t| remaining.iter().any(|(tag, _)| tag == t));
-        reduction::apply(&mut tail, covered, &index.reduced);
-        let limit = history_budget(self, &cfg, self.token_budget, chars(&tail));
         let cache = self.stage.adaptive_cache.clone();
         let label = if rebuild.is_some() {
             "adaptive-rebuild"
@@ -395,19 +445,25 @@ impl CompactionManager {
         } else {
             self.mode_trigger_label()
         };
-        if rebuild.is_some() {
-            self.stage.rebuild = Some((
-                offset,
-                fingerprint(&all[..offset]).map_err(|e| e.to_string())?,
-            ));
+        self.stage.pending = Some(if rebuild.is_some() {
+            Pending::Rebuild {
+                end: offset,
+                key: fingerprint(&all[..offset]).map_err(|e| e.to_string())?,
+            }
         } else {
-            self.stage.pending = Some((
+            Pending::History {
                 offset,
-                fingerprint(&source).map_err(|e| e.to_string())?,
-                preview,
-            ));
-        }
-        self.stage.warmed = all.len();
+                key: fingerprint(&source).map_err(|e| e.to_string())?,
+                kind: if preview {
+                    Job::Preview
+                } else if manual {
+                    Job::Manual
+                } else {
+                    Job::Publish
+                },
+            }
+        });
+        self.stage.warmed = covered;
         self.pending_cutoff = advance;
         self.pending_trigger = Some(label.into());
         if covered == base + end {
@@ -507,16 +563,9 @@ impl CompactionManager {
                     }
                 }
                 index.covered = covered;
-                let text = index.project(&cfg, limit, rebuild.is_some());
-                crate::logging::info(&format!(
-                    "[compaction] {label} nodes={} source={} target_chars={limit} summary_chars={}",
-                    index.tree.len(),
-                    source.len(),
-                    text.chars().count()
-                ));
                 Ok(CompactionResult {
-                    hierarchy: Some(serde_json::to_string(&index)?),
-                    summary_text: text,
+                    hierarchy: Some(index),
+                    summary_text: String::new(),
                     openai_encrypted_content: None,
                     covers_up_to_turn: covered,
                     duration_ms: start.elapsed().as_millis() as u64,

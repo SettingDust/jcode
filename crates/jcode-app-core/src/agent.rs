@@ -873,65 +873,61 @@ impl Agent {
         Ok((pre_tokens, post_tokens))
     }
 
-    fn messages_for_provider(&mut self) -> (Vec<Message>, Option<CompactionEvent>) {
+    async fn messages_for_provider(&mut self) -> (Vec<Message>, Option<CompactionEvent>) {
         if self.provider.supports_compaction() || self.session.compaction.is_some() {
             let compaction = self.registry.compaction();
-            match compaction.try_write() {
-                Ok(mut manager) => {
-                    manager.set_calibration_model(&self.provider.model());
-                    manager.set_preview_session(&self.session.id);
-                    let discarded_oversized_native =
-                        manager.discard_oversized_openai_native_compaction();
-                    let messages = {
-                        let all_messages = self.session.provider_messages();
-                        if self.provider.uses_jcode_compaction() {
-                            let action =
-                                manager.ensure_context_fits(all_messages, self.provider.clone());
-                            match action {
-                                crate::compaction::CompactionAction::BackgroundStarted {
-                                    trigger,
-                                } => {
-                                    logging::info(&format!(
-                                        "Background compaction started ({})",
-                                        trigger
-                                    ));
-                                }
-                                crate::compaction::CompactionAction::HardCompacted(dropped) => {
-                                    logging::warn(&format!(
-                                        "Emergency hard compact: dropped {} messages (context was critical)",
-                                        dropped
-                                    ));
-                                }
-                                crate::compaction::CompactionAction::None => {}
-                            }
+            let mut manager = compaction.write().await;
+            manager.set_calibration_model(&self.provider.model());
+            manager.set_preview_session(&self.session.id);
+            let discarded_oversized_native = manager.discard_oversized_openai_native_compaction();
+            let messages = {
+                let all_messages = self.session.provider_messages();
+                if self.provider.uses_jcode_compaction() {
+                    use crate::compaction::{CompactionAction, CompactionManager};
+                    let action;
+                    (manager, action) = CompactionManager::ensure_context_fits_async(
+                        &compaction,
+                        manager,
+                        all_messages,
+                        self.provider.clone(),
+                    )
+                    .await;
+                    match action {
+                        CompactionAction::BackgroundStarted { trigger } => {
+                            logging::info(&format!("Background compaction started ({})", trigger));
                         }
-                        manager.messages_for_api_with(all_messages)
-                    };
-                    let event = manager.take_compaction_event();
-                    if event.is_some() || discarded_oversized_native {
-                        self.sync_session_compaction_state_from_manager(&manager);
+                        CompactionAction::HardCompacted(dropped) => {
+                            logging::warn(&format!(
+                                "Emergency hard compact: dropped {} messages (context was critical)",
+                                dropped
+                            ));
+                        }
+                        CompactionAction::None => {}
                     }
-                    if event.is_some() {
-                        self.note_compaction_applied();
-                        self.persist_session_best_effort("compaction completion");
-                    }
-                    let user_count = messages
-                        .iter()
-                        .filter(|message| matches!(message.role, Role::User))
-                        .count();
-                    let assistant_count = messages.len().saturating_sub(user_count);
-                    logging::info(&format!(
-                        "messages_for_provider (compaction): returning {} messages (user={}, assistant={})",
-                        messages.len(),
-                        user_count,
-                        assistant_count,
-                    ));
-                    return (messages, event);
                 }
-                Err(_) => {
-                    logging::info("messages_for_provider: compaction lock failed, using session");
-                }
+                manager.messages_for_api_with(all_messages)
             };
+            let event = manager.take_compaction_event();
+            if event.is_some() || discarded_oversized_native {
+                self.sync_session_compaction_state_from_manager(&manager);
+            }
+            drop(manager);
+            if event.is_some() {
+                self.note_compaction_applied();
+                self.persist_session_best_effort("compaction completion");
+            }
+            let user_count = messages
+                .iter()
+                .filter(|message| matches!(message.role, Role::User))
+                .count();
+            let assistant_count = messages.len().saturating_sub(user_count);
+            logging::info(&format!(
+                "messages_for_provider (compaction): returning {} messages (user={}, assistant={})",
+                messages.len(),
+                user_count,
+                assistant_count,
+            ));
+            return (messages, event);
         }
 
         let all_messages = self.session.provider_messages();
