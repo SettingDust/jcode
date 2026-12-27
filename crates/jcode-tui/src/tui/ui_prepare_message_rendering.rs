@@ -366,15 +366,36 @@ pub(super) fn render_message_into(
             }
         }
         "background_task" => {
-            let content_width = width.saturating_sub(4);
+            // Compact completions have one header and, on failure, a diagnostic.
+            // Decide after rendering so a promoted bash exit gets the same frame.
+            let can_frame = width >= 20 && msg.content.trim_start().starts_with("**Background task** `");
+            let content_width = width.saturating_sub(if can_frame { 6 } else { 4 });
             let cached = get_cached_message_lines(
                 msg,
                 content_width,
                 diff_mode,
                 render_background_task_message,
             );
-            for line in cached {
+            let framed = can_frame && cached.len() == 2;
+            let start = acc.lines.len();
+            for mut line in cached {
+                if framed {
+                    // The frame supplies the gutter, including in centered mode.
+                    for span in &mut line.spans {
+                        let text = span.content.trim_start();
+                        if text.len() != span.content.len() {
+                            span.content = text.to_owned().into();
+                        }
+                        if !span.content.is_empty() {
+                            break;
+                        }
+                    }
+                }
                 acc.push_auto(align_if_unset(line, align));
+            }
+            if framed {
+                acc.push_blank();
+                acc.frames.push((start..acc.lines.len(), Style::default().fg(dim_color()), ""));
             }
         }
         "swarm" => {

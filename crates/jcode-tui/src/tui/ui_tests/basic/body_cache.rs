@@ -937,6 +937,20 @@ fn read_tool_call(tool_id: &str) -> crate::message::ToolCall {
 }
 
 #[test]
+fn background_failure_uses_header_as_frame_title() {
+    let raw = "**Background task** `bg` · `selfdev build` (`selfdev-build`) · ✗ failed · 0.1s · exit 101\n\n_Failure:_ could not execute process\n\n_No output captured._\n\n_Full output:_ `bg action=\"output\" task_id=\"bg\"`";
+    for msg in [DisplayMessage::background_task(raw.to_owned()), DisplayMessage::system(raw)] {
+        let state = TestState { display_messages: vec![msg], ..Default::default() };
+        let body = super::prepare::prepare_body(&state, 96, false);
+        let rows = wrapped_row_texts(&body);
+        let top = rows.iter().position(|row| row.contains("selfdev-build")).unwrap();
+        assert!(rows[top].starts_with("╭─ ✗ selfdev-build") && rows[top].ends_with('╮'), "{rows:?}");
+        assert!(rows[top + 1].starts_with('│') && rows[top + 1].contains("exit 101 · could not execute process") && rows[top + 1].ends_with('│'), "{rows:?}");
+        assert!(rows[top + 2].starts_with('╰') && rows[top + 2].ends_with('╯'));
+    }
+}
+
+#[test]
 fn user_attachments_have_independent_image_frames() {
     let mut image = anchored_tool_image("unused");
     image.source = crate::session::RenderedImageSource::UserInput;
