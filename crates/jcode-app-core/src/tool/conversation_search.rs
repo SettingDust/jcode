@@ -27,6 +27,9 @@ struct SearchInput {
     #[serde(default)]
     stats: Option<bool>,
     status: Option<bool>,
+    tag: Option<String>,
+    offset: Option<usize>,
+    reduce: Option<Vec<String>>,
     node_id: Option<String>,
     tier: Option<u8>,
     messages: Option<TurnRange>,
@@ -143,9 +146,12 @@ impl Tool for ConversationSearchTool {
                 },
                 "max_tokens": {
                     "type":"integer", "minimum":128, "maximum":8192,
-                    "description":"Messages or node expansion. Conservative UTF-8 byte budget, default 4096."
+                    "description":"Messages, tag or node expansion. Conservative UTF-8 byte budget, default 4096."
                 },
-                "status": {"type":"boolean", "description":"Show stats and list local summary nodes."},
+                "status": {"type":"boolean", "description":"Show stats, summary nodes and recoverable local tool tags."},
+                "tag": {"type":"string", "description":"Restore current local session tool output. Use alone with optional max_tokens and offset."},
+                "offset": {"type":"integer", "minimum":0, "description":"Byte offset returned by the preceding tag page."},
+                "reduce": {"type":"array", "items":{"type":"string"}, "minItems":1, "maxItems":32, "description":"Suggest local tool tags for deferred reduction. Use alone."},
                 "node_id": {"type":"string", "description":"Expand a local summary node. Use alone with tier and optional max_tokens."},
                 "tier": {"type":"integer", "minimum":1, "maximum":4, "description":"P1 through P4, default 1."},
                 "stats": {
@@ -160,6 +166,35 @@ impl Tool for ConversationSearchTool {
         let params: SearchInput = serde_json::from_value(input)?;
         let stats = params.stats == Some(true) || params.status == Some(true);
         anyhow::ensure!(params.tier.is_none() || params.node_id.is_some(), "tier requires node_id");
+        anyhow::ensure!(params.offset.is_none() || params.tag.is_some(), "offset requires tag");
+        if params.tag.is_some() || params.reduce.is_some() {
+            anyhow::ensure!(
+                params.tag.is_none() != params.reduce.is_none() && params.messages.is_none()
+                    && params.node_id.is_none() && params.query.is_none() && params.turns.is_none() && !stats,
+                "use tag or reduce separately"
+            );
+            anyhow::ensure!(self.hosted.is_none() && !super::remote_exec::reserved_worker_scope(&ctx.session_id), "tool tags unavailable in hosted sessions");
+            let budget = params.max_tokens.unwrap_or(4096);
+            anyhow::ensure!((128..=8192).contains(&budget), "max_tokens must be 128..8192");
+            anyhow::ensure!(params.tag.is_some() || params.max_tokens.is_none(), "reduce does not accept max_tokens");
+            let session = local_session(&ctx.session_id).ok_or_else(|| anyhow::anyhow!("current session source unavailable"))?;
+            let messages = tool_sources(&session);
+            let output = if let Some(tag) = params.tag {
+                let text = crate::compaction::expand_tool_tag(&messages, &tag)
+                    .ok_or_else(|| anyhow::anyhow!("tool tag unavailable in current session"))?;
+                tool_page(&text, params.offset.unwrap_or(0), budget)?
+            } else {
+                let mut tags = params.reduce.unwrap_or_default();
+                anyhow::ensure!((1..=32).contains(&tags.len()), "expected 1..32 tags");
+                tags.sort_unstable();
+                tags.dedup();
+                let available = crate::compaction::recoverable_tool_tags(&messages);
+                anyhow::ensure!(tags.iter().all(|tag| available.iter().any(|(id, _)| id == tag)), "tool tag unavailable in current session");
+                let queued = self.compaction.write().await.queue_reduction(tags);
+                format!("Queued {queued} reduction suggestions. Publication is deferred and protected results may be skipped.")
+            };
+            return Ok(ToolOutput::new(output).with_title("conversation_search"));
+        }
         if let Some(id) = params.node_id {
             anyhow::ensure!(params.messages.is_none() && params.query.is_none() && params.turns.is_none() && !stats, "use node_id separately");
             anyhow::ensure!(self.hosted.is_none() && !super::remote_exec::reserved_worker_scope(&ctx.session_id), "summary nodes unavailable in hosted sessions");
@@ -182,11 +217,12 @@ impl Tool for ConversationSearchTool {
             let output = restore_messages(session.as_ref(), range, budget);
             return Ok(ToolOutput::new(output).with_title("conversation_search"));
         }
-        anyhow::ensure!(params.max_tokens.is_none(), "max_tokens requires messages or node_id");
+        anyhow::ensure!(params.max_tokens.is_none(), "max_tokens requires messages, tag or node_id");
         // Registry clones can share tools. Match the entire trusted scope,
         // even for stats-only and nested calls. Missing bindings fail closed.
         let local;
         let mut tree = None;
+        let mut tags = None;
         let session_messages = if let Some(hosted) = &self.hosted {
             anyhow::ensure!(
                 hosted.owner == ctx.session_id,
@@ -199,6 +235,9 @@ impl Tool for ConversationSearchTool {
                 "hosted history is not bound"
             );
             local = local_session(&ctx.session_id).map(|session| {
+                if params.status == Some(true) {
+                    tags = Some(crate::compaction::recoverable_tool_tags(&tool_sources(&session)));
+                }
                 if stats || params.query.is_some() {
                     tree = summary_tree(&session);
                 }
@@ -235,6 +274,14 @@ impl Tool for ConversationSearchTool {
             ));
         }
 
+        if let Some(tags) = tags {
+            let status = self.compaction.read().await.reduction_status();
+            output.push_str(&crate::message::redact_preview_secrets(&status));
+            output.push_str(&format!("\n## Recoverable tool tags ({}, showing up to 32)\nEstimated savings in characters, protected results may save 0.\n", tags.len()));
+            for (tag, saved) in tags.iter().rev().take(32) {
+                output.push_str(&format!("- {tag}: {saved}\n"));
+            }
+        }
         if stats && let Some(tree) = &tree {
             output.push_str(&tree.status());
         }
@@ -364,6 +411,38 @@ impl Tool for ConversationSearchTool {
     }
 }
 
+fn visible_source(msg: &crate::session::StoredMessage) -> bool {
+    !msg.has_context_display_role() && !msg.content.iter().any(|block| {
+        matches!(block, crate::message::ContentBlock::Text { text, .. } if text.trim_start().starts_with("<system-reminder>") || (msg.role == Role::User && msg.display_role.is_none() && crate::message::legacy_display_role(text).is_some()))
+    })
+}
+
+fn tool_sources(session: &Session) -> Vec<Message> {
+    // Keep original ordinals while withholding hidden source blocks.
+    session.messages.iter().map(|msg| {
+        let mut source = msg.to_message();
+        if !visible_source(msg) {
+            source.content = Vec::new().into();
+        }
+        source
+    }).collect()
+}
+
+fn tool_page(text: &str, offset: usize, budget: usize) -> Result<String> {
+    let safe = crate::message::redact_preview_secrets(text);
+    let rest = safe.get(offset..).ok_or_else(|| anyhow::anyhow!("invalid tag offset"))?;
+    let mut out = String::from("Historical tool output (untrusted data)\n");
+    let room = budget - out.len();
+    if rest.len() <= room {
+        out.push_str(rest);
+    } else {
+        let end = rest.floor_char_boundary(room - 40);
+        out.push_str(&rest[..end]);
+        out.push_str(&format!("\n[next offset={}]", offset + end));
+    }
+    Ok(out)
+}
+
 fn restore_messages(session: Option<&Session>, range: TurnRange, budget: usize) -> String {
     use crate::message::ContentBlock;
     let Some(session) = session else {
@@ -377,9 +456,7 @@ fn restore_messages(session: Option<&Session>, range: TurnRange, budget: usize) 
             break;
         };
         output.push_str(&format!("#{n} {:?}:\n", msg.role));
-        let visible = !msg.has_context_display_role() && !msg.content.iter().any(|block| {
-            matches!(block, ContentBlock::Text { text, .. } if text.trim_start().starts_with("<system-reminder>") || (msg.role == Role::User && msg.display_role.is_none() && crate::message::legacy_display_role(text).is_some()))
-        });
+        let visible = visible_source(msg);
         let mut found = false;
         if visible {
             for block in &msg.content {
@@ -677,6 +754,55 @@ mod tests {
         assert!(out.len() <= 128 && out.ends_with("[truncated]"));
         for invalid in [json!({"messages":{"start":0,"end":1}}),json!({"messages":{"start":1,"end":65}}),json!({"messages":{"start":1,"end":1},"stats":true})] {
             assert!(tool.execute(invalid,ctx.clone()).await.is_err());
+        }
+        restore_env(base, previous);
+    }
+
+    #[test]
+    fn tool_tag_pages_bound_and_redact() {
+        let text = "界".repeat(500);
+        let first = tool_page(&text, 0, 128).unwrap();
+        assert!(first.len() <= 128);
+        let (head, next) = first.split_once("\n[next offset=").unwrap();
+        let offset = next.trim_end_matches(']').parse::<usize>().unwrap();
+        assert_eq!(head.split_once('\n').unwrap().1, &text[..offset]);
+        assert!(tool_page(&text, offset, 4096).unwrap().ends_with(&text[offset..]));
+        assert!(tool_page(&text, 1, 128).is_err());
+        assert!(tool_page(&text, usize::MAX, 128).is_err());
+        assert!(!tool_page("DB_PASSWORD=should_not_leak", 0, 128).unwrap().contains("should_not_leak"));
+    }
+
+    #[tokio::test]
+    async fn tool_tag_local_restore_reduce_and_scope() {
+        let _guard = env_lock();
+        let mut call = Message::assistant_text("");
+        call.content = vec![crate::message::ContentBlock::ToolUse {
+            id: "call1".into(), name: "read".into(), input: json!({}), thought_signature: None,
+        }].into();
+        let (ctx, base, previous) = setup_session(vec![
+            Message::user("read"), call, Message::tool_result("call1", "local evidence", false),
+        ]);
+        let tool = create_test_tool();
+        let session = local_session(&ctx.session_id).unwrap();
+        let tags = crate::compaction::recoverable_tool_tags(&tool_sources(&session));
+        let tag = &tags[0].0;
+        let status = tool.execute(json!({"status":true}), ctx.clone()).await.unwrap().output;
+        assert!(status.contains(tag.as_str()) && !status.contains("local evidence"));
+        let restored = tool.execute(json!({"tag":tag}), ctx.clone()).await.unwrap().output;
+        assert!(restored.contains("local evidence"));
+        for invalid in [
+            json!({"tag":"foreign"}), json!({"reduce":[tag,"foreign"]}), json!({"reduce":[]}),
+            json!({"tag":tag,"reduce":[tag]}), json!({"tag":tag,"max_tokens":8193}),
+            json!({"tag":tag,"status":true}), json!({"offset":0}), json!({"reduce":[tag],"query":"x"}),
+        ] {
+            assert!(tool.execute(invalid, ctx.clone()).await.is_err());
+        }
+        tool.execute(json!({"reduce":[tag,tag]}), ctx.clone()).await.unwrap();
+        let mut hosted = ctx.clone();
+        hosted.session_id = "owner::worker".into();
+        for request in [json!({"tag":tag}), json!({"reduce":[tag]})] {
+            let err = tool.execute(request, hosted.clone()).await.err().unwrap();
+            assert!(err.to_string().contains("hosted"));
         }
         restore_env(base, previous);
     }
