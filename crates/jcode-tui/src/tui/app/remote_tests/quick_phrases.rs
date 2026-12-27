@@ -161,6 +161,12 @@ fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
     assert!(!app.update_mouse_hover(4, row));
     terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
     let hovered = terminal.backend().buffer();
+    let highlight = hovered[(1, row)].bg;
+    assert_ne!(highlight, original[(1, row)].bg);
+    for x in [0, 1, 3, 5] {
+        assert_eq!(hovered[(x, row)].bg, highlight);
+    }
+    assert_eq!(hovered[(6, row)], original[(6, row)]);
     for x in [0, 5] {
         assert_eq!(hovered[(x, row)].symbol(), " ");
     }
@@ -177,6 +183,7 @@ fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
     assert_eq!(terminal.backend().buffer()[(1, row)], original[(1, row)]);
     assert_eq!(terminal.backend().buffer()[(0, row)].symbol(), "[");
     assert_eq!(terminal.backend().buffer()[(7, row)].symbol(), " ");
+    assert_eq!(terminal.backend().buffer()[(8, row)].bg, highlight);
     assert!(app.update_mouse_hover(6, row));
     terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
     assert_eq!(terminal.backend().buffer()[(8, row)], original[(8, row)]);
