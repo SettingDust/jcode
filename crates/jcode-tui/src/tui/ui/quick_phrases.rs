@@ -99,12 +99,11 @@ impl QuickPhraseBar {
         // Reserve both bracket cells even on hover so adjacent targets never move.
         let hovered = self.hovered.get() == Some(rect);
         let (left, right, style) = if hovered {
-            let bright = input_ui::brighten_command_color(style.fg);
             (
                 " ",
                 " ",
                 style
-                    .fg(bright)
+                    .fg(Color::White)
                     .add_modifier(ratatui::style::Modifier::BOLD),
             )
         } else {
