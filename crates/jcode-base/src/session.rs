@@ -1288,6 +1288,8 @@ request in this new forked session, using the inherited conversation only as con
         if let Some(compaction) = redacted.compaction.as_mut() {
             let compaction = std::sync::Arc::make_mut(compaction);
             compaction.summary_text = crate::message::redact_secrets(&compaction.summary_text);
+            // Internal nodes may retain details absent from the redacted summary.
+            compaction.hierarchy = None;
         }
         for msg in &mut redacted.messages {
             redaction::redact_shared_content(&mut msg.content);
@@ -1475,6 +1477,13 @@ request in this new forked session, using the inherited conversation only as con
     pub fn truncate_messages(&mut self, len: usize) {
         if len < self.messages.len() {
             self.messages.truncate(len);
+            if self
+                .compaction
+                .as_ref()
+                .is_some_and(|state| state.compacted_count > len)
+            {
+                self.compaction = None;
+            }
             self.mark_memory_profile_dirty();
             self.mark_messages_full_dirty();
         }

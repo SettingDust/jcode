@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 fn large_state(tag: &str) -> StoredCompactionState {
     StoredCompactionState {
+        hierarchy: None,
         summary_text: format!("summary {tag}"),
         openai_encrypted_content: Some(
             format!("{tag}{}", "encrypted-body-".repeat(32 * 1024)).into(),
@@ -399,4 +400,31 @@ fn save_and_load_share_metadata_and_persist_compaction_transitions() -> anyhow::
     assert!(last["compaction"].is_null());
     assert_ne!(last["compaction_unchanged"], true);
     Ok(())
+}
+
+#[test]
+fn hierarchy_is_optional_and_isolated_on_rewind() {
+    let mut state = large_state("fork");
+    let legacy = serde_json::to_value(&state).unwrap();
+    assert!(legacy.get("hierarchy").is_none());
+    let restored: StoredCompactionState = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored, state);
+    state.hierarchy = Some("private nodes".into());
+    let mut parent = fixture();
+    parent.compaction = Some(Arc::new(state));
+    for text in ["first", "second", "tail"] {
+        parent.add_message(Role::User, Message::user(text).content);
+    }
+    let mut fork = Session::create_with_id("session_fork".into(), None, None);
+    fork.inherit_history(&parent);
+    fork.truncate_messages(2);
+    assert_eq!(fork.compaction, parent.compaction);
+    fork.truncate_messages(1);
+    assert!(fork.compaction.is_none());
+    let exported = parent.redacted_for_export();
+    assert!(exported.compaction.unwrap().hierarchy.is_none());
+    assert_eq!(
+        parent.compaction.unwrap().hierarchy.as_deref(),
+        Some("private nodes")
+    );
 }

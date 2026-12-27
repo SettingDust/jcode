@@ -617,6 +617,7 @@ fn test_save_persists_compaction_state() -> Result<()> {
     );
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: Some(r#"{"nodes":["层级"]}"#.into()),
             summary_text: "saved summary".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 8,
@@ -660,6 +661,7 @@ fn test_startup_stub_save_preserves_compaction_state() -> Result<()> {
     // Compaction lands in the journal, as it does for a live large session.
     owner.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "owner summary".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 3,
@@ -1349,6 +1351,7 @@ fn failed_wake_errors_follow_compacted_history_window() {
     session.replay_events.last_mut().unwrap().timestamp = start + chrono::Duration::seconds(101);
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "older context".into(),
             openai_encrypted_content: None,
             covers_up_to_turn: 20,
@@ -1587,6 +1590,7 @@ fn test_render_messages_shows_recent_compacted_history_by_default() {
     );
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "old prompt and response".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 2,
@@ -1639,6 +1643,7 @@ fn test_render_messages_can_expand_compacted_history_window() {
     );
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "old prompt and response".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 2,
@@ -1718,6 +1723,7 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
     let compacted_count = prefix_turns * 5; // every prefix message is compacted
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "older compacted context".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: prefix_turns,
@@ -1790,6 +1796,7 @@ fn test_compacted_history_never_truncates_single_long_turn() {
     let compacted_count = 151; // prompt + 150 responses
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "older compacted context".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 1,
@@ -1853,6 +1860,7 @@ fn test_compacted_history_window_counts_renderable_messages_not_hidden_reminders
     );
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "older compacted context".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 4,
@@ -2460,6 +2468,7 @@ fn restored_tool_image_boundaries_follow_returned_history_rows() {
     // stored message indices or user-prompt ordinals.
     session.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "summary".into(),
             openai_encrypted_content: None,
             covers_up_to_turn: 1,
@@ -2914,6 +2923,7 @@ fn route_journal_legacy_entries_preserve_snapshot_and_prior_journal_route() -> R
 
 fn big_compaction(tag: &str) -> std::sync::Arc<crate::session::StoredCompactionState> {
     crate::session::StoredCompactionState {
+        hierarchy: None,
         summary_text: String::new(),
         openai_encrypted_content: Some(format!("{tag}{}", "e".repeat(300 * 1024)).into()),
         covers_up_to_turn: 3,

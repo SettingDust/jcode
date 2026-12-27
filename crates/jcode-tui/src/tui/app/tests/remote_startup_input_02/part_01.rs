@@ -213,6 +213,7 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
             token_usage: None,
         });
         let transfer_compaction = crate::session::StoredCompactionState {
+            hierarchy: None,
             summary_text: "Compacted handoff summary".to_string(),
             openai_encrypted_content: None,
             covers_up_to_turn: 1,

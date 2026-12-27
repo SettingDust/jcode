@@ -770,6 +770,7 @@ fn test_persisted_state_round_trip_preserves_compacted_view() {
 fn persisted_state_restore_and_exports_share_encrypted_body() {
     let body: Arc<str> = "encrypted-body-".repeat(128 * 1024).into();
     let state = crate::session::StoredCompactionState {
+        hierarchy: None,
         summary_text: "summary".into(),
         openai_encrypted_content: Some(body.clone()),
         covers_up_to_turn: 3,
@@ -818,6 +819,7 @@ fn test_persisted_state_matches_is_exact_for_every_field_and_absence() {
     let mut manager = CompactionManager::new();
     assert!(manager.persisted_state_matches(None));
     let state = crate::session::StoredCompactionState {
+        hierarchy: None,
         summary_text: "summary".into(),
         openai_encrypted_content: Some("encrypted".repeat(128 * 1024).into()),
         covers_up_to_turn: 3,
@@ -862,6 +864,7 @@ fn test_persisted_state_matches_is_exact_for_every_field_and_absence() {
 #[ignore = "optional large-payload comparison timing probe, not RSS"]
 fn persisted_state_comparison_probe() {
     let state = crate::session::StoredCompactionState {
+        hierarchy: None,
         summary_text: "summary".into(),
         openai_encrypted_content: Some("encrypted".repeat(1024 * 1024).into()),
         covers_up_to_turn: 3,
