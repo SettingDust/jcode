@@ -1,5 +1,7 @@
 #[path = "state_ui_display_stats.rs"]
 mod display_stats;
+#[path = "state_ui_summary_layers.rs"]
+mod summary_layers;
 
 #[path = "state_ui_count_format.rs"]
 mod count_format;
@@ -2046,6 +2048,9 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         ));
         context_report.push_str("\nCompaction\n");
         context_report.push_str(&compaction_summary);
+        if let Some(state) = &app.session.compaction {
+            context_report.push_str(&summary_layers::report(&state.summary_text));
+        }
         context_report.push_str("\n\nSession State\n");
         context_report.push_str(&format!(
             "- queue mode: {}\n- queued messages: {}\n- interleave pending: {}\n- soft interrupts pending: {}\n- pasted snippets buffered: {}\n- pending images: {}\n- active skill: {}\n- autonomy mode: {}\n- subagent status: {}\n- provider session id: {}\n- status notice: {}\n- last stream error: {}\n- stashed input: {}\n",
