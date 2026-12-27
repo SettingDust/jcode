@@ -535,6 +535,10 @@ impl App {
         let page_amount = self.side_pane_page_scroll_amount();
 
         match code {
+            KeyCode::Enter if self.timeline_visible() => {
+                self.timeline.expanded = !self.timeline.expanded;
+                self.refresh_todos_view_now();
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.side_pane_scroll_by(line_amount as isize);
             }
@@ -668,11 +672,12 @@ impl App {
         let has_rendered_frame =
             rendered_max > 0 || super::super::ui::pinned_pane_total_lines() > 0;
         let stored = self.diff_pane_scroll;
-        let mut current = if stored == usize::MAX {
-            super::super::ui::last_diff_pane_effective_scroll()
-        } else {
-            stored
-        };
+        let mut current =
+            if stored == usize::MAX || (self.timeline_visible() && self.diff_pane_auto_scroll) {
+                super::super::ui::last_diff_pane_effective_scroll()
+            } else {
+                stored
+            };
         if has_rendered_frame {
             // Drop any phantom offset beyond the rendered extent (content may
             // have shrunk since the offset was stored) so motion is applied to

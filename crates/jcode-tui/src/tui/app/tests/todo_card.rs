@@ -55,18 +55,19 @@ fn toggle_todo_card_moves_stale_card_to_bottom_instead_of_stacking() {
 }
 
 #[test]
-fn todos_command_defaults_to_card_and_panel_subcommand_keeps_side_panel() {
+fn todos_command_defaults_to_timeline_and_card_remains_available() {
     let mut app = create_test_app();
 
     assert!(super::commands::handle_session_command(&mut app, "/todos"));
-    assert!(app.display_messages.iter().any(|m| m.role == "todos"));
-    assert!(!app.todos_view_enabled());
+    assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
+    assert!(app.timeline_visible());
 
     assert!(super::commands::handle_session_command(
         &mut app,
-        "/todos panel"
+        "/todos card"
     ));
     assert!(app.todos_view_enabled());
+    assert!(app.display_messages.iter().any(|m| m.role == "todos"));
 
     assert!(super::commands::handle_session_command(
         &mut app,
@@ -76,10 +77,10 @@ fn todos_command_defaults_to_card_and_panel_subcommand_keeps_side_panel() {
 }
 
 #[test]
-fn todo_alias_shows_card() {
+fn todo_alias_shows_timeline() {
     let mut app = create_test_app();
     assert!(super::commands::handle_session_command(&mut app, "/todo"));
-    assert!(app.display_messages.iter().any(|m| m.role == "todos"));
+    assert!(app.timeline_visible());
 }
 
 #[test]

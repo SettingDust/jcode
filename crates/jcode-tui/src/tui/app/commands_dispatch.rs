@@ -20,6 +20,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/help"
             | "/?"
             | "/commands"
+            | "/timeline"
             | "/todos"
             | "/todo"
             | "/diff"

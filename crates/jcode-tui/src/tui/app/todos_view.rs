@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 pub(super) const TODOS_VIEW_PAGE_ID: &str = "session_todos";
-const TODOS_VIEW_TITLE: &str = "Todos";
+const TODOS_VIEW_TITLE: &str = "Timeline";
 /// Display-message role used by the inline chat todo card.
 const TODO_CARD_ROLE: &str = "todos";
 
@@ -45,6 +45,7 @@ impl App {
         // froze at the resume snapshot while the stored plan kept advancing.
         if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
             || !(self.todos_view_enabled
+                || (!self.timeline.disabled && !self.side_panel_explicit_hidden)
                 || self.latest_todo_card_index().is_some()
                 || crate::config::config().display.pin_todos
                 || crate::tui::herdr::active())
@@ -359,6 +360,9 @@ impl App {
     /// accessor is allowed to be unused (outside tests) until it does.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn pinned_todos_payload_ref(&self) -> Option<&str> {
+        if self.timeline_visible() {
+            return None;
+        }
         self.pinned_todos_payload.as_deref()
     }
 
@@ -374,6 +378,7 @@ impl App {
             self.side_panel_user_hidden = false;
             self.side_panel_explicit_hidden = false;
         }
+        self.timeline.disabled = !enabled;
         self.todos_view_enabled = enabled;
         if enabled {
             self.refresh_todos_view_cache(true);
@@ -425,21 +430,59 @@ impl App {
         snapshot
     }
 
+    pub(super) fn timeline_visible(&self) -> bool {
+        self.side_panel.focused_page_id.as_deref() == Some(TODOS_VIEW_PAGE_ID)
+    }
+    pub(super) fn toggle_timeline(&mut self) {
+        self.set_todos_view_enabled(!self.timeline_visible(), true);
+    }
     pub(super) fn refresh_todos_view_if_needed(&mut self) -> bool {
-        if !self.todos_view_enabled {
+        if self.is_replay
+            || self.timeline.disabled
+            || self
+                .timeline
+                .checked
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+        {
             return false;
         }
-        let changed = self.refresh_todos_view_cache(false);
-        if !changed {
+        self.timeline.checked = Some(Instant::now());
+        if !self.todos_view_enabled {
+            return self.auto_open_timeline();
+        }
+        if !self.refresh_todos_view_cache(false) {
             return false;
         }
         self.refresh_todos_view_page();
         true
     }
-
+    fn auto_open_timeline(&mut self) -> bool {
+        // An explicit pinned-band preference takes precedence over automatic layout.
+        if crate::config::config().display.pin_todos
+            || self.is_replay
+            || self.timeline.disabled
+            || self.side_panel_user_hidden
+            || self.side_panel_explicit_hidden
+            || self.side_panel.focused_page().is_some()
+            || self.latest_todo_card_index().is_some()
+            || !crossterm::terminal::size().is_ok_and(|(w, _)| w >= 110)
+        {
+            return false;
+        }
+        if !self
+            .current_todo_state()
+            .0
+            .iter()
+            .any(crate::todo::is_incomplete_todo)
+        {
+            return false;
+        }
+        self.set_todos_view_enabled(true, false);
+        true
+    }
     pub(super) fn refresh_todos_view_now(&mut self) -> bool {
         if !self.todos_view_enabled {
-            return false;
+            return self.auto_open_timeline();
         }
         let changed = self.refresh_todos_view_cache(true);
         self.refresh_todos_view_page();
@@ -468,12 +511,23 @@ impl App {
         let session_id = self.active_client_session_id();
         let state = self.current_todo_state();
         let (todos, plan, goals, _) = &*state;
-        let next_hash = hash_todos_payload(session_id, todos, plan, goals);
+        let tasks = self.todo_card_background_tasks(todos);
+        let next_hash = hash_todos_payload(session_id, todos, plan, goals)
+            ^ super::timeline_history::fingerprint(self)
+            ^ hash_background_tasks(&tasks);
         if !force && self.todos_view_rendered_hash == next_hash {
             return false;
         }
 
-        self.todos_view_markdown = build_todos_view_markdown(session_id, todos, plan, goals);
+        let session_id = session_id.map(str::to_owned);
+        let history = super::timeline_history::entries(self);
+        let summaries = super::timeline_history::summaries(self);
+        self.todos_view_markdown =
+            self.timeline
+                .project(session_id.as_deref(), todos, plan, &history, &tasks);
+        if !summaries.is_empty() {
+            self.todos_view_markdown.insert_str(0, &summaries);
+        }
         self.todos_view_updated_at_ms = now_ms();
         self.todos_view_rendered_hash = next_hash;
         true
@@ -499,67 +553,34 @@ impl App {
 
 pub(super) fn todos_view_status_message(app: &App) -> String {
     format!(
-        "Todo card: shown inline in the chat with /todos or {}.\n\nTodo side-panel screen: {}\n\nPinned todo band: {}\n\nWhen the panel screen is enabled (/todos panel), the side panel shows a transient Todos page dedicated to the current session's todo list and refreshes as the list changes. It is not persisted to session side-panel storage.\n\nWhen the pinned band is enabled (/todos pin), the full todo list stays pinned to the top of the chat transcript while it scrolls, like the previous-prompt preview.",
-        crate::tui::keybind::todo_card_key_label(),
+        "Timeline: {}. Toggle with {}. /timeline [on|off|expand|collapse|live]. /todos card shows a chat copy. /todos pin toggles the pinned band when Timeline is hidden.",
         if app.todos_view_enabled() {
-            "enabled"
+            "on"
         } else {
-            "disabled"
+            "off"
         },
-        if crate::config::config().display.pin_todos {
-            "enabled"
-        } else {
-            "disabled"
-        }
+        crate::tui::keybind::todo_card_key_label()
     )
 }
 
 pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
-    let arg = if matches!(trimmed, "/todo" | "/todos") {
-        ""
-    } else if let Some(rest) = trimmed.strip_prefix("/todos ") {
-        rest.trim()
-    } else {
+    let (command, arg) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+    if !matches!(command, "/timeline" | "/todos" | "/todo") {
         return false;
-    };
-
+    }
+    let arg = arg.trim();
     match arg {
-        // Default: show the todo list as an inline chat card (toggles off when
-        // the card is already the latest message).
-        "" | "card" => {
-            app.toggle_todo_card();
-        }
-        // Legacy side-panel screen, now behind an explicit subcommand.
-        "panel" => {
-            let enabled = !app.todos_view_enabled();
-            app.set_todos_view_enabled(enabled, true);
-            if enabled {
-                app.set_status_notice("Todos panel: ON");
-                app.push_display_message(crate::tui::DisplayMessage::system(
-                    "Todo screen enabled. The side panel now shows only this session's todo list."
-                        .to_string(),
-                ));
-            } else {
-                app.set_status_notice("Todos panel: OFF");
-                app.push_display_message(crate::tui::DisplayMessage::system(
-                    "Todo screen disabled.".to_string(),
-                ));
+        "" | "panel" => app.toggle_timeline(),
+        "card" => app.toggle_todo_card(),
+        "on" | "panel on" => app.set_todos_view_enabled(true, true),
+        "off" | "panel off" => app.set_todos_view_enabled(false, false),
+        "expand" | "collapse" | "live" => {
+            if arg != "live" {
+                app.timeline.expanded = arg == "expand";
             }
-        }
-        "on" | "panel on" => {
             app.set_todos_view_enabled(true, true);
-            app.set_status_notice("Todos panel: ON");
-            app.push_display_message(crate::tui::DisplayMessage::system(
-                "Todo screen enabled. The side panel now shows only this session's todo list."
-                    .to_string(),
-            ));
-        }
-        "off" | "panel off" => {
-            app.set_todos_view_enabled(false, false);
-            app.set_status_notice("Todos panel: OFF");
-            app.push_display_message(crate::tui::DisplayMessage::system(
-                "Todo screen disabled.".to_string(),
-            ));
+            app.diff_pane_auto_scroll = true;
+            app.diff_pane_scroll = usize::MAX;
         }
         // Pin the full todo list to the top of the chat transcript.
         "pin" | "pin on" | "pin off" => {
@@ -595,7 +616,8 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
         }
         _ => {
             app.push_display_message(crate::tui::DisplayMessage::error(
-                "Usage: /todos [card|panel|pin|on|off|status]".to_string(),
+                "Usage: /timeline [on|off|expand|collapse|live|status] · /todos [card|pin]"
+                    .to_string(),
             ));
         }
     }
@@ -754,157 +776,6 @@ fn hash_todo_card_agents(agents: &[crate::tui::ui::TodoCardAgent]) -> u64 {
     hasher.finish()
 }
 
-fn build_todos_view_markdown(
-    _session_id: Option<&str>,
-    todos: &[TodoItem],
-    _plan: &crate::todo::TodoPlan,
-    goals: &[crate::todo::TodoGoal],
-) -> String {
-    if todos.is_empty() {
-        return "# Todos\n\nNo todos saved yet for this session.\n".to_string();
-    }
-
-    let total = todos.len();
-    let completed = todos
-        .iter()
-        .filter(|todo| todo.status == "completed")
-        .count();
-    let in_progress = todos
-        .iter()
-        .filter(|todo| todo.status == "in_progress")
-        .count();
-    let pending = todos.iter().filter(|todo| todo.status == "pending").count();
-    let cancelled = todos
-        .iter()
-        .filter(|todo| todo.status == "cancelled")
-        .count();
-    let blocked = todos
-        .iter()
-        .filter(|todo| todo.status != "completed" && !todo.blocked_by.is_empty())
-        .count();
-    let percent = ((completed as f64 / total as f64) * 100.0).round() as u64;
-    let mut markdown = format!(
-        "# Todos\n\n**{}/{} completed** ({}%) · {} doing · {} pending · {} blocked{}\n",
-        completed,
-        total,
-        percent,
-        in_progress,
-        pending,
-        blocked,
-        if cancelled > 0 {
-            format!(" · {cancelled} cancelled")
-        } else {
-            String::new()
-        },
-    );
-
-    for goal in goals {
-        let mut states = Vec::new();
-        if let Some(state) = goal.delivery_state {
-            states.push(format!("Delivery {}", state.as_str()));
-        }
-        if !states.is_empty() {
-            let group = goal.group.as_deref().unwrap_or("Goal");
-            markdown.push_str(&format!("\n{group}: {}\n", states.join(" · ")));
-        }
-    }
-
-    let sections = [
-        ("in_progress", "In progress"),
-        ("pending", "Pending"),
-        ("completed", "Completed"),
-        ("cancelled", "Cancelled"),
-    ];
-    const MAX_VISIBLE_TODOS: usize = 8;
-    let mut visible = 0;
-    for (status, heading) in sections {
-        let items = sorted_todos_for_status(todos, status);
-        if items.is_empty() {
-            continue;
-        }
-        markdown.push_str(&format!("\n## {}\n\n", heading));
-        for todo in items {
-            if visible == MAX_VISIBLE_TODOS {
-                break;
-            }
-            markdown.push_str(&format_todo_compact_markdown(todo));
-            visible += 1;
-        }
-        if visible == MAX_VISIBLE_TODOS {
-            break;
-        }
-    }
-
-    let hidden = total.saturating_sub(visible);
-    if hidden > 0 {
-        markdown.push_str(&format!("\n_… and {hidden} more._\n"));
-    }
-    markdown.push_str("\nUse `/todos` for full details.\n");
-
-    markdown
-}
-
-fn format_todo_compact_markdown(todo: &TodoItem) -> String {
-    let group = todo
-        .group
-        .as_deref()
-        .map(str::trim)
-        .filter(|group| !group.is_empty())
-        .map(|group| format!(" _({group})_"))
-        .unwrap_or_default();
-    let blocker_detail = if crate::todo::todo_requires_user_auth(todo) {
-        match todo.requires_user_auth.as_ref() {
-            Some(blocker) => format!("\n  ✋ **Needs your login**: {}\n", blocker.reason),
-            None => {
-                crate::logging::warn("Todo requires user authorization without a reason");
-                String::new()
-            }
-        }
-    } else {
-        String::new()
-    };
-    format!(
-        "- {} {}{group}{blocker_detail}\n",
-        if crate::todo::todo_requires_user_auth(todo) {
-            "✋"
-        } else {
-            status_badge(&todo.status, !todo.blocked_by.is_empty())
-        },
-        todo.content
-    )
-}
-
-fn sorted_todos_for_status<'a>(todos: &'a [TodoItem], status: &str) -> Vec<&'a TodoItem> {
-    let mut items: Vec<&TodoItem> = todos.iter().filter(|todo| todo.status == status).collect();
-    items.sort_by(|a, b| {
-        priority_rank(&a.priority)
-            .cmp(&priority_rank(&b.priority))
-            .then_with(|| a.content.cmp(&b.content))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    items
-}
-
-fn status_badge(status: &str, blocked: bool) -> &'static str {
-    if blocked && !matches!(status, "completed" | "cancelled") {
-        return "[blocked]";
-    }
-    match status {
-        "completed" => "[done]",
-        "in_progress" => "[doing]",
-        "cancelled" => "[x]",
-        _ => "[todo]",
-    }
-}
-
-fn priority_rank(priority: &str) -> u8 {
-    match priority {
-        "high" => 0,
-        "medium" => 1,
-        _ => 2,
-    }
-}
-
 fn hash_todos_payload(
     session_id: Option<&str>,
     todos: &[TodoItem],
@@ -930,8 +801,10 @@ fn hash_todos_payload(
         todo.waiting_on.hash(&mut hasher);
         todo.waiting_reason.hash(&mut hasher);
         todo.assigned_to.hash(&mut hasher);
+        todo.details.hash(&mut hasher);
         todo.stage.hash(&mut hasher);
     }
+    plan.title.hash(&mut hasher);
     plan.user_intention.hash(&mut hasher);
     plan.understands_user_intent.hash(&mut hasher);
     plan.future_work.hash(&mut hasher);
@@ -952,7 +825,7 @@ fn hash_todos_payload(
 }
 
 fn todos_view_placeholder_markdown() -> String {
-    "# Todos\n\nWaiting for a session todo list.\n".to_string()
+    "◆ No active plan".to_string()
 }
 
 fn now_ms() -> u64 {

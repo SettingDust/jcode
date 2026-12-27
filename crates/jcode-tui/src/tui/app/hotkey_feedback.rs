@@ -178,7 +178,7 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
     push(
         inputs.toggles.todo_card.binding().cloned(),
         "todo_card_toggle",
-        "show/dismiss the inline todo card",
+        "toggle the Timeline sidebar",
     );
     push(
         inputs.toggles.swarm_panel_focus.binding().cloned(),

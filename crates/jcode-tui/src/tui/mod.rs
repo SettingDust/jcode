@@ -1182,6 +1182,9 @@ pub trait TuiState {
     fn diff_pane_focus(&self) -> bool;
     /// Session-scoped side panel state managed by the side_panel tool
     // ---- Side panel ----
+    fn timeline_header(&self) -> Option<(&str, Option<u8>, bool, bool)> {
+        None
+    }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot;
     /// Whether the side panel replaces the transcript (fullscreen mode).
     fn side_panel_fullscreen(&self) -> bool {

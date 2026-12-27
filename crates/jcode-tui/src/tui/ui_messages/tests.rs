@@ -1484,7 +1484,7 @@ fn render_todos_message_shows_grouped_card_with_status_glyphs() {
         .iter()
         .position(|line| extract_line_text(line).contains("Keep overall progress visible"))
         .unwrap();
-    assert_eq!(extract_line_text(&lines[intent_row + 1]).trim(), "");
+    assert_eq!(extract_line_text(&lines[intent_row + 1]).trim(), "1/3");
     let plain = lines
         .iter()
         .map(extract_line_text)
@@ -1499,14 +1499,13 @@ fn render_todos_message_shows_grouped_card_with_status_glyphs() {
         .map(extract_line_text)
         .find(|line| line.contains("todo card"))
         .unwrap();
-    assert!(todo_card_header.contains(""), "{plain}");
-    assert_eq!(todo_card_header.matches('').count(), 0, "{plain}");
+    assert_eq!(todo_card_header.trim(), "todo card  1/2", "{plain}");
     let other_header = lines
         .iter()
         .map(extract_line_text)
         .find(|line| line.contains("other"))
         .unwrap();
-    assert_eq!(other_header.matches('').count(), 1, "{plain}");
+    assert_eq!(other_header.trim(), "other  0/1", "{plain}");
     assert!(plain.contains("✓ Wire the hotkey"), "{plain}");
     assert!(plain.contains("● Render the card"), "{plain}");
     assert!(plain.contains("○ Unrelated cleanup"), "{plain}");
@@ -1814,7 +1813,7 @@ fn render_todos_message_hides_item_confidence_transitions() {
             .map(extract_line_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(text.trim(), "", "{text}");
+        assert_eq!(text.trim(), "●", "{text}");
         assert!(
             !text.contains("validated") && !text.contains("verified") && !text.contains('→'),
             "{text}"

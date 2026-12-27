@@ -2915,9 +2915,13 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         let effective_ratio = app.diagram_pane_ratio().clamp(25, 100) as u32;
         let max_diff = chat_area.width.saturating_sub(MIN_CHAT_WIDTH);
         if max_diff >= MIN_DIFF_WIDTH {
-            let diff_width = (((chat_area.width as u32 * effective_ratio) / 100) as u16)
-                .max(MIN_DIFF_WIDTH)
-                .min(max_diff);
+            let target =
+                if app.timeline_header().is_some() && !app.diagram_pane_ratio_user_adjusted() {
+                    (((chat_area.width as u32 * 3) / 11) as u16).clamp(30, 48)
+                } else {
+                    ((chat_area.width as u32 * effective_ratio) / 100) as u16
+                };
+            let diff_width = target.max(MIN_DIFF_WIDTH).min(max_diff);
             let new_chat_width = chat_area.width.saturating_sub(diff_width);
             let chat = Rect {
                 x: chat_area.x,

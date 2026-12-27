@@ -696,7 +696,9 @@ impl App {
                 (Some(super::split_view::SPLIT_VIEW_PAGE_ID), _) => {
                     self.set_status_notice("Split view")
                 }
-                (Some(super::todos_view::TODOS_VIEW_PAGE_ID), _) => self.set_status_notice("Todos"),
+                (Some(super::todos_view::TODOS_VIEW_PAGE_ID), _) => {
+                    self.set_status_notice("Timeline")
+                }
                 (Some(super::observe::OBSERVE_PAGE_ID), _) => self.set_status_notice("Observe"),
                 (Some("goals"), _) => self.set_status_notice("Goals"),
                 (Some(id), Some(title)) if id.starts_with("goal.") => self.set_status_notice(title),
@@ -803,6 +805,9 @@ impl App {
     }
 
     fn prewarm_focused_side_panel(&self) {
+        if self.timeline_visible() {
+            return;
+        }
         if self.idle_hibernation.frame.is_some() {
             return;
         }

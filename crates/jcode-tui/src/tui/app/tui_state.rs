@@ -2113,6 +2113,14 @@ impl crate::tui::TuiState for App {
     fn diff_pane_focus(&self) -> bool {
         self.diff_pane_focus
     }
+    fn timeline_header(&self) -> Option<(&str, Option<u8>, bool, bool)> {
+        self.timeline_visible().then_some((
+            &self.timeline.title,
+            self.timeline.progress,
+            self.timeline.expanded,
+            self.diff_pane_auto_scroll,
+        ))
+    }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot {
         &self.side_panel
     }

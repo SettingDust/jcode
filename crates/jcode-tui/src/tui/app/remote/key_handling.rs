@@ -378,7 +378,10 @@ async fn dispatch_prepared(
             return Ok(());
         }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
-            if matches!(trimmed.split_whitespace().next(), Some("/todos" | "/todo")) {
+            if matches!(
+                trimmed.split_whitespace().next(),
+                Some("/todos" | "/todo" | "/timeline")
+            ) {
                 remote.request_todos().await?;
             }
             return Ok(());
@@ -1216,7 +1219,10 @@ async fn dispatch_prepared(
             return Ok(());
         }
 
-        if trimmed == "/todo" || trimmed == "/todos" || trimmed.starts_with("/todos ") {
+        if matches!(
+            trimmed.split_whitespace().next(),
+            Some("/todos" | "/todo" | "/timeline")
+        ) {
             app_mod::todos_view::handle_todos_view_command(app, trimmed);
             if crate::tui::is_ssh_remote() {
                 remote.request_todos().await?;

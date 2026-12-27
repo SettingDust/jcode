@@ -151,6 +151,8 @@ mod fastsh_command;
 mod terminal_setup_command;
 mod terminal_title;
 mod todo_completion;
+mod timeline;
+mod timeline_history;
 mod todos_view;
 mod wake_stats;
 pub(crate) use todos_view::pinned_todos_payload_for_session;
@@ -1588,6 +1590,7 @@ pub struct App {
     split_view_updated_at_ms: u64,
     split_view_rendered_display_version: u64,
     split_view_rendered_streaming_hash: u64,
+    timeline: timeline::State,
     todos_view_enabled: bool,
     todos_view_markdown: String,
     todos_view_updated_at_ms: u64,

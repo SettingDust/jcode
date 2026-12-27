@@ -368,7 +368,7 @@ async fn handle_key_with_origin(
         return Ok(());
     }
     if app.toggle_keys.todo_card.matches(code, modifiers) {
-        app.toggle_todo_card();
+        app.toggle_timeline();
         if crate::tui::is_ssh_remote() {
             remote.request_todos().await?;
         }

@@ -59,7 +59,14 @@ pub const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::public("/subagent", "Launch a subagent manually"),
     RegisteredCommand::public("/observe", "Show the latest tool context in the side panel"),
-    RegisteredCommand::public("/todos", "Show the session todo list as a card in the chat"),
+    RegisteredCommand::public(
+        "/timeline",
+        "Toggle progress and recent activity in the right sidebar",
+    ),
+    RegisteredCommand::public(
+        "/todos",
+        "Toggle Timeline or use /todos card for a chat copy",
+    ),
     RegisteredCommand::hidden("/todo", "Alias for /todos"),
     RegisteredCommand::public("/splitview", "Mirror the current chat in the side panel"),
     RegisteredCommand::public("/split-view", "Alias for /splitview"),

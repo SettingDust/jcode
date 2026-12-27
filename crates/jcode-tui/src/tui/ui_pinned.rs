@@ -1,5 +1,7 @@
 use super::*;
 mod ui_pinned_table;
+#[path = "ui_pinned/timeline.rs"]
+mod timeline;
 use ui_pinned_table::is_rendered_table_line;
 
 #[path = "ui_pinned_layout.rs"]
@@ -575,6 +577,10 @@ pub(super) fn draw_side_panel_markdown(
         return;
     };
 
+    if let Some(header) = app.timeline_header() {
+        timeline::draw(frame, area, app, &page.content, scroll, focused, header);
+        return;
+    }
     let page_index = snapshot
         .pages
         .iter()

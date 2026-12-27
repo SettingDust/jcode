@@ -101,6 +101,27 @@ fn todo(
 }
 
 #[test]
+fn timeline_progress_weights_phases_and_ignores_cancellations() {
+    let mut state = super::super::timeline::State::default();
+    let mut items = vec![
+        todo("a", "A", "completed", "high", None, None),
+        todo("b", "B", "pending", "high", None, None),
+        todo("c", "C", "pending", "high", None, None),
+        todo("d", "D", "cancelled", "high", None, None),
+    ];
+    for (t, n) in items.iter_mut().zip([1, 2, 2, 3]) {
+        t.stage = Some(n);
+    }
+    state.project(Some("test"), &items, &plan(), &[], &[]);
+    assert_eq!(state.progress, Some(50));
+    items[1].status = "completed".into();
+    state.project(Some("test"), &items, &plan(), &[], &[]);
+    assert_eq!(state.progress, Some(75));
+    state.project(None, &[], &plan(), &[], &[]);
+    assert_eq!(state.progress, None);
+}
+
+#[test]
 fn complete_blocker_panel_preserves_reason_and_invalidates_cache() {
     let mut item = todo("1", "Connect", "pending", "high", None, None);
     let before = hash_todos_payload(None, &[item.clone()], &plan(), &[]);
@@ -109,8 +130,8 @@ fn complete_blocker_panel_preserves_reason_and_invalidates_cache() {
     });
     let after = hash_todos_payload(None, &[item.clone()], &plan(), &[]);
     assert_ne!(before, after);
-    let markdown = format_todo_compact_markdown(&item);
-    assert!(markdown.contains("✋"));
+    let markdown =
+        super::super::timeline::State::default().project(None, &[item.clone()], &plan(), &[], &[]);
     assert!(markdown.contains("Needs your login"));
     assert!(!markdown.contains("Approve access"));
     assert!(markdown.contains("Keep this entire explanation."));
@@ -121,7 +142,11 @@ fn complete_blocker_panel_preserves_reason_and_invalidates_cache() {
     );
     for status in ["completed", "cancelled"] {
         item.status = status.into();
-        assert!(!format_todo_compact_markdown(&item).contains("✋"));
+        assert!(
+            !super::super::timeline::State::default()
+                .project(None, &[item.clone()], &plan(), &[], &[])
+                .contains("Needs your login")
+        );
     }
 }
 
@@ -146,15 +171,12 @@ fn todos_view_markdown_keeps_status_but_omits_internal_metadata() {
         ),
     ];
 
-    let markdown = build_todos_view_markdown(Some("session_test"), &todos, &plan(), &[]);
-
-    assert!(markdown.contains("**1/2 completed** (50%) · 1 doing · 0 pending"));
-    assert!(markdown.contains("- [doing] Validate confidence side panel"));
-    assert!(markdown.contains("- [done] Finish completed item"));
-    assert!(!markdown.contains("  - confidence:"));
-    assert!(!markdown.contains("completion confidence:"));
-    assert!(!markdown.contains("Session ID"));
-    assert!(markdown.contains("Use `/todos` for full details."));
+    let mut state = super::super::timeline::State::default();
+    let body = state.project(None, &todos, &plan(), &[], &[]);
+    assert_eq!(state.progress, Some(50));
+    assert!(body.contains("◉ Validate confidence side panel"));
+    assert!(body.contains("● Finish completed item"));
+    assert!(!body.contains("confidence:"));
 }
 
 #[test]
@@ -175,7 +197,7 @@ fn todos_view_hash_changes_when_confidence_changes() {
 }
 
 #[test]
-fn todos_view_markdown_is_bounded_and_keeps_group_context() {
+fn timeline_keeps_group_context_and_all_future_items() {
     let mut grouped_a = todo(
         "g1",
         "Cut frame allocs",
@@ -223,31 +245,12 @@ fn todos_view_markdown_is_bounded_and_keeps_group_context() {
             None,
         ));
     }
-    let markdown = build_todos_view_markdown(
-        Some("session_test"),
-        &todos,
-        &plan(),
-        &[crate::todo::TodoGoal {
-            group: Some("optimize rendering".to_string()),
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
-            feedback_loop: Some("run the frame benchmark and compare p95 frame time".to_string()),
-            feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
-            feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-            delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
-            verification_state: Some(crate::todo::VerificationState::CheckedEndToEnd),
-            ..Default::default()
-        }],
-    );
-
-    assert!(markdown.contains("_(optimize rendering)_"), "{markdown}");
-    assert!(
-        markdown.contains("Delivery partially_delivered")
-            && !markdown.contains("checked_end_to_end"),
-        "{markdown}"
-    );
-    assert!(!markdown.contains("Feedback loop:"), "{markdown}");
-    assert!(markdown.contains("_… and 4 more._"), "{markdown}");
-    assert_eq!(markdown.matches("- [").count(), 8, "{markdown}");
+    let mut state = super::super::timeline::State::default();
+    let body = state.project(None, &todos, &plan(), &[], &[]);
+    assert!(body.contains("optimize rendering"));
+    assert!(body.contains("◇ Extra item 7"));
+    assert!(body.find("●").unwrap() < body.find("◉").unwrap());
+    assert!(body.find("◉").unwrap() < body.find("◇").unwrap());
 }
 
 #[test]

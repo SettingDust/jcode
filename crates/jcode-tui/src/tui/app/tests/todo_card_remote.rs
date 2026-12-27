@@ -73,6 +73,85 @@ fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
 }
 
 #[test]
+fn timeline_reuses_session_digests_and_clears_on_session_reset() {
+    let mut app = create_test_app();
+    app.is_remote = false;
+    let hierarchy = serde_json::json!({"version":2,"covered":1,"tree":{"roots":["n1"],"nodes":{
+        "n1":{"start":0,"end":1,"layers":["internal context","private context","Detailed result","Brief outcome"]}
+    }}});
+    app.session.compaction = Some(std::sync::Arc::new(crate::session::StoredCompactionState {
+        hierarchy: Some(hierarchy.to_string()),
+        summary_text: "internal prompt".into(),
+        openai_encrypted_content: None,
+        covers_up_to_turn: 1,
+        original_turn_count: 1,
+        compacted_count: 1,
+    }));
+    for (command, wanted) in [
+        ("/timeline on", "Brief outcome"),
+        ("/timeline expand", "Detailed result"),
+        ("/timeline collapse", "Brief outcome"),
+    ] {
+        assert!(super::commands::handle_session_command(&mut app, command));
+        let page = app.side_panel.focused_page().unwrap();
+        assert!(page.content.contains(wanted), "{}", page.content);
+        assert!(!page.content.contains("context") && !page.content.contains("prompt"));
+    }
+    super::commands_review::clear_side_panel_for_new_session(&mut app);
+    assert!(!app.todos_view_enabled());
+    assert!(app.todos_view_markdown.is_empty());
+}
+
+#[test]
+fn timeline_renders_remote_plan_and_follows_until_manual_scroll() {
+    let _render = crate::tui::ui::render_state_test_lock();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("timeline-remote".into());
+    let mut todos: Vec<_> = (0..30)
+        .map(|i| pinned_band_todo(&i.to_string(), "Finished step", "completed"))
+        .collect();
+    todos.push(pinned_band_todo("live", "Current step", "in_progress"));
+    todos.push(pinned_band_todo("future", "Next step", "pending"));
+    let payload = serde_json::json!({"todos":todos,"plan":{"title":"Timeline test"},"goals":[]});
+    app.receive_remote_todos("timeline-remote".into(), payload.to_string());
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline on"
+    ));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 28)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &app))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    for label in ["Timeline test", "94%", "Current step", "Next step"] {
+        assert!(text.contains(label), "{label} missing: {text}")
+    }
+    assert!(crate::tui::ui::last_diff_pane_effective_scroll() > 0);
+    app.side_pane_scroll_by(-2);
+    assert!(!app.diff_pane_auto_scroll);
+    let pos = app.diff_pane_scroll;
+    app.refresh_todos_view_now();
+    assert_eq!(app.diff_pane_scroll, pos);
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline live"
+    ));
+    assert!(app.diff_pane_auto_scroll);
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline off"
+    ));
+    assert!(!app.timeline_visible());
+}
+
+#[test]
 fn ssh_todos_command_renders_remote_card() {
     if super::commands_dispatch::ssh_test_runs_in_child("ssh_todos_command_renders_remote_card") {
         return;
@@ -81,7 +160,8 @@ fn ssh_todos_command_renders_remote_card() {
     app.is_remote = true;
     app.remote_session_id = Some("remote-render-test".into());
     assert!(super::commands_dispatch::dispatch_local_command(
-        &mut app, "/todos"
+        &mut app,
+        "/todos card"
     ));
     assert!(app.remote_todos_refresh_due());
     assert!(

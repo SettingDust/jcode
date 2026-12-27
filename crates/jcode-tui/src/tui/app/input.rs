@@ -2553,7 +2553,7 @@ pub(super) fn handle_pre_control_shortcuts(
         return true;
     }
     if app.toggle_keys.todo_card.matches(code, modifiers) {
-        app.toggle_todo_card();
+        app.toggle_timeline();
         return true;
     }
     if app.dictation_key_matches(code, modifiers) {

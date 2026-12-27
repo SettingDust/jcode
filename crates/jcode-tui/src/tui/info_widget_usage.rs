@@ -447,6 +447,15 @@ impl LimitBar<'_> {
     }
 }
 
+pub(crate) fn render_progress_bar(
+    percent: u8,
+    cells: usize,
+    color: Color,
+    suffix: String,
+) -> Line<'static> {
+    bar_line("", 0, percent, cells, color, vec![Span::raw(suffix)])
+}
+
 fn bar_line(
     label: &str,
     label_width: usize,
