@@ -27,6 +27,7 @@ function timeline(t, tasks) {
 
 export default class Panel extends View {
   init(_, cx) {
+    this.sessions = new Map();
     this.kind = props()?.page ?? 'Timeline';
     this.scroll = ScrollHandle.new();
     if (checking()) return;
@@ -43,7 +44,14 @@ export default class Panel extends View {
       if (current()?.address !== id) return;
       if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
         this.scroll = ScrollHandle.new();
-        this.selection = {};
+        if (this.selection) this.selection.page = null;
+        const session = data?.context?.session;
+        this.selection = this.sessions.get(session) || {};
+        if (session) {
+          this.sessions.delete(session);
+          this.sessions.set(session, this.selection);
+          if (this.sessions.size > 32) this.sessions.delete(this.sessions.keys().next().value);
+        }
       }
       this.id = id;
       this.data = data;
@@ -56,8 +64,10 @@ export default class Panel extends View {
     const close = () => run('layout.hide', {id:'panel'});
     const title = data?.title || readable(agent?.title ?? '');
     const isContext = this.kind === 'Context';
-    const head = h_flex().h(isContext ? 40 : 36).items_center().flex_none().gap(8)
-      .child(div().font_semibold().child(this.kind)).child(div().flex_1())
+    const head = h_flex().h(isContext ? 42 : 36).items_center().flex_none().gap(8)
+      .child(h_flex().flex_1().h_full().items_center().font_semibold().child(this.kind).when(isContext && !!data,el=>el.id('toggle-context')
+        .cursor_pointer().on_mouse_down('left',(_,cx)=>cx.stop_propagation()).tooltip(this.selection.folded?'展开上下文占用':'收起上下文占用')
+        .on_click((_,cx)=>{this.selection.folded=!this.selection.folded;this.selection.event=null;cx.notify();})))
       .when(Boolean(agent), el => {
         const color=t[agent.status] ?? t.muted;
         if (!isContext) return el.child(div().text_size(11.5).text_color(color).child(agent.status));
