@@ -84,8 +84,44 @@ def customize_side(text):
     text = patch(text, 'const live = clean(lead?.title);',
                  'const live = a.app === "jcode" ? readable(lead?.title ?? a.title ?? "") : clean(lead?.title);')
     text = patch(text, 'const pic = appIcon(a.program, 15, t);', 'const pic = a.app === "jcode" ? null : appIcon(a.program, 15, t);')
-    return patch(text, 'const full = byPriority || a.pinned;',
+    text = patch(text, 'const full = byPriority || a.pinned;',
                  'const full = a.app !== "jcode" && (byPriority || a.pinned);')
+
+
+    return worker_tree(text)
+
+
+def worker_tree(text):
+    if "from './worker-tree.js'" in text:
+        return text
+    text = "import { WorkerTree, workerLinks } from './worker-tree.js';\n" + text
+    text = patch(text, 'this.persist = persist;', """this.persist = persist;
+    this.workers = new WorkerTree();
+    const refresh = cx => this.workers.refresh(cx, agents(), spaces().flatMap(s => s.tabs));
+    refresh(cx);
+    cx.timer.every(2000, cx => { if (window()?.visible) refresh(cx); });""")
+    text = patch(text, 'const families = new Map();\n    for (const k of all) {', """const families = new Map();
+    const links = workerLinks(list.filter(a => a.app === 'jcode' && /^[\\w-]+$/.test(a.address)),
+      spaces().flatMap(s => s.tabs), this.workers.sessions);
+    for (const terminal of all) {
+      const worker = links.get(terminal.address);
+      const k = worker && !terminal.parent ? { ...terminal, ...worker, jcodeWorker: true } : terminal;""")
+    return patch(text, 'const pic = appIcon(k.program, 14, t);',
+                 'const pic = k.jcodeWorker ? null : appIcon(k.program, 14, t);')
+
+
+def update_agents():
+    folder = mods / 'jcode-side'
+    path = folder / 'agents.js'
+    previous = path.read_text(encoding='utf8')
+    text = worker_tree(previous)
+    shutil.copyfile(src / 'worker-tree.js', folder / 'worker-tree.js')
+    write(path, text)
+    try:
+        print('jcode-side', call('check', str(folder)).strip()[:180])
+    except Exception:
+        write(path, previous)
+        raise
 
 
 def customize_menu(text):
@@ -188,6 +224,8 @@ def install():
     for base, name, file, customize in sources:
         action('mod.clone', name=base, **{'as': name})
         js = mods / name / file
+        if name == 'jcode-side':
+            shutil.copyfile(src / 'worker-tree.js', js.parent / 'worker-tree.js')
         write(js, customize(js.read_text(encoding='utf8')))
     shutil.copyfile(src.parents[1] / 'assets/brand/jcode-mark.svg', mods / 'jcode-menu/jcode-mark.svg')
     write(mods / 'jcode-tabs/workers.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="black" stroke-linecap="round" stroke-width="1.5" d="M3 4h10M6 8h7M3 12h10"/></svg>')
@@ -231,8 +269,11 @@ if __name__ == '__main__':
     parser.add_argument('--update-documents', action='store_true', help='Install or refresh the native Documents tab in an existing Jcode layout')
     parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
     parser.add_argument('--update-float', action='store_true', help='Refresh only the existing session cards')
+    parser.add_argument('--update-agents', action='store_true', help='Group visible workers in the Agents list')
     args = parser.parse_args()
-    if args.update_documents:
+    if args.update_agents:
+        update_agents()
+    elif args.update_documents:
         update_documents()
     elif args.update_float:
         update_float()

@@ -4,7 +4,9 @@
 
 ## Herdr App and herdr-core (`hc`)
 
-Launch `jcode` in an App terminal. Jcode reports status through OSC 7501 so the Agents list can show it and unnamed tabs can follow the terminal title. Manually named tabs keep their names. Check `hc ls` for the agent and status and `hc get <address>` for the title. Set `JCODE_HERDR_TITLE=0` to omit the title. The TUI sidebar layout and worker launcher below apply only to Herdr TUI.
+Launch `jcode` in an App terminal. Jcode reports status through OSC 7501 so the Agents list can show it and unnamed tabs can follow the terminal title. Manually named tabs keep their names. Check `hc ls` for the agent and status and `hc get <address>` for the title. Set `JCODE_HERDR_TITLE=0` to omit the title. The sidebar TOML below applies only to Herdr TUI.
+
+In Herdr App, the first visible worker opens a background `Workers · <session name> · <ID suffix>` tab in the parent session’s space. Further workers from that session split the same tab, first side by side and then into rows. Other sessions get separate tabs, even in the same project. Keep the generated tab name so Jcode can find it. Explicit headless mode opens no tab.
 
 From the repository root, run `python scripts/herdr-app/install.py` to copy the `main` layout to `jcode`. Select `jcode` to use the panels. Switch back to `main` to restore the original layout.
 

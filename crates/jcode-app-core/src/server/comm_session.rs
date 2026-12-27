@@ -394,7 +394,7 @@ pub(super) async fn spawn_swarm_agent(
     let resolved_spawn_mode = resolve_swarm_spawn_mode(
         spawn_mode,
         agents_config.swarm_spawn_mode,
-        crate::terminal_launch::is_herdr_client(&client_terminal_env),
+        crate::terminal_launch::is_herdr_worker_client(&client_terminal_env),
     );
     let selection = resolve_swarm_spawn_selection(
         requested_model.clone(),
@@ -465,11 +465,12 @@ pub(super) async fn spawn_swarm_agent(
                     .with_client_terminal_env(client_terminal_env.clone());
                 // Herdr creates the new shell from its own environment. Keep the worker
                 // on this coordinator's runtime even for a non-default socket or home.
-                let context = if crate::terminal_launch::is_herdr_client(&client_terminal_env) {
-                    context.with_local_runtime(&super::socket_path())
-                } else {
-                    context
-                };
+                let context =
+                    if crate::terminal_launch::is_herdr_worker_client(&client_terminal_env) {
+                        context.with_local_runtime(&super::socket_path())
+                    } else {
+                        context
+                    };
                 spawn_visible_session_window_with_context(
                     session_id,
                     cwd,

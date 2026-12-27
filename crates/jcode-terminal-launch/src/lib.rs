@@ -122,6 +122,8 @@ pub const CLIENT_TERMINAL_ENV_VARS: &[&str] = &[
     "TMUX_PANE",
     "STY",
     // herdr terminal multiplexer (https://herdr.dev), see issue #405
+    "HC_TERMINAL_ID",
+    "HERDR_APP_HOME",
     "HERDR_ENV",
     "HERDR_SOCKET_PATH",
     "HERDR_PANE_ID",
@@ -226,6 +228,12 @@ fn push_unique_terminal(candidates: &mut Vec<String>, term: impl Into<String>) {
 }
 
 mod herdr;
+mod herdr_app;
+
+/// Only worker launches support Herdr App. Other launches retain the TUI detection rules.
+pub fn is_herdr_worker_client(env: &[(String, String)]) -> bool {
+    is_herdr_client(env) || herdr_app::source(env).is_some()
+}
 pub use herdr::{HerdrRunUnconfirmed, is_herdr_client, spawn as spawn_herdr};
 
 fn terminal_env_value(client_terminal_env: &[(String, String)], key: &str) -> Option<String> {
@@ -494,6 +502,11 @@ pub fn spawn_command_in_new_terminal_with(
     cwd: &Path,
     spawn_detached: impl FnMut(&mut Command) -> std::io::Result<()>,
 ) -> Result<bool> {
+    if command.kind.as_deref() == Some("swarm-agent")
+        && herdr_app::source(&command.client_terminal_env).is_some()
+    {
+        return herdr_app::spawn(command, cwd);
+    }
     #[cfg(unix)]
     let candidates = {
         let configured_terminal = jcode_env::var("JCODE_TERMINAL").ok();

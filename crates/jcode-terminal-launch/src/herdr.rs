@@ -78,6 +78,9 @@ fn run_line(command: &TerminalCommand) -> String {
 
 pub fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
     let env = &command.client_terminal_env;
+    if command.kind.as_deref() == Some("swarm-agent") && herdr_app::source(env).is_some() {
+        return herdr_app::spawn(command, cwd);
+    }
     let get = |key| terminal_env_value(env, key);
     let source = get("HERDR_PANE_ID").context("Missing Herdr source pane")?;
     let workspace = pane_workspace(&source).context("Invalid Herdr source pane")?;

@@ -619,7 +619,10 @@ fn resume_terminal_candidates_windows(
         })
         .filter(|candidates| !candidates.is_empty())
         .unwrap_or_else(|| {
-            if crate::terminal_launch::is_herdr_client(&command.client_terminal_env) {
+            if crate::terminal_launch::is_herdr_client(&command.client_terminal_env)
+                || (command.kind.as_deref() == Some("swarm-agent")
+                    && crate::terminal_launch::is_herdr_worker_client(&command.client_terminal_env))
+            {
                 let mut candidates = Vec::new();
                 if let Ok(term) = jcode_env::var("JCODE_TERMINAL")
                     && !term.trim().is_empty()
