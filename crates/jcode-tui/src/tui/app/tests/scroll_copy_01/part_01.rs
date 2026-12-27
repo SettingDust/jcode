@@ -756,6 +756,7 @@ fn test_file_activity_scroll_reproduces_trailing_ghost_after_native_scroll_like_
 #[test]
 fn test_remote_typing_resumes_bottom_follow_mode() {
     let mut app = create_test_app();
+    app.typing_scroll_lock = false;
     app.scroll_offset = 7;
     app.auto_scroll_paused = true;
 
@@ -773,6 +774,7 @@ fn test_remote_typing_resumes_bottom_follow_mode() {
 #[test]
 fn test_local_typing_resumes_bottom_follow_mode() {
     let mut app = create_test_app();
+    app.typing_scroll_lock = false;
     app.scroll_offset = 7;
     app.auto_scroll_paused = true;
 
@@ -789,7 +791,7 @@ fn test_local_typing_resumes_bottom_follow_mode() {
 }
 
 #[test]
-fn test_local_typing_snaps_rendered_viewport_to_bottom_in_one_frame() {
+fn test_local_typing_preserves_rendered_viewport_until_explicit_follow() {
     let _lock = scroll_render_test_lock();
     crate::tui::ui::clear_test_render_state_for_tests();
 
@@ -809,11 +811,16 @@ fn test_local_typing_snaps_rendered_viewport_to_bottom_in_one_frame() {
     app.handle_key(KeyCode::Char('x'), KeyModifiers::empty())
         .unwrap();
     let _ = render_and_snap(&app, &mut terminal);
+    assert_eq!(crate::tui::ui::last_resolved_chat_scroll(), max_scroll - 8);
 
+    app.follow_chat_bottom();
+    app.handle_key(KeyCode::Char('y'), KeyModifiers::empty())
+        .unwrap();
+    let _ = render_and_snap(&app, &mut terminal);
+    assert!(!app.auto_scroll_paused);
     assert_eq!(
         crate::tui::ui::last_resolved_chat_scroll(),
-        crate::tui::ui::last_max_scroll(),
-        "typing should explicitly snap to the exact transcript tail, not use content catch-up"
+        crate::tui::ui::last_max_scroll()
     );
 }
 
@@ -877,14 +884,14 @@ fn test_local_alt_s_toggles_typing_scroll_lock() {
         .unwrap();
     assert_eq!(
         app.status_notice(),
-        Some("Typing scroll lock: ON - typing stays at current chat position".to_string())
+        Some("Typing scroll lock: OFF - typing follows chat bottom".to_string())
     );
 
     app.handle_key(KeyCode::Char('s'), KeyModifiers::ALT)
         .unwrap();
     assert_eq!(
         app.status_notice(),
-        Some("Typing scroll lock: OFF - typing follows chat bottom".to_string())
+        Some("Typing scroll lock: ON - typing stays at current chat position".to_string())
     );
 }
 
@@ -1065,17 +1072,12 @@ fn test_remote_alt_i_toggles_info_widget_instead_of_typing() {
 }
 
 #[test]
-fn test_remote_typing_scroll_lock_preserves_scroll_position() {
+fn test_remote_typing_preserves_scroll_position_by_default() {
     let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
     app.scroll_offset = 7;
     app.auto_scroll_paused = true;
 
-    rt.block_on(app.handle_remote_key(KeyCode::Char('s'), KeyModifiers::ALT, &mut remote))
-        .unwrap();
     app.handle_remote_char_input('x');
 
     assert_eq!(app.input, "x");
@@ -1088,13 +1090,11 @@ fn test_remote_typing_scroll_lock_preserves_scroll_position() {
 }
 
 #[test]
-fn test_local_typing_scroll_lock_preserves_scroll_position() {
+fn test_local_typing_preserves_scroll_position_by_default() {
     let mut app = create_test_app();
     app.scroll_offset = 7;
     app.auto_scroll_paused = true;
 
-    app.handle_key(KeyCode::Char('s'), KeyModifiers::ALT)
-        .unwrap();
     app.handle_key(KeyCode::Char('x'), KeyModifiers::empty())
         .unwrap();
 
@@ -1108,7 +1108,7 @@ fn test_local_typing_scroll_lock_preserves_scroll_position() {
 }
 
 #[test]
-fn test_remote_typing_scroll_lock_can_be_toggled_back_off() {
+fn test_remote_typing_scroll_lock_can_be_toggled_off() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -1117,8 +1117,6 @@ fn test_remote_typing_scroll_lock_can_be_toggled_back_off() {
     app.scroll_offset = 7;
     app.auto_scroll_paused = true;
 
-    rt.block_on(app.handle_remote_key(KeyCode::Char('s'), KeyModifiers::ALT, &mut remote))
-        .unwrap();
     rt.block_on(app.handle_remote_key(KeyCode::Char('s'), KeyModifiers::ALT, &mut remote))
         .unwrap();
     app.handle_remote_char_input('x');

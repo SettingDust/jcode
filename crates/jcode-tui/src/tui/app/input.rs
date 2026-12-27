@@ -715,7 +715,7 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
     }
 
     // Composer insertions should behave the same in local and remote modes.
-    // Unless the user explicitly enabled typing scroll lock, beginning or
+    // Only when the user disables typing scroll lock, beginning or
     // continuing a draft resumes tail-follow before the input height can change.
     // Keeping this at the shared insertion boundary also covers paste and
     // Shift+Enter, rather than relying on individual key dispatchers to remember

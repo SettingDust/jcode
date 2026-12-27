@@ -1739,8 +1739,13 @@ async fn dispatch_prepared(
                         None
                     }
                 });
+                let previous_id = app.current_message_id;
                 input_dispatch::submit_with_receipt_check(app, remote, prepared, reconcile_turn)
                     .await?;
+                // Deferred and failed submissions also return Ok, without a new message ID.
+                if app.current_message_id.is_some() && app.current_message_id != previous_id {
+                    app.follow_chat_bottom();
+                }
             }
             SendAction::Queue => {
                 queue_prepared_remote_input(app, prepared);
