@@ -134,7 +134,7 @@ fn prepared_tool_rows_and_copy_targets_agree_on_printed_and_real_errors() {
     assert!(
         rows[target.start_line..target.end_line]
             .iter()
-            .any(|row| row.contains("╰─no matches · exit 1")),
+            .any(|row| row.contains("│   no matches · exit 1")),
         "{rows:?}"
     );
 }
