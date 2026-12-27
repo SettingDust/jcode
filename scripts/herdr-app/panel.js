@@ -3,11 +3,9 @@ import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
 import { checking, props, run, theme } from 'herdr';
 import { current, readable, snapshot } from './data.js';
 
-const counts = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-const caption = (t, text) => div().text_size(11.5).text_color(t.muted).child(text);
-const line = (t, label, value) => h_flex().gap(10).items_center().py(4)
-  .child(caption(t, label)).child(div().flex_1().min_w(0).truncate().text_right().child(value));
+import { context } from './context.js';
 
+const caption = (t, text) => div().text_size(11.5).text_color(t.muted).child(text);
 function timeline(t, tasks) {
   if (!tasks.length) return caption(t, 'No tasks in this session');
   const done = tasks.filter(x => x.status === 'completed').length;
@@ -27,20 +25,6 @@ function timeline(t, tasks) {
   return list;
 }
 
-function context(t, data) {
-  const ratio = data.limit > 0 && data.used != null ? data.used / data.limit : null;
-  const box = v_flex().gap(7);
-  if (data.model) box.child(div().font_semibold().child(data.model));
-  if (data.effort) box.child(line(t, 'Reasoning', data.effort));
-  box.child(div().pt(10).text_size(24).font_semibold().child(ratio == null ? '—' : `${(100 * ratio).toFixed(1)}%`));
-  box.child(h_flex().w_full().h(6).rounded(3).bg(t.raised).overflow_hidden()
-    .when(ratio != null, el => el.child(div().h_full().w(`${Math.min(100, 100 * ratio)}%`).rounded(3).bg(ratio >= 0.85 ? t.blocked : t.working))));
-  box.child(line(t, 'Tokens used', data.used == null ? '—' : counts(data.used)));
-  box.child(line(t, 'Window', data.limit ? counts(data.limit) : '—'));
-  if (ratio != null) box.child(line(t, 'Remaining', counts(Math.max(0, data.limit - data.used))));
-  return box.child(line(t, 'Compaction', data.compacting ? 'Running' : 'Idle'));
-}
-
 export default class Panel extends View {
   init(_, cx) {
     this.kind = props()?.page ?? 'Timeline';
@@ -57,7 +41,10 @@ export default class Panel extends View {
       const data = await snapshot(id);
       this.loading = false;
       if (current()?.address !== id) return;
-      if (this.id !== id) this.scroll = ScrollHandle.new();
+      if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
+        this.scroll = ScrollHandle.new();
+        this.selection = {};
+      }
       this.id = id;
       this.data = data;
       cx.notify();
@@ -70,7 +57,7 @@ export default class Panel extends View {
     const title = data?.title || readable(agent?.title ?? '');
     const head = h_flex().h(36).items_center().flex_none().gap(8)
       .child(div().font_semibold().child(this.kind)).child(div().flex_1())
-      .when(Boolean(agent), el => el.child(div().text_size(11.5).text_color(t[agent.status] ?? t.muted).child(agent.status)))
+      .when(Boolean(agent), el => el.child(div().text_size(11.5).text_color(t[agent.status] ?? t.muted).child(this.kind === 'Context' ? ({working:'●  工作中', idle:'●  空闲', done:'●  已完成', blocked:'●  等待中'}[agent.status] || agent.status) : agent.status)))
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).child('×'));
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(5)
@@ -78,9 +65,9 @@ export default class Panel extends View {
     if (!agent) content.child(caption(t, 'Select a local Jcode tab'));
     else if (!data) content.child(caption(t, 'Waiting for Jcode session data…'));
     else if (this.kind === 'Timeline') content.child(timeline(t, data.tasks));
-    else content.child(context(t, data));
+    else content.child(context(t, data, this.selection));
     return v_flex().size_full().px(15).pb(8).text_size(13).text_color(t.foreground).bg(t.surface)
-      .child(head).when(Boolean(title), el => el.child(div().text_color(t.muted).truncate().pb(8).child(title)))
+      .child(head).when(this.kind === 'Timeline' && Boolean(title), el => el.child(div().text_color(t.muted).truncate().pb(8).child(title)))
       .child(div().h(1).bg(t.border).flex_none()).child(content);
   }
 }

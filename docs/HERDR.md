@@ -11,6 +11,8 @@ From the repository root, run `python scripts/herdr-app/install.py` to copy the 
 - The single-column floating panel is visible by default. Toggle it with the top-right button. It shows only subagents and expands on entry when the session has members. Use `/workers on` to open the subagent list and `/workers off` to collapse it.
 - The `Timeline` and `Context` tabs sit alongside `Files` and `Changes`. `Alt+X` toggles Timeline and `Alt+M` toggles the right panel by default. The + menu starts Jcode. Tabs and Agents show the animal icon and task title.
 
+Update an existing panel with `python scripts/herdr-app/install.py --update-panel`. In Context, pick a source in the color strip or list. Select multiple tools on one page to compare them with conversation text. Summary ranges use message numbers. Open the original to read visible dialogue on demand. Local snapshots include up to 24 redacted summary previews of up to 4096 bytes each. Source shares estimate saved content and refresh at most once per 30 seconds within a session. Cache hits use the last reported prompt.
+
 The panels support only the default local `JCODE_HOME`. Client snapshots contain task names, models, context, and member activity and stay on this machine. Delete `~/.jcode/herdr-panels/enabled` to disable client snapshots.
 
 ## Herdr TUI (`herdr`)

@@ -10,6 +10,8 @@
 - `Timeline` 和 `Context` 标签与 `Files`、`Changes` 并列。默认按 `Alt+X` 切换 Timeline，按 `Alt+M` 切换右栏。
 - 点击加号可选择 Jcode。标签页和 Agents 列表显示动物图标和任务名，暂无任务名时显示「新会话」。
 
+已有布局可运行 `python scripts/herdr-app/install.py --update-panel` 更新右栏。在 Context 点击色条或来源行可切换类别，同页多选工具可与对话用量比较。摘要范围按消息序号标示，点击「查看原文」按需读取可见对话。快照最多保留最近 24 个脱敏摘要预览，每块上限 4096 字节。来源按已保存内容估算，同一会话内两次统计至少间隔 30 秒。缓存率取最近请求的缓存读取量与输入量之比。
+
 面板仅支持本机默认的 `JCODE_HOME`。客户端快照包含任务名、模型、上下文和成员活动，仅保存在本机。要停用客户端快照，请删除 `~/.jcode/herdr-panels/enabled`。
 
 ## 终端版 Herdr TUI（`herdr`）

@@ -1,4 +1,5 @@
 """Install Jcode's personal layout on Herdr App 0.1.21. Run with the app open."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,16 @@ def install_data(folder):
     shutil.copyfile(src / 'data.js', folder / 'data.js')
 
 
+def update_panel():
+    folder = mods / 'jcode-panel'
+    if not (folder / 'mod.json').is_file():
+        raise SystemExit('Install the Jcode layout first.')
+    install_data(folder)
+    shutil.copyfile(src / 'context.js', folder / 'context.js')
+    shutil.copyfile(src / 'panel.js', folder / 'main.js')
+    print('jcode-panel', call('check', str(folder)).strip()[:180])
+
+
 def install():
     original = json.loads(call('status'))['layout']
     if original != 'main' or layout.exists():
@@ -131,8 +142,13 @@ def install():
         folder = mods / name
         folder.mkdir()
         save(folder / 'mod.json', {'place': 'none'})
-        shutil.copyfile(src / source, folder / 'main.js')
+        if name == 'jcode-panel':
+            update_panel()
+        else:
+            shutil.copyfile(src / source, folder / 'main.js')
     for name in names:
+        if name == 'jcode-panel':
+            continue
         if name != 'jcode-menu':
             install_data(mods / name)
         print(name, call('check', str(mods / name)).strip()[:180])
@@ -157,4 +173,9 @@ def install():
 
 
 if __name__ == '__main__':
-    install()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
+    if parser.parse_args().update_panel:
+        update_panel()
+    else:
+        install()
