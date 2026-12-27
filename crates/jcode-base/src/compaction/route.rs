@@ -77,11 +77,22 @@ mod tests {
         }
         async fn complete_simple_with_usage(
             &self,
-            _: &str,
-            _: &str,
+            prompt: &str,
+            instruction: &str,
         ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+            if self.model() == "retry" && !instruction.contains("Previous output invalid") {
+                return Ok(("{}".into(), Default::default()));
+            }
+            if self.model() == "merge" {
+                assert!(instruction.starts_with("Merge"));
+                let inputs: serde_json::Value = serde_json::from_str(prompt).unwrap();
+                assert_eq!(inputs.as_array().unwrap().len(), 5);
+                assert_eq!(inputs[0]["id"], "n1");
+                assert_eq!(inputs[0]["metadata"]["constraints"][0], "no push");
+                assert_eq!(inputs[0]["summary"], "detail");
+            }
             Ok((
-                r#"{"P1":"detail","P2":"verification","P3":"partial","P4":"no push"}"#.into(),
+                r#"{"summary":{"p1":"detail","p2":"verification","p3":"partial","p4":"gist"},"importance":92,"facts":[],"constraints":["no push"],"decisions":[],"openTasks":[],"events":[],"userObservations":[]}"#.into(),
                 Default::default(),
             ))
         }
@@ -148,6 +159,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_retry_then_merge_complete_children() {
+        let p = chat();
+        p.set_model("retry").unwrap();
+        let digest = tiers::summarize(p.clone(), &[Message::user("local only")], None)
+            .await
+            .unwrap();
+        let mut index = tree::Tree::default();
+        for i in 0..5 {
+            index.push(i, i + 1, digest.clone());
+        }
+        p.set_model("merge").unwrap();
+        index.fold(p, 8192).await.unwrap();
+        assert_eq!(index.len(), 6);
+        let (m0, m1) = index.render(0);
+        assert!(m1.is_empty() && m0.contains("no push") && m0.contains("gist"));
+    }
+    #[tokio::test]
     async fn compaction_replay_shadow_publish_and_stale_source() {
         for (preview, edit) in [(true, false), (false, false), (false, true)] {
             let mut manager = CompactionManager::new();
@@ -177,8 +205,9 @@ mod tests {
             } else {
                 let state = manager.persisted_state().unwrap();
                 assert_eq!(state.compacted_count, 2);
-                let restored_index:serde_json::Value=serde_json::from_str(state.hierarchy.as_ref().unwrap()).unwrap();
-                assert_eq!(restored_index["tree"]["nodes"]["n1"]["end"],2);
+                let restored_index: serde_json::Value =
+                    serde_json::from_str(state.hierarchy.as_ref().unwrap()).unwrap();
+                assert_eq!(restored_index["tree"]["nodes"]["n1"]["end"], 2);
                 assert!(state.summary_text.contains("[M1]"));
                 assert!(state.summary_text.contains("no push"));
                 let mut restored = CompactionManager::new();

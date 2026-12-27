@@ -15,6 +15,8 @@ struct Node {
     start: usize,
     end: usize,
     layers: [String; 4],
+    #[serde(default)]
+    meta: tiers::Metadata,
     children: Vec<String>,
 }
 
@@ -29,17 +31,24 @@ impl Tree {
         id
     }
 
-    pub(super) fn push(&mut self, start: usize, end: usize, layers: [String; 4]) {
+    pub(super) fn push(&mut self, start: usize, end: usize, digest: tiers::Digest) {
         let id = self.insert(Node {
             level: 1,
             start,
             end,
-            layers,
+            layers: digest.layers,
+            meta: digest.meta,
             children: vec![],
         });
         self.roots.push(id);
     }
 
+    pub(super) fn latest_gist(&self) -> Option<&str> {
+        self.roots
+            .last()
+            .and_then(|id| self.nodes.get(id))
+            .map(|n| n.layers[3].as_str())
+    }
     pub(super) fn needs_merge(&self) -> bool {
         self.group().is_some()
     }
@@ -66,14 +75,15 @@ impl Tree {
         })
     }
 
-    fn merge(&mut self, at: usize, layers: [String; 4]) {
+    fn merge(&mut self, at: usize, digest: tiers::Digest) {
         let children: Vec<_> = self.roots.drain(at..at + WIDTH).collect();
         let first = &self.nodes[&children[0]];
         let id = self.insert(Node {
             level: first.level + 1,
             start: first.start,
             end: self.nodes[&children[WIDTH - 1]].end,
-            layers,
+            layers: digest.layers,
+            meta: digest.meta,
             children,
         });
         self.roots.insert(at, id);
@@ -81,20 +91,18 @@ impl Tree {
 
     pub(super) async fn fold(&mut self, provider: Arc<dyn Provider>, budget: usize) -> Result<()> {
         while let Some(at) = self.group() {
-            let messages: Vec<_> = self.roots[at..at + WIDTH]
-                .iter()
-                .map(|id| {
-                    let node = &self.nodes[id];
-                    // Keep at least P4 intact for every child, even for tiny projection budgets.
-                    let text = node
-                        .layers
-                        .iter()
-                        .find(|s| s.chars().count() <= budget / WIDTH)
-                        .unwrap_or(&node.layers[3]);
-                    Message::user(&format!("{}\n{text}", node.header(id)))
-                })
-                .collect();
-            let layers = tiers::summarize(provider.clone(), &messages).await?;
+            let mut children = Vec::with_capacity(WIDTH);
+            for id in &self.roots[at..at + WIDTH] {
+                let node = &self.nodes[id];
+                // Use P1 whenever possible. Never merge from a gist alone.
+                let summary = if node.layers[0].chars().count() <= budget / WIDTH {
+                    &node.layers[0]
+                } else {
+                    &node.layers[1]
+                };
+                children.push(serde_json::json!({"id":id,"level":node.level,"range":[node.start,node.end],"summary":summary,"metadata":node.meta}));
+            }
+            let layers = tiers::merge(provider.clone(), &children).await?;
             self.merge(at, layers);
         }
         Ok(())
@@ -110,12 +118,20 @@ impl Tree {
     }
 
     fn project(&self, ids: &[String], budget: usize) -> String {
-        // Reserve minimum coverage first, then spend spare characters newest first.
+        // Ranking affects detail only. Emission order remains chronological.
+        let mut seen = std::collections::HashSet::new();
         let mut rows: Vec<_> = ids
             .iter()
             .map(|id| {
                 let node = &self.nodes[id];
-                (node.header(id), node, node.layers[3].as_str())
+                let mut header = node.header(id);
+                for anchor in node.meta.anchors() {
+                    if seen.insert(anchor) {
+                        header.push_str("\n- ");
+                        header.push_str(anchor);
+                    }
+                }
+                (header, node, node.layers[3].as_str())
             })
             .collect();
         let minimum = rows
@@ -124,7 +140,10 @@ impl Tree {
             .sum::<usize>()
             + rows.len().saturating_sub(1);
         let mut spare = budget.saturating_sub(minimum);
-        for (_, node, text) in rows.iter_mut().rev() {
+        let mut priority: Vec<_> = (0..rows.len()).collect();
+        priority.sort_unstable_by_key(|&i| std::cmp::Reverse((rows[i].1.meta.importance / 20, i)));
+        for i in priority {
+            let (_, node, text) = &mut rows[i];
             let available = spare.saturating_add(text.chars().count());
             if let Some(layer) = node.layers.iter().find(|s| s.chars().count() <= available) {
                 *text = layer;
@@ -156,10 +175,29 @@ impl Node {
 mod tests {
     use super::*;
 
-    fn layers() -> [String; 4] {
-        ["约束证据详情", "约束证据", "约束证", "约束"].map(String::from)
+    fn layers() -> tiers::Digest {
+        tiers::Digest {
+            meta: Default::default(),
+            layers: ["约束证据详情", "约束证据", "约束证", "约束"].map(String::from),
+        }
     }
 
+    #[test]
+    fn importance_changes_detail_without_reordering_or_forgetting_constraints() {
+        let mut tree = Tree::default();
+        let mut first = layers();
+        first.meta=serde_json::from_value(serde_json::json!({"importance":95,"facts":[],"constraints":["no push"],"events":[],"openTasks":[],"userObservations":[],"decisions":[]})).unwrap();
+        tree.push(0, 1, first);
+        tree.push(1, 2, layers());
+        let min = tree.project(&tree.roots, 0);
+        let text = tree.project(&tree.roots, min.chars().count() + 4);
+        assert!(text.contains("no push"));
+        assert!(text.find("详情").unwrap() < text.find("n2").unwrap());
+        assert!(text.ends_with("约束"));
+        let mut old = serde_json::to_value(tree).unwrap();
+        old["nodes"]["n1"].as_object_mut().unwrap().remove("meta");
+        assert!(serde_json::from_value::<Tree>(old).unwrap().valid(2));
+    }
     #[test]
     fn retains_sources_through_level_three() {
         let mut tree = Tree::default();

@@ -178,7 +178,7 @@ mod tests {
                 thought_signature: Some("LEAK".into()),
                 input: json!({"command":"deploy --password 'two words LEAK'", "nested":[{"apiKey":"LEAK"}], "argv":["run", "--token", "LEAK"]}),
             },
-        ];
+        ].into();
         let result = Message::tool_result(
             "id",
             r#"{"error":"failed","headers":{"Authorization":"LEAK"}}"#,

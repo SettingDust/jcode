@@ -1799,6 +1799,7 @@ impl Default for CompactionManager {
 mod summary_generation;
 mod route;
 mod tiers;
+mod evidence;
 mod hierarchy;
 mod tree;
 mod work;

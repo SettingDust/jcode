@@ -3,7 +3,7 @@ use jcode_compaction_core::{hierarchical_ranges, message_char_count};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
-type Layers = [String; 4];
+type Layers = tiers::Digest;
 type Key = [u8; 32];
 #[derive(Default)]
 pub(super) struct Stage {
@@ -145,6 +145,9 @@ impl CompactionManager {
                 for range in ranges {
                     let block = &source[range.clone()];
                     let mut hash = Sha256::new();
+                    let prior = index.tree.latest_gist();
+                    hash.update(b"historian-v3");
+                    hash.update(prior.unwrap_or_default().as_bytes());
                     hash.update(fingerprint(block)?);
                     hash.update(format!(
                         "{}:{}:{:?}",
@@ -157,7 +160,7 @@ impl CompactionManager {
                     let layers = match hit {
                         Some(t) => t,
                         None => {
-                            let t = tiers::summarize(model.clone(), block).await?;
+                            let t = tiers::summarize(model.clone(), block, prior).await?;
                             let mut map = cache.lock().unwrap();
                             if map.len() >= 256 {
                                 map.clear();
