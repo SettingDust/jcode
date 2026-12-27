@@ -452,7 +452,9 @@ impl App {
         self.side_panel.focused_page_id.as_deref() == Some(TODOS_VIEW_PAGE_ID)
     }
     pub(super) fn toggle_timeline(&mut self) {
-        self.set_todos_view_enabled(!self.timeline_visible(), true);
+        if !self.herdr_panels.get_mut().request("timeline") {
+            self.set_todos_view_enabled(!self.timeline_visible(), true);
+        }
     }
     pub(super) fn refresh_todos_view_if_needed(&mut self) -> bool {
         if self.is_replay
@@ -662,6 +664,14 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
         return false;
     }
     let arg = arg.trim();
+    let action = match arg {
+        "on" | "panel on" | "card" | "pin" | "pin on" | "live" | "expand" => Some("show"),
+        "off" | "panel off" | "pin off" | "collapse" => Some("hide"),
+        _ => None,
+    };
+    if action.is_some_and(|a| app.herdr_panels.get_mut().request(a)) {
+        return true;
+    }
     if app.journal_command(arg) {
         return true;
     }

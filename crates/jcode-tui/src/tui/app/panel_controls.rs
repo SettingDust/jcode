@@ -19,6 +19,12 @@ impl App {
     }
 
     pub(in crate::tui::app) fn toggle_side_panel(&mut self) {
+        if self.side_panel.focused_page().is_none()
+            && !self.side_pane_has_visual_images()
+            && self.herdr_panels.get_mut().request("panel")
+        {
+            return;
+        }
         if self.side_panel_user_hidden {
             self.side_panel_user_hidden = false;
             self.side_panel_explicit_hidden = false;

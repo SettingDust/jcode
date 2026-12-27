@@ -17,6 +17,7 @@ pub(super) struct Panels {
     session: String,
     workers: String,
     last_open: u128,
+    panel_action: Option<(&'static str, u64)>,
 }
 
 fn safe_id(id: &str) -> bool {
@@ -49,6 +50,18 @@ impl Panels {
 
     pub(super) fn close(&mut self) -> bool {
         !std::mem::take(&mut self.workers).is_empty()
+    }
+
+    pub(super) fn request(&mut self, action: &'static str) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        self.panel_action = Some((action, now.as_millis() as u64));
+        self.checked = None;
+        true
     }
 
     fn start(&mut self) {
@@ -94,16 +107,21 @@ impl Panels {
         {
             return;
         }
-        if self.checked.is_none() {
+        if self.checked.is_none() && self.sender.is_none() {
             self.start();
         }
         self.checked = Some(Instant::now());
         if self.session != session || !self.enabled() {
             self.close();
+            self.panel_action = None;
             self.session = session.to_owned();
         }
         if let Some(tx) = &self.sender {
-            let snapshot = self.enabled().then(|| snapshot(app, title, &self.workers));
+            let snapshot = self.enabled().then(|| {
+                let mut data = snapshot(app, title, &self.workers);
+                data["panel"] = json!(self.panel_action);
+                data
+            });
             let _ = tx.try_send(snapshot);
         }
     }
@@ -212,5 +230,13 @@ mod tests {
         assert!(app.workers.page.is_none());
         assert!(handle_todos_view_command(&mut app, "/workers off"));
         assert!(app.herdr_panels.borrow().workers.is_empty());
+        app.toggle_timeline();
+        assert!(!app.timeline_visible());
+        assert_eq!(
+            app.herdr_panels.borrow().panel_action.unwrap().0,
+            "timeline"
+        );
+        app.toggle_side_panel();
+        assert_eq!(app.herdr_panels.borrow().panel_action.unwrap().0, "panel");
     }
 }
