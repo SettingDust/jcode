@@ -56,7 +56,11 @@ impl Provider for MockSummaryProvider {
     }
 
     async fn complete_simple(&self, prompt: &str, _system: &str) -> Result<String> {
-        Ok(format!("summary({} chars)", prompt.len()))
+        Ok(serde_json::json!({
+            "summary": {"p1":format!("summary({} chars)", prompt.len()), "p2":"short", "p3":"brief", "p4":"gist"},
+            "importance": 80, "facts": [], "constraints": [], "decisions": [],
+            "openTasks": [], "events": [], "userObservations": []
+        }).to_string())
     }
 
     async fn complete_simple_with_usage(

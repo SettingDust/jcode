@@ -209,7 +209,7 @@ async fn test_force_compact_applies_summary() {
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        manager.check_and_apply_compaction();
+        manager.check_and_apply_compaction_with(&messages);
         if manager.stats().has_summary {
             break;
         }
