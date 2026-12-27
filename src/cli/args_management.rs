@@ -20,6 +20,15 @@ pub(crate) enum ModelCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SessionCommand {
+    /// Read visible conversation text for a zero-based, end-exclusive message range as JSON
+    Excerpt {
+        session: String,
+        start: usize,
+        end: usize,
+        /// Resume at a UTF-8 byte offset in the redacted text
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// Move saved JSON sessions to SQLite and remove verified source files. Stop all sessions first.
     #[command(name = "migrate-to-sqlite")]
     MigrateToSqlite {

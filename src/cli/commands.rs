@@ -1572,6 +1572,60 @@ struct SessionRenameOutput {
     cleared: bool,
 }
 
+pub fn run_session_excerpt(id: &str, start: usize, end: usize, offset: usize) -> Result<()> {
+    use crate::message::{ContentBlock, Role, legacy_display_role, redact_preview_secrets};
+    anyhow::ensure!(
+        id.starts_with("session_")
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        "Expected a local session ID"
+    );
+    let session = session::Session::load(id)?;
+    anyhow::ensure!(
+        session.id == id && start < end && end <= session.messages.len(),
+        "Source range unavailable"
+    );
+    // Read on explicit request only. Keep tool output, reminders and reasoning out of the panel.
+    let mut text = String::new();
+    for msg in &session.messages[start..end] {
+        if msg.has_context_display_role() {
+            continue;
+        }
+        for block in &msg.content {
+            let ContentBlock::Text { text: body, .. } = block else {
+                continue;
+            };
+            if body.trim().is_empty()
+                || body.trim_start().starts_with("<system-reminder>")
+                || (msg.role == Role::User
+                    && msg.display_role.is_none()
+                    && legacy_display_role(body).is_some())
+            {
+                continue;
+            }
+            text.push_str(if msg.role == Role::User {
+                "用户\n"
+            } else {
+                "Jcode\n"
+            });
+            text.push_str(&redact_preview_secrets(body));
+            text.push_str("\n\n");
+        }
+        if text.len() > offset.saturating_add(2400) {
+            break;
+        }
+    }
+    anyhow::ensure!(text.is_char_boundary(offset), "Invalid text offset");
+    let stop = text.floor_char_boundary((offset + 2400).min(text.len()));
+    let next = (stop < text.len()).then_some(stop);
+    println!(
+        "{}",
+        serde_json::json!({"text": &text[offset..stop], "next": next})
+    );
+    Ok(())
+}
+
 pub fn run_session_rename_command(
     session_ref: &str,
     name: Option<&str>,
