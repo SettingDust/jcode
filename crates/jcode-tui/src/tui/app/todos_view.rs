@@ -476,6 +476,7 @@ impl App {
     }
     fn auto_open_timeline(&mut self) -> bool {
         if self.is_replay
+            || crate::tui::herdr::core_terminal()
             || self.timeline.disabled
             || self.side_panel_user_hidden
             || self.side_panel_explicit_hidden
