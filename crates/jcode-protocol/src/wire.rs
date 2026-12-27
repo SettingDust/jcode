@@ -547,6 +547,13 @@ pub enum Request {
     #[serde(rename = "compact")]
     Compact { id: u64 },
 
+    /// Rebuild compressed history, optionally limited to inclusive 1-based message bounds.
+    #[serde(rename = "compact_rebuild")]
+    CompactRebuild {
+        id: u64,
+        range: Option<(usize, usize)>,
+    },
+
     /// Trigger immediate memory extraction for the current session
     #[serde(rename = "trigger_memory_extraction")]
     TriggerMemoryExtraction { id: u64 },

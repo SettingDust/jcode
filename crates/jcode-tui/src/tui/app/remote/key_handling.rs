@@ -1569,6 +1569,19 @@ async fn dispatch_prepared(
             return Ok(());
         }
 
+        if let Some(parsed) = app_mod::commands::parse_compact_rebuild(trimmed) {
+            match parsed {
+                Ok(range) => {
+                    remote.compact_rebuild(range).await?;
+                    app.push_display_message(DisplayMessage::system(
+                        "Requesting compressed history rebuild...".to_string(),
+                    ));
+                }
+                Err(reason) => app.push_display_message(DisplayMessage::error(reason.to_string())),
+            }
+            return Ok(());
+        }
+
         if trimmed == "/compact" {
             app.push_display_message(DisplayMessage::system(
                 "Requesting compaction...".to_string(),

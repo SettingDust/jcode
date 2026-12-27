@@ -1095,7 +1095,24 @@ pub(super) async fn handle_resume_all_sessions(
     });
 }
 
+pub(super) enum CompactAction {
+    Manual,
+    Rebuild(Option<(usize, usize)>),
+}
+
+fn rebuild_history(agent: &mut Agent, range: Option<(usize, usize)>) -> Result<(), String> {
+    let provider = agent.provider_handle();
+    if provider.name() == "serverless" || !provider.supports_compaction() {
+        return Err("History rebuild is unavailable for this provider.".to_string());
+    }
+    let messages = agent.provider_messages();
+    let compaction = agent.registry().compaction();
+    let mut manager = compaction.try_write().map_err(|_| "Compaction is busy.")?;
+    manager.rebuild_with(&messages, provider.fork(), range)
+}
+
 pub(super) fn handle_compact(
+    action: CompactAction,
     id: u64,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
@@ -1105,7 +1122,16 @@ pub(super) fn handle_compact(
     crate::runtime_activity::spawn(async move {
         let mut agent_guard = agent.lock().await;
         let session_id = agent_guard.session_id().to_string();
-        let (message, success) = agent_guard.request_manual_compaction();
+        let (message, success) = match action {
+            CompactAction::Manual => agent_guard.request_manual_compaction(),
+            CompactAction::Rebuild(range) => match rebuild_history(&mut agent_guard, range) {
+                Ok(()) => ("Rebuilding compressed history...".to_string(), true),
+                Err(reason) => (
+                    format!("Cannot rebuild compressed history: {reason}"),
+                    false,
+                ),
+            },
+        };
         drop(agent_guard);
 
         if success {

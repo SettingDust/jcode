@@ -2685,6 +2685,51 @@ fn parse_on_off_value(raw: &str) -> Option<bool> {
     }
 }
 
+pub(super) fn parse_compact_rebuild(
+    input: &str,
+) -> Option<Result<Option<(usize, usize)>, &'static str>> {
+    let mut args = input.split_whitespace();
+    if args.next()? != "/compact" || args.next()? != "rebuild" {
+        return None;
+    }
+    const USAGE: &str = "Usage: /compact rebuild [start end]. Use 1-based inclusive message numbers aligned with summary boundaries in compressed history.";
+    let Some(start) = args.next() else {
+        return Some(Ok(None));
+    };
+    let end = args.next().and_then(|s| s.parse::<usize>().ok());
+    Some(match (start.parse::<usize>(), end, args.next()) {
+        (Ok(start), Some(end), None) if start > 0 && start <= end => Ok(Some((start, end))),
+        _ => Err(USAGE),
+    })
+}
+
+#[test]
+fn compact_rebuild_parses_inclusive_ranges_and_rejects_invalid_input() {
+    assert_eq!(parse_compact_rebuild("/compact rebuild"), Some(Ok(None)));
+    assert_eq!(parse_compact_rebuild("/compact"), None);
+    assert_eq!(parse_compact_rebuild("/compact mode"), None);
+    for (start, end) in [(1, 1), (2, 10)] {
+        assert_eq!(
+            parse_compact_rebuild(&format!("/compact rebuild {start}  {end}")),
+            Some(Ok(Some((start, end))))
+        );
+    }
+    for args in [
+        "0 5",
+        "4 3",
+        "2",
+        "-1 5",
+        "a b",
+        "1 2 3",
+        "1 18446744073709551616",
+    ] {
+        assert!(matches!(
+            parse_compact_rebuild(&format!("/compact rebuild {args}")),
+            Some(Err(_))
+        ));
+    }
+}
+
 fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed != "/compact-notifications" && !trimmed.starts_with("/compact-notifications ") {
         return false;
@@ -3286,6 +3331,23 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                 ));
             }
         }
+        return true;
+    }
+
+    if let Some(parsed) = parse_compact_rebuild(trimmed) {
+        let result = parsed.map_err(String::from).and_then(|range| {
+            if app.provider.name() == "serverless" || !app.provider.supports_compaction() {
+                return Err("History rebuild is unavailable for this provider.".to_string());
+            }
+            let messages = app.materialized_provider_messages();
+            let compaction = app.registry.compaction();
+            let mut manager = compaction.try_write().map_err(|_| "Compaction is busy.")?;
+            manager.rebuild_with(&messages, app.provider.clone(), range)
+        });
+        app.push_display_message(match result {
+            Ok(()) => DisplayMessage::system("Rebuilding compressed history...".to_string()),
+            Err(reason) => DisplayMessage::error(reason),
+        });
         return true;
     }
 

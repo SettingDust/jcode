@@ -1424,6 +1424,13 @@ impl RemoteConnection {
         Ok(id)
     }
 
+    pub async fn compact_rebuild(&mut self, range: Option<(usize, usize)>) -> Result<()> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::CompactRebuild { id, range })
+            .await
+    }
+
     /// Trigger immediate memory extraction on the server for the active session.
     pub async fn trigger_memory_extraction(&mut self) -> Result<()> {
         let id = self.next_request_id;

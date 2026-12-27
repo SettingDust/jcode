@@ -869,6 +869,8 @@ mod ssh_slash_tests {
             let mut peer = tokio::io::BufReader::new(remote.take_dummy_peer().unwrap());
             for (command, expected) in [
                 ("/compact", "compact"),
+                ("/compact rebuild", "compact_rebuild"),
+                ("/compact rebuild 2 10", "compact_rebuild"),
                 ("/rename remote title", "rename_session"),
                 ("/memory on", "set_feature"),
                 ("/model refresh", "refresh_models"),
@@ -897,6 +899,12 @@ mod ssh_slash_tests {
                     .unwrap();
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["type"], expected, "{command}: {line}");
+                if command == "/compact rebuild" {
+                    assert!(request["range"].is_null());
+                }
+                if command == "/compact rebuild 2 10" {
+                    assert_eq!(request["range"], serde_json::json!([2, 10]));
+                }
                 if command == "/git status" {
                     assert_eq!(request["command"], "git status --short --branch");
                 }
