@@ -236,7 +236,7 @@ fn assert_no_long_rows(app: &crate::tui::app::App) {
 }
 
 #[test]
-fn injected_swarm_dm_adds_delivery_entry_after_its_notification_card() {
+fn swarm_echo_keeps_expanded_dm_notification_card() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -257,8 +257,8 @@ fn injected_swarm_dm_adds_delivery_entry_after_its_notification_card() {
     );
     assert_eq!(
         app.display_messages().len(),
-        before + 1,
-        "model delivery must add a row even after a receipt notification"
+        before,
+        "model delivery must reuse the notification card"
     );
     assert_no_long_rows(&app);
 }
@@ -462,6 +462,9 @@ fn completion_echo_is_hidden_live_and_on_restore_only_for_matching_reports() {
     let echo = jcode_session_types::transcript::completion_wake(report);
     let notice = || DisplayMessage::swarm("Swarm · jaguar", report);
     app.push_display_message(notice());
+    let mut tool = DisplayMessage::system("git status");
+    tool.role = "tool".into();
+    app.push_display_message(tool);
     let before = app.display_messages().len();
     handle_server_event(
         &mut app,
@@ -481,4 +484,82 @@ fn completion_echo_is_hidden_live_and_on_restore_only_for_matching_reports() {
         app.replace_display_messages(vec![notice(), DisplayMessage::system(other)]);
         assert_eq!(app.display_messages().len(), 2);
     }
+}
+
+#[test]
+fn swarm_echo_pairs_short_dm_once_across_tools_live_and_on_restore() {
+    use crate::tui::DisplayMessage;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let body = "已提交 caed26f35";
+    let dm = format!("DM from whale: {body}");
+    let mut tool = DisplayMessage::system("git status");
+    tool.role = "tool".into();
+    handle_server_event(
+        &mut app,
+        swarm_dm_notification("whale", body, None),
+        &mut remote,
+    );
+    app.push_display_message(tool.clone());
+    let before = app.display_messages().len();
+    for expected in [before, before + 1] {
+        handle_server_event(
+            &mut app,
+            soft_interrupt_injected(&dm, Some("system")),
+            &mut remote,
+        );
+        assert_eq!(app.display_messages().len(), expected);
+    }
+    let card = || DisplayMessage::swarm("DM from whale", body);
+    app.replace_display_messages(vec![
+        card(),
+        tool,
+        DisplayMessage::system(dm.clone()),
+        DisplayMessage::system(dm.clone()),
+        DisplayMessage::system(format!("DM from owl: {body}")),
+        DisplayMessage::system("DM from whale: 已提交 another"),
+    ]);
+    assert_eq!(app.display_messages().len(), 5);
+    assert_eq!(app.display_messages()[1].role, "tool");
+    app.replace_display_messages(vec![
+        card(),
+        card(),
+        DisplayMessage::user("next task"),
+        DisplayMessage::system(dm),
+    ]);
+    assert_eq!(app.display_messages().len(), 4);
+}
+
+#[test]
+fn swarm_echo_pairs_lane_report_in_either_order_and_respects_window() {
+    use crate::tui::DisplayMessage;
+    let mut app = create_test_app();
+    let report = "Agent whale finished their work and is ready for more.\n\nLane plan:\nPhase 1 · search\n\nFinal response:\ncaed26f35";
+    let wake = jcode_session_types::transcript::completion_wake(report);
+    let card = || DisplayMessage::swarm("Swarm · whale", report);
+    let mut tool = DisplayMessage::system("git status");
+    tool.role = "tool".into();
+    for reverse in [false, true] {
+        let mut rows = vec![card(), tool.clone(), DisplayMessage::system(wake.clone())];
+        if reverse {
+            rows.reverse();
+        }
+        app.replace_display_messages(rows);
+        assert_eq!(app.display_messages().len(), 2);
+        assert_eq!(app.display_messages()[0].content, report);
+        assert_eq!(app.display_messages()[1].role, "tool");
+    }
+    app.replace_display_messages(vec![
+        card(),
+        DisplayMessage::system(wake.replace("search", "storage")),
+    ]);
+    assert_eq!(app.display_messages().len(), 2);
+    let mut rows = vec![card()];
+    rows.extend(std::iter::repeat_n(tool, 32));
+    rows.push(DisplayMessage::system(wake));
+    app.replace_display_messages(rows);
+    assert_eq!(app.display_messages().len(), 34);
 }

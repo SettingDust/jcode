@@ -1878,7 +1878,7 @@ impl App {
         }
         if !super::commands::is_poke_message(text) {
             if let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(text) {
-                self.push_display_message(swarm);
+                self.push_delivery(swarm);
                 return;
             }
             self.push_display_message(DisplayMessage::user(text.to_string()));

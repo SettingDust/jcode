@@ -2208,7 +2208,7 @@ fn handle_server_event_inner(
                         ));
                         drop(messages);
                     } else {
-                        let mut restored_messages: Vec<DisplayMessage> = messages
+                        let restored_messages: Vec<DisplayMessage> = messages
                             .into_iter()
                             .map(|msg| DisplayMessage {
                                 role: msg.role,
@@ -2219,9 +2219,6 @@ fn handle_server_event_inner(
                                 tool_data: msg.tool_data,
                             })
                             .collect();
-                        super::super::remote_notifications::normalize_swarm_delivery_messages(
-                            &mut restored_messages,
-                        );
                         app.replace_display_messages(restored_messages);
                         // A same-session forced re-apply (rewind / rewind-undo
                         // truncation, or a deferred bootstrap) rebuilds the
@@ -3068,7 +3065,7 @@ fn handle_server_event_inner(
                     super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
                 expand_agent_notice(&mut swarm);
-                app.push_display_message(swarm);
+                app.push_delivery(swarm);
             } else if role == "background_task" {
                 app.apply_background_task_notification(&content);
                 // Task chrome does not replace a chronological delivery entry.

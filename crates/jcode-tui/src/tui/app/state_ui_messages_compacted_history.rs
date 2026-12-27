@@ -18,6 +18,7 @@ impl App {
         let following_tail = !self.auto_scroll_paused && self.pending_history_anchor.is_none();
         compact_display_messages_for_storage(&mut messages);
         carry_over_tool_durations(&self.display_messages, &mut messages);
+        self.swarm_echoes = Default::default();
         self.display_messages = messages;
         self.remote_side_pane_images = images;
         self.invalidate_side_pane_images_signature();

@@ -115,6 +115,7 @@ mod prompt_history;
 mod remote;
 mod remote_header_hint;
 mod remote_notifications;
+mod swarm_echo;
 mod replay;
 mod serverless_recovery;
 mod serverless_serving;
@@ -1491,6 +1492,7 @@ pub struct App {
     /// When each swarm agent last sent us a notification, keyed by sender, so
     /// notifications can show time since that agent's previous message.
     swarm_last_message_at: std::collections::HashMap<String, std::time::Instant>,
+    swarm_echoes: swarm_echo::SwarmEchoes,
     /// Transcript index and contents of the newest file-activity row, so
     /// consecutive peer edits stack into it instead of adding rows.
     file_activity_stack: Option<(usize, Vec<remote_notifications::FileActivityEdit>)>,

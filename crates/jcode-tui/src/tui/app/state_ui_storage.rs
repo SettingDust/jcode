@@ -479,11 +479,11 @@ pub(crate) fn compact_display_message_tool_data(message: &mut DisplayMessage) {
     tool.input = compact_tool_input_for_display(tool.name.as_str(), &tool.input);
 }
 
-pub(crate) fn compact_display_messages_for_storage(messages: &mut [DisplayMessage]) {
+pub(crate) fn compact_display_messages_for_storage(messages: &mut Vec<DisplayMessage>) {
     // Local startup, reload snapshots, and paged history bypass the remote
     // History event handler. Normalize here too so persisted model-facing DMs
     // cannot return as full, pink system messages after a restore.
-    super::remote_notifications::normalize_swarm_delivery_messages(messages);
+    super::swarm_echo::normalize_history(messages);
     for message in messages {
         compact_display_message_tool_data(message);
     }
@@ -534,7 +534,9 @@ mod tests {
         let mut message = tool_message("edit", edit.clone());
         message.content = "Error: invalid type: null, expected a boolean".into();
         compact_display_message_tool_data(&mut message);
-        compact_display_messages_for_storage(std::slice::from_mut(&mut message));
+        let mut messages = vec![message];
+        compact_display_messages_for_storage(&mut messages);
+        let message = messages.pop().unwrap();
         let _guard = crate::tui::ui::render_state_test_lock();
         let rows =
             crate::tui::ui::render_tool_message(&message, 100, crate::config::DiffDisplayMode::Off);
@@ -591,7 +593,9 @@ mod tests {
             }),
         );
         compact_display_message_tool_data(&mut message);
-        compact_display_messages_for_storage(std::slice::from_mut(&mut message));
+        let mut messages = vec![message];
+        compact_display_messages_for_storage(&mut messages);
+        let message = messages.pop().unwrap();
         let tool = message.tool_data.as_ref().unwrap();
         assert_eq!(tool.input, serde_json::json!({"code": code}));
         assert_eq!(tool.intent.as_deref(), Some("Inspect project"));

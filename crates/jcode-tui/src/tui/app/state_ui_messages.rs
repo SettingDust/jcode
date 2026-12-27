@@ -152,7 +152,15 @@ impl App {
         self.status_detail = Some(detail);
     }
 
-    pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+    pub fn push_display_message(&mut self, message: DisplayMessage) {
+        self.push_display_row(message, false);
+    }
+
+    pub(super) fn push_delivery(&mut self, message: DisplayMessage) {
+        self.push_display_row(message, true);
+    }
+
+    fn push_display_row(&mut self, mut message: DisplayMessage, delivery: bool) {
         message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
             if matches!(message.role.as_str(), "user" | "system") {
@@ -171,9 +179,10 @@ impl App {
         if self.try_collapse_reload_notice(&message) {
             return;
         }
-        if self.display_messages.last().is_some_and(|previous| {
-            super::remote_notifications::completion_echo(previous, &message)
-        }) {
+        if let Some((index, replace)) = self.swarm_echoes.observe(&self.display_messages, &message, delivery) {
+            if replace {
+                self.replace_display_message_content(index, message.content);
+            }
             return;
         }
         if self.try_coalesce_repeated_display_message(&message) {
@@ -240,9 +249,7 @@ impl App {
             }
         }
         compact_display_messages_for_storage(&mut messages);
-        messages.dedup_by(|later, earlier| {
-            super::remote_notifications::completion_echo(earlier, later)
-        });
+        self.swarm_echoes = Default::default();
         self.display_messages = messages;
         self.attempt_committed_assistant_messages = 0;
         self.sync_compacted_history_lazy_from_display_messages();
@@ -650,7 +657,7 @@ impl App {
             return false;
         }
         for message in appended {
-            self.push_display_message(message);
+            self.push_delivery(message);
         }
         true
     }
@@ -804,6 +811,7 @@ impl App {
     }
 
     pub(super) fn clear_display_messages(&mut self) {
+        self.swarm_echoes = Default::default();
         self.compacted_history_lazy = CompactedHistoryLazyState::default();
         // The transcript is about to be discarded; forget where the live reasoning
         // block started so a stale offset can't slice the new stream.
@@ -1150,7 +1158,7 @@ impl App {
 
     pub(super) fn recent_history_page_contains_visible_tail(
         &mut self,
-        messages: &mut [DisplayMessage],
+        messages: &mut Vec<DisplayMessage>,
         visible: usize,
     ) -> bool {
         if !self.recent_history_window_active() {
