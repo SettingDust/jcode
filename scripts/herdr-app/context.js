@@ -19,6 +19,7 @@ const rule = t => div().w_full().h(1).flex_none().bg(t.border);
 const button = (el, id, fn) => el.id(`ctx-${id}`).cursor_pointer().on_mouse_down('left', (_,cx) => cx.stop_propagation())
   .on_click((_,cx) => { fn(cx); cx.notify(); });
 const key = item => item.ref || item.label;
+const barRadius = 3;
 const whole = PathBuilder.fill().move_to(0,0).line_to('100%',0).line_to('100%','100%').line_to(0,'100%').close().build();
 const paint = (path, color) => globalThis.window.paint_path(path,color).absolute().top(0).left(0).size_full();
 
@@ -49,12 +50,14 @@ function capacity(t, data) {
   if (ratio == null) return box.child(text('等待模型上报窗口用量', t.muted).py(10));
   const desc = `${amount(data.used)} / ${amount(data.limit)}`;
   const remaining = `可用 ${pct(1-used)}`;
-  const bar = h_flex().h(28).mt(8).flex_none().rounded(3).overflow_hidden().bg(t.raised)
+  const bar = h_flex().h(28).mt(8).flex_none().overflow_hidden()
     .id('ctx-capacity').tooltip(`${data.used} / ${data.limit} tokens · 剩余 ${Math.max(0,data.limit-data.used)}`)
-    .child(h_flex().h_full().w(pct(used,4)).bg('#D7DAE1').items_center().overflow_hidden()
+    .child(h_flex().h_full().w(pct(used,4)).rounded(barRadius).bg('#D7DAE1').items_center().overflow_hidden()
       .when(used >= .4, e=>e.child(text(desc,'#18191D').pl(8).font_semibold().truncate())))
     .child(h_flex().relative().h_full().flex_1().items_center().justify_center().overflow_hidden()
-      .child(paint(whole,Background.pattern_slash('#9399AB33',1,7)))
+      .rounded(barRadius).bg(t.raised)
+      .child(div().absolute().top(1).bottom(1).left(1).right(1)
+        .child(paint(whole,Background.pattern_slash('#9399AB33',1,7))))
       .when(used <= .67, e=>e.child(text(used < .4 ? `${desc}  ·  ${remaining}` : remaining,t.foreground,11).truncate())));
   box.child(bar);
   if (used && data.context?.sources?.length) box.child(fan(0,used,'#A0AABD',56));
@@ -185,7 +188,7 @@ export function context(t,data,state) {
   if(!sources.length)return box.child(text(ctx?'等待上下文统计…':'等待新版 Jcode 上报上下文组成',t.muted).py(16));
   const source=sources.find(s=>s.id===state.source)||sources[0], total=sum(sources);
   const select=(el,s,id)=>button(el,id,()=>{if(s!==source)Object.assign(state,{source:s.id,index:null,page:null,full:false,selected:null});});
-  const strip=h_flex().h(32).flex_none().w_full().rounded(3).overflow_hidden();
+  const strip=h_flex().h(32).flex_none().w_full().overflow_hidden();
   const list=v_flex().gap(3).flex_none().pt(15).child(rule(t))
     .child(h_flex().items_center().h(42).child(text('切换来源',t.foreground,13).font_semibold().flex_1())
       .child(text(ctx.estimated?'Token ≈':'Token',t.muted,11)).child(text('已用占比',t.muted,11).w(90).text_center()));
@@ -193,7 +196,7 @@ export function context(t,data,state) {
     const [label,color]=palette[s.id],on=source===s;
     const short=s.id==='summary'?'摘要':s.id==='tools'?'工具':s.id==='system'?'系统':label;
     const title=s.width>(short.length>2 ? .34 : .25)?`${short}  ${amount(s.tokens)}`:s.width>.12?short:'';
-    const segment=h_flex().h_full().w(pct(s.width,4)).overflow_hidden().items_center().justify_center().bg(on?color:`${color}BF`)
+    const segment=h_flex().h_full().w(pct(s.width,4)).rounded(barRadius).overflow_hidden().items_center().justify_center().bg(on?color:`${color}BF`)
       .hover(e=>e.bg(color)).tooltip(`${label} · ${s.tokens} tokens · ${pct(s.width)}`);
     if(title)segment.child(text(title,'#141519',11).font_semibold().truncate());
     strip.child(select(segment,s,`source-${s.id}`));
