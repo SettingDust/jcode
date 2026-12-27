@@ -1,6 +1,7 @@
 //! Read-only Herdr Core panel snapshots. The UI never probes the filesystem.
 mod context;
 use super::App;
+use crate::tui::TuiState as _;
 use crate::tui::info_widget::{GitInfo, format_tokens, short_age};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -186,6 +187,59 @@ fn usage_summary(input: u64, output: u64, partial: bool, priced: bool) -> String
     format!("{} in ↑ {} out{note}", count(input), count(output))
 }
 
+fn worker_tasks(app: &App) -> Vec<Value> {
+    let mut tasks = Vec::new();
+    let mut push = |label: &str, status: &str| {
+        let task = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        tasks.push(json!({"task": task, "status": status}));
+    };
+    if let Some(current) = app.active_client_session_id() {
+        for member in app.swarm_members_for_transcript() {
+            if member.session_id == current {
+                continue;
+            }
+            let todos = &member.todo_items;
+            let active = todos.iter().find(|todo| todo.status == "in_progress");
+            let label = [
+                member.task_label.as_deref(),
+                active.map(|todo| todo.content.as_str()),
+                todos.first().map(|todo| todo.content.as_str()),
+                member.friendly_name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|text| !text.trim().is_empty())
+            .unwrap_or("Worker");
+            push(label, &member.status);
+        }
+    }
+    if app.remote_todos_payload.is_some() {
+        let state = app.current_todo_state();
+        let mut agents = state.3.clone();
+        crate::tui::ui::assign_gateway_icons(&state.0, &mut agents);
+        for agent in agents {
+            if agent.gateway_icon.is_none() || agent.status.is_empty() {
+                continue;
+            }
+            let assigned = state
+                .0
+                .iter()
+                .filter(|todo| todo.assigned_to.as_ref() == Some(&agent.session_id));
+            let label = assigned
+                .min_by_key(|todo| todo.status != "in_progress")
+                .map(|todo| {
+                    todo.group
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&todo.content)
+                })
+                .unwrap_or("Worker");
+            push(label, &agent.status);
+        }
+    }
+    tasks
+}
+
 fn snapshot(app: &App, title: &str, workers: &str) -> Value {
     // Without a server payload current_todo_state may fall back to disk.
     let tasks: Vec<_> = if app.remote_todos_payload.is_some() {
@@ -235,6 +289,7 @@ fn snapshot(app: &App, title: &str, workers: &str) -> Value {
         "compacting": app.remote_compacting,
         "tasks": tasks,
         "agents": app.worker_groups(),
+        "workerTasks": worker_tasks(app),
         "workers": workers,
     })
 }
@@ -352,11 +407,42 @@ mod tests {
     }
 
     #[test]
+    fn worker_tasks_prefer_labels_then_active_todos_over_runtime_details() {
+        let mut app = App::new_for_remote(None);
+        app.swarm_enabled = true;
+        app.remote_session_id = Some("root".into());
+        app.remote_swarm_members.push(
+            serde_json::from_value(json!({
+                "session_id": "child", "report_back_to_session_id": "root",
+                "status": "running", "detail": "turn-step 3", "task_label": " 修复\n快照 ",
+                "todo_items": [
+                    {"content":"读取代码", "status":"completed"},
+                    {"content":"添加测试", "status":"in_progress"}
+                ]
+            }))
+            .unwrap(),
+        );
+        let data = snapshot(&app, "test", "");
+        assert_eq!(data["agents"], json!(app.worker_groups()));
+        assert_eq!(
+            data["workerTasks"],
+            json!([{"task":"修复 快照", "status":"running"}])
+        );
+        app.remote_swarm_members[0].task_label = Some(" ".into());
+        app.remote_swarm_members[0].status = "waiting".into();
+        assert_eq!(
+            snapshot(&app, "test", "")["workerTasks"],
+            json!([{"task":"添加测试", "status":"waiting"}])
+        );
+    }
+
+    #[test]
     fn floating_workers_reopen_without_a_sidebar() {
         let mut app = App::new_for_remote(None);
         let empty = snapshot(&app, "test", "");
         assert_eq!(empty["tasks"], json!([]));
         assert_eq!(empty["agents"], json!([]));
+        assert_eq!(empty["workerTasks"], json!([]));
         assert_eq!(empty["workers"], "");
         app.herdr_panels
             .get_mut()

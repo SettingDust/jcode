@@ -1,0 +1,306 @@
+// Run with node --test scripts/herdr-app/float.test.cjs
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const source = readFileSync(join(__dirname, 'float.js'), 'utf8')
+  .replace(/^import .*$/gm, '')
+  .replace('export default class Workers', 'class Workers');
+
+// Capture motion and clipping styles. Other styling calls remain chainable no-ops.
+function element() {
+  const node = { children: [], events: {}, style: { transitions: [] } };
+  const view = new Proxy(node, {
+    get(target, method) {
+      if (Object.hasOwn(target, method)) return target[method];
+      return (...args) => {
+        if (method === 'child') node.children.push(args[0]);
+        if (method === 'transition') node.style.transitions.push(args);
+        if (method === 'opacity') node.style.opacity = args[0];
+        if (method === 'left' || method === 'top') node.style[method] = args[0];
+        if (method === 'w') node.style.width = args[0];
+        if (method === 'h') node.style.height = args[0];
+        if (method === 'overflow_hidden') node.style.clipped = true;
+        if (method === 'tooltip') node.style.tooltip = args[0];
+        if (method === 'id') node.name = args[0];
+        if (method === 'when' && args[0]) args[1](view);
+        if (method.startsWith('on_')) node.events[method] = args.at(-1);
+        return view;
+      };
+    },
+  });
+  return view;
+}
+
+function harness(zoom = 1) {
+  const state = new Map();
+  const windows = new Map();
+  const calls = [];
+  let agent = { address: 'test' };
+  let data = {
+    used: 50, limit: 100, context: { cache: 0.42, sessionCache: 0.89 },
+    overview: { files: [{ path: 'src/example.js', status: 'M', added: 2, removed: 1 }], usage: '10K in ↑ 4K out' },
+    workerTasks: [{ task: 'task title', status: 'running' }],
+    commits: Array.from({ length: 8 }, (_, i) => ({ hash: String(i), subject: `title${i}`, age: '1m' })),
+  };
+
+  async function mount(options) {
+    const Workers = vm.runInNewContext(`${source}\nWorkers`, {
+      View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
+      ScrollHandle: { new: element }, theme: () => ({}), checking: () => false,
+      settings: () => ({ zoom }),
+      window: { viewport_size: () => ({ width: 1440, height: 900 }) },
+      props: () => options ? { ...options.props, overlay: options.id } : {},
+      layout: () => ({ children: [{ id: 'panel', size: { px: 368 } }] }),
+      current: () => agent, snapshot: async () => data,
+      shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
+      run: (action, args) => calls.push([action, { ...args }]),
+      openOverlay(config) {
+        assert.equal(config.kind, 'window');
+        assert.equal(config.frame, 'none');
+        const id = Symbol();
+        windows.set(id, { ...config, id });
+        return id;
+      },
+      closeOverlay: id => assert.ok(windows.delete(id), 'close a live overlay'),
+    }, { filename: 'float.js' });
+    const view = new Workers();
+    const timers = [];
+    let pending;
+    const cx = {
+      timer: { every: (_, fn) => timers.push(fn) },
+      spawn(fn) { pending = fn(cx); },
+      notify() {}, stop_propagation() {},
+    };
+    view.init(null, cx);
+    await pending;
+    const nodes = new Map();
+    const strings = new Set();
+    function visit(node) {
+      if (typeof node === 'string') return strings.add(node);
+      if (Object.hasOwn(node, 'name')) nodes.set(node.name, node);
+      if (node.style.clipped && node.style.height === 0) return;
+      node.children.forEach(visit);
+    }
+    function render() {
+      nodes.clear();
+      strings.clear();
+      visit(view.render(cx));
+      if (nodes.has('motion-stack')) assert.equal(nodes.get('motion-stack').style.width, 224);
+    }
+    render();
+    return {
+      render, has: text => strings.has(text), bound: id => nodes.has(id),
+      style: id => nodes.get(id).style,
+      async tick() {
+        for (const fn of timers) fn(cx);
+        await pending;
+        render();
+      },
+      click(id) {
+        const events = nodes.get(id)?.events;
+        assert.ok(events?.on_click, `click ${id}`);
+        events.on_mouse_down?.(null, cx);
+        events.on_click(null, cx);
+        render();
+      },
+      drag(bounds) {
+        const { events } = nodes.get('motion-stack');
+        events.on_mouse_down({ position: { x: 80, y: 90 } }, cx);
+        events.on_window_mouse_up({ position: { x: 50, y: 60 }, bounds }, cx);
+        render();
+      },
+      hover(id, over) {
+        nodes.get(id).events.on_hover(over, cx);
+        render();
+      },
+    };
+  }
+  return {
+    windows, calls, mount,
+    select(address) { agent = { address }; },
+    disconnect() { agent = null; },
+    update(fields) { data = { ...data, ...fields }; },
+    async start() {
+      const host = await mount();
+      await host.tick();
+      assert.equal(windows.size, 1);
+      const [stack] = windows.values();
+      return { host, stack: await mount(stack) };
+    },
+  };
+}
+
+test('fold choices survive terminal switches and new window instances', async () => {
+  const app = harness();
+  app.update({ workers: 'first' });
+  const { stack } = await app.start();
+  const [options] = app.windows.values();
+  for (const key of ['agents','commits','changes']) stack.click('toggle-'+key);
+  app.select('other');
+  app.update({ workers: '' });
+  await stack.tick();
+  for (const key of ['agents','commits','changes']) assert.equal(stack.style('fold-'+key).height, 0);
+  app.select('test');
+  app.update({ workers: 'first' });
+  const restored = await app.mount(options);
+  for (const key of ['agents','commits','changes']) assert.equal(restored.style('fold-'+key).height, 0);
+  restored.click('toggle-changes');
+  const next = await app.mount(options);
+  assert.ok(next.style('fold-changes').height > 0);
+  app.update({ workers: 'second' });
+  await next.tick();
+  assert.ok(next.has('task title'));
+  assert.equal(next.style('fold-commits').height, 0);
+});
+
+function checkTransition(style, property, duration, easing = 'ease-out') {
+  const match = style.transitions.find(([key]) => key === property);
+  assert.ok(match, 'missing transition for ' + property);
+  assert.deepEqual({ ...match[1] }, { duration, easing }, property);
+}
+
+test('grip fades and clipped body height follow hover and fold direction', async () => {
+  const { stack } = await harness().start();
+  for (const over of [true, false]) {
+    stack.hover('header-agents', over);
+    const grip = stack.style('fade-grip-agents');
+    assert.equal(grip.opacity, Number(over));
+    checkTransition(grip, 'opacity', over ? 120 : 100, over ? 'ease-out' : 'ease-in-out');
+  }
+  const height = stack.style('fold-agents').height;
+  assert.ok(height > 0);
+  stack.click('toggle-agents');
+  const folded = stack.style('fold-agents');
+  assert.equal(folded.height, 0);
+  assert.ok(folded.clipped && !stack.has('task title'));
+  checkTransition(folded, 'height', 140, 'ease-in-out');
+  stack.click('toggle-agents');
+  const expanded = stack.style('fold-agents');
+  assert.equal(expanded.height, height);
+  assert.ok(stack.has('task title'));
+  checkTransition(expanded, 'height', 180);
+});
+
+test('drag release snaps both axes from window pixels to logical offsets', async () => {
+  for (const zoom of [1, 2]) {
+    const { stack } = await harness(zoom).start();
+    stack.drag({ x: 24 * zoom, y: 6 * zoom, width: 240 * zoom, height: 200 * zoom });
+    const style = stack.style('motion-stack');
+    assert.equal(style.left, -14);
+    assert.equal(style.top, 4);
+    checkTransition(style, 'left', 160);
+    checkTransition(style, 'top', 160);
+  }
+});
+
+for (const zoom of [1, 2]) {
+  const right = 1440 / zoom - 10 - 224;
+  for (const [location, x, y, dx, dy] of [
+    ['middle', 220, 120, 0, 0],
+    ['right edge', right - 16, 120, 16, 0],
+    ['top left', 24, 6, -14, 4],
+  ]) {
+    test(`reopen stack at visible drag position (${location}, ${zoom}x)`, async () => {
+      const app = harness(zoom);
+      const { host, stack } = await app.start();
+      stack.drag({ x: x * zoom, y: y * zoom, width: 224 * zoom, height: 200 * zoom });
+      const released = stack.style('motion-stack');
+      assert.equal(released.left, dx);
+      assert.equal(released.top, dy);
+
+      app.disconnect();
+      await host.tick();
+      assert.equal(app.windows.size, 0);
+      app.select('test');
+      await host.tick();
+      assert.equal(app.windows.size, 1);
+      const [options] = app.windows.values();
+      const restored = await app.mount(options);
+      const motion = restored.style('motion-stack');
+      // The window includes 28 logical pixels of transparent padding on each side.
+      for (const [axis, offset, visible] of [['x', 'left', x + dx], ['y', 'top', y + dy]]) {
+        assert.equal(options.at[axis], Math.max(0, visible - 28) * zoom, axis);
+        assert.equal(motion[offset], Math.min(0, visible - 28), offset);
+      }
+    });
+  }
+}
+
+test('hover, detach, reattach and close frameless windows', async () => {
+  const app = harness();
+  const { host, stack } = await app.start();
+  const [original] = app.windows.keys();
+  await host.tick();
+  assert.deepEqual([...app.windows.keys()], [original]);
+  assert.ok(!stack.bound('pin-agents'));
+  stack.hover('header-agents', true);
+  assert.ok(stack.bound('pin-agents'));
+  stack.hover('header-agents', false);
+  assert.ok(!stack.bound('pin-agents'));
+  stack.hover('header-agents', true);
+  stack.click('pin-agents');
+  await host.tick();
+  assert.equal(app.windows.size, 2);
+  assert.ok(!stack.has('task title') && stack.has('89.00%'));
+  const detached = [...app.windows.values()].find(config => config.props.card);
+  assert.ok(detached);
+  const single = await app.mount(detached);
+  assert.ok(single.has('task title') && !single.has('89.00%') && !single.has('title0'));
+  single.click('toggle-agents');
+  single.click('pin-agents');
+  await host.tick();
+  stack.render();
+  assert.equal(stack.style('fold-agents').height, 0);
+  stack.click('toggle-agents');
+  assert.ok(stack.has('task title'));
+  assert.equal(app.windows.size, 1);
+  app.disconnect();
+  await host.tick();
+  assert.equal(app.windows.size, 0);
+  assert.deepEqual(app.calls, []);
+});
+
+test('folding and commit expansion stay local, session cache changes refresh', async () => {
+  const app = harness();
+  const { stack } = await app.start();
+  for (const label of ['task title', 'example.js', 'title0', '89.00%', '50.0%']) assert.ok(stack.has(label), label);
+  assert.ok(!stack.has('title7'));
+  stack.click('more-commits');
+  assert.ok(stack.has('title7'));
+  stack.click('more-commits');
+  assert.ok(!stack.has('title7'));
+  stack.click('toggle-changes');
+  stack.click('toggle-agents');
+  stack.click('toggle-commits');
+  for (const label of ['task title', 'example.js', 'title0']) assert.ok(!stack.has(label), label);
+  assert.ok(stack.has('89.00%') && !stack.bound('toggle-context'));
+  stack.click('head-agents');
+  stack.click('summary-commits');
+  stack.click('toggle-changes');
+  assert.ok(stack.has('task title') && stack.has('title0') && stack.has('example.js'));
+  assert.deepEqual(app.calls, []);
+  assert.equal(stack.style('cache-hit').tooltip, '会话累计缓存读取量占累计提示词量的比例');
+  app.update({ context: { cache: 0.42, sessionCache: 0 } });
+  await stack.tick();
+  assert.ok(stack.has('0.00%') && !stack.has('89.00%'));
+  app.update({ context: { cache: 0.42 } });
+  await stack.tick();
+  assert.ok(stack.has('—') && !stack.has('0.00%') && !stack.has('42.00%'));
+});
+
+test('title, summary and body open the corresponding panel tab once', async () => {
+  const app = harness();
+  const { stack } = await app.start();
+  for (const child of ['changes', 'context']) {
+    for (const target of ['head', 'summary', 'open']) {
+      stack.click(`${target}-${child}`);
+      assert.deepEqual(app.calls.splice(0), [
+        ['layout.select', { stack: 'panel-body', child }],
+        ['layout.show', { id: 'panel' }],
+      ]);
+    }
+  }
+});

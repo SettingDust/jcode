@@ -19,9 +19,11 @@ fn ratio(read: Option<u64>, prompt: Option<u64>) -> Option<f64> {
 impl Projection {
     pub(super) fn capture(app: &App, session: &str, data: &mut Value) -> Self {
         let usage = &app.token_accounting;
+        let (read, prompt) = app.session_cache_counts();
         data["context"] = json!({
             "session": session, "estimated": true,
             "cache": ratio(usage.last_cache_read_tokens, usage.last_cache_prompt_tokens),
+            "sessionCache": ratio(read, prompt),
             "sources": [],
         });
         Self {
@@ -309,6 +311,38 @@ fn blocks(raw: &str, covered: usize, prefix: &[usize]) -> Option<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cache_weights_history_and_live_prompts() {
+        let mut app = App::new_for_remote(None);
+        let context = |app: &App| {
+            let mut data = json!({});
+            Projection::capture(app, "test", &mut data);
+            data["context"].take()
+        };
+        assert_eq!(context(&app)["sessionCache"], Value::Null);
+        app.remote_token_usage_totals = Some(crate::protocol::TokenUsageTotals {
+            cache_read_input_tokens: 70,
+            cache_prompt_tokens: Some(80),
+            ..Default::default()
+        });
+        app.token_accounting.total_cache_read_tokens = 10;
+        app.token_accounting.total_cache_prompt_tokens = 20;
+        app.token_accounting.last_cache_read_tokens = Some(10);
+        app.token_accounting.last_cache_prompt_tokens = Some(20);
+        let result = context(&app);
+        assert_eq!(result["cache"], 0.5);
+        assert_eq!(result["sessionCache"], 0.8);
+        app.token_accounting.cache_prompt_incomplete = true;
+        assert_eq!(context(&app)["sessionCache"], Value::Null);
+        app.token_accounting.cache_prompt_incomplete = false;
+        app.remote_token_usage_totals
+            .as_mut()
+            .unwrap()
+            .cache_prompt_tokens = None;
+        assert_eq!(context(&app)["sessionCache"], Value::Null);
+    }
+
     #[test]
     fn legacy_summary_excludes_covered_results_and_groups_live_tools() {
         let stored = |role, block| StoredMessage {

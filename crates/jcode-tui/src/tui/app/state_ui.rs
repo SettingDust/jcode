@@ -1093,6 +1093,22 @@ fn push_cache_baseline(lines: &mut Vec<String>, label: &str, baseline: Option<&K
     }
 }
 
+impl App {
+    pub(super) fn session_cache_counts(&self) -> (Option<u64>, Option<u64>) {
+        let remote_usage = self.remote_token_usage_totals;
+        let read = remote_usage
+            .map_or(0, |usage| usage.cache_read_input_tokens)
+            .checked_add(self.token_accounting.total_cache_read_tokens);
+        // Preserve per-request accounting across providers. Legacy history without an
+        // explicit denominator remains unknown rather than guessing from aggregate writes.
+        let effective_reported = remote_usage
+            .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+            .filter(|_| !self.token_accounting.cache_prompt_incomplete)
+            .and_then(|prompt| prompt.checked_add(self.token_accounting.total_cache_prompt_tokens));
+        (read, effective_reported)
+    }
+}
+
 fn format_cache_stats(app: &App) -> String {
     let remote_usage = app.remote_token_usage_totals;
     let remote_cache_reported = remote_usage
@@ -1106,15 +1122,9 @@ fn format_cache_stats(app: &App) -> String {
         .unwrap_or(0);
     let reported =
         remote_cache_reported.checked_add(app.token_accounting.total_cache_reported_input_tokens);
-    let read = remote_cache_read.checked_add(app.token_accounting.total_cache_read_tokens);
+    let (read, effective_reported) = app.session_cache_counts();
     let write = remote_cache_write.checked_add(app.token_accounting.total_cache_creation_tokens);
     let optimal = app.token_accounting.total_cache_optimal_input_tokens;
-    // Preserve per-request accounting across providers. Legacy history without an
-    // explicit denominator remains unknown rather than guessing from aggregate writes.
-    let effective_reported = remote_usage
-        .map_or(Some(0), |usage| usage.cache_prompt_tokens)
-        .filter(|_| !app.token_accounting.cache_prompt_incomplete)
-        .and_then(|prompt| prompt.checked_add(app.token_accounting.total_cache_prompt_tokens));
     let checked_count =
         |tokens: Option<u64>| tokens.map(bold_count).unwrap_or_else(|| "unknown".into());
     let format_pct = |tokens: Option<u64>, prompt: Option<u64>| {

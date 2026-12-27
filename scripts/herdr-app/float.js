@@ -1,20 +1,93 @@
 import { View, div, svg } from 'gpui-kit';
 import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
-import { checking, theme, shared, setShared, layout, run } from 'herdr';
+import { checking, theme, settings, shared, setShared, layout, run, props, openOverlay, closeOverlay } from 'herdr';
 import { current, snapshot } from './data.js';
 
 const glyph = name => svg(`mods/workspace-chrome/${name}.svg`).size(15).flex_none();
 const stop = (_, cx) => cx.stop_propagation();
+const findPanel = (n, name) => n.id === name ? n : n.children?.map(c => findPanel(c, name)).find(Boolean);
 const toggleKey = 'jcode.workers';
+
+const cardWidth = 224;
+const positionKey = key => 'jcode.cardPosition.'+key;
+const ownerKey = key => 'jcode.cardWindow.'+key;
+const snapRange = 28;
+const clampSnap = n => Math.max(-snapRange,Math.min(snapRange,n));
+const motion = (duration, easing='ease-out') => ({duration,easing});
+const fade = (id, visible, policy, child) => div().id('fade-'+id).opacity(visible ? 1 : 0)
+  .transition('opacity',policy).child(child);
+
+// Native overlay dragging tracks the pointer. Only the small residual displacement
+// to a nearby edge is animated, in logical pixels, once the button is released.
+function snapDistance(start, size, edges) {
+  let nearest = 0;
+  for (const d of edges) {
+    const delta = d - start - (d > start + size/2 ? size : 0);
+    if (Math.abs(delta) <= snapRange && (!nearest || Math.abs(delta)<Math.abs(nearest))) nearest = delta;
+  }
+  return nearest;
+}
 
 export default class Workers extends View {
   init(_, cx) {
+    this.snap = {x:0,y:0};
     this.scroll = ScrollHandle.new();
-    this.expanded = false;
-    this.sections = {};
+    this.more = false;
     if (checking()) return;
+    // Layout floats always receive a frame. Use this zero-size view to host native frameless windows.
+    this.host = !props().overlay;
+    if (this.host) {
+      this.windows = new Map();
+      cx.timer.every(250, () => this.syncWindows());
+      return;
+    }
+    this.single = props().card;
+    this.key = this.single || 'stack';
+    this.snap = props().offset ?? this.snap;
+    const id = props().overlay;
+    // Hot reload recreates the host, but previously opened overlays can survive it.
     this.refresh(cx);
-    cx.timer.every(300, cx => this.refresh(cx));
+    cx.timer.every(300, cx => {
+      const owner = shared(ownerKey(this.key));
+      if (!props().offset || (owner && owner !== id)) return closeOverlay(id);
+      this.refresh(cx);
+    });
+  }
+  syncWindows() {
+    if (!this.viewport) return;
+    const pins = shared('jcode.cardPins') ?? [];
+    const wanted = current() ? ['stack', ...pins] : [];
+    for (const [key,id] of this.windows) {
+      if (!wanted.includes(key)) {
+        closeOverlay(id);
+        this.windows.delete(key);
+      }
+    }
+    const zoom = settings().zoom || 1;
+    const width = this.viewport.width/zoom;
+    const height = this.viewport.height/zoom;
+    for (const key of wanted) {
+      if (this.windows.has(key)) continue;
+      const pinned = key !== 'stack';
+      const panel = findPanel(layout(),'panel');
+      const sidebar = panel && !panel.hidden ? panel.size?.px ?? 368 : 0;
+      const x = Math.max(0,width-sidebar-23-cardWidth-(pinned ? cardWidth+8 : 0));
+      const pinnedOffset = pins.slice(0,pins.indexOf(key)).reduce((y,k) => y + ({agents:140,changes:162,commits:184,context:82}[k] ?? 0),0);
+      const y = pinned ? Math.max(40,(height-570)/2)+pinnedOffset : Math.max(40,(height-490)/2);
+      // A keyed native window restores the unsnapped outer frame and ignores `at`.
+      // Persist the visible top left instead, in logical units without the animation gutter.
+      const saved = shared(positionKey(key));
+      const place = (value, limit, size) => Math.max(0,Math.min(value,limit-size-10));
+      const left = place(saved?.x ?? x,width,cardWidth);
+      const top = place(saved?.y ?? y,height,saved?.height ?? 82);
+      const frameX = Math.max(0,left-snapRange);
+      const frameY = Math.max(0,top-snapRange);
+      const offset = {x:left-frameX-snapRange,y:top-frameY-snapRange};
+      const id = openOverlay({mod:'jcode-float',kind:'window',frame:'none',
+        at:{x:frameX*zoom,y:frameY*zoom},props:{card:pinned ? key : null,offset}});
+      this.windows.set(key,id);
+      setShared(ownerKey(key),id);
+    }
   }
   refresh(cx) {
     const id = current()?.address;
@@ -26,10 +99,9 @@ export default class Workers extends View {
       if (current()?.address !== id) return;
       const changed = this.id !== id;
       const [action, at] = data?.panel ?? [];
-      if (at && at !== this.data?.panel?.[1] && Date.now() - at < 3000) {
-        const find = (n, name) => n.id === name ? n : n.children?.map(c => find(c, name)).find(Boolean);
-        const panel = find(layout(), 'panel');
-        const active = panel && !panel.hidden ? find(panel, 'panel-body')?.active : null;
+      if (!this.single && at && at !== this.data?.panel?.[1] && Date.now() - at < 3000) {
+        const panel = findPanel(layout(), 'panel');
+        const active = panel && !panel.hidden ? findPanel(panel, 'panel-body')?.active : null;
         if (action === 'panel') run('layout.toggle', { id:'panel' });
         else if (action === 'hide' || (action === 'timeline' && active === 'timeline')) {
           if (active === 'timeline') run('layout.hide', { id:'panel' });
@@ -39,18 +111,20 @@ export default class Workers extends View {
         }
       }
       if (changed) this.scroll = ScrollHandle.new();
-      if (changed || !this.data || (!this.data.overview && data?.overview)) {
-        this.expanded = !!(data?.overview || data?.agents?.length);
-        this.sections = {};
+      if (changed) this.more = false;
+      // Replaying a terminal snapshot must not undo a later manual collapse.
+      const requestKey = 'jcode.lastWorkerRequest.' + id;
+      if (!this.single && data?.workers && data.workers !== shared(requestKey)) {
+        setShared(requestKey,data.workers);
+        setShared(toggleKey,true);
+        setShared('jcode.collapsed.agents',false);
+      } else if (!this.single && !changed && this.data?.workers && data && !data.workers) {
+        setShared('jcode.collapsed.agents',true);
       }
-      if (data?.workers && (changed || data.workers !== this.data?.workers)) {
-        setShared(toggleKey, true);
-        this.sections.agents = true;
-        this.expanded = true;
-      } else if (!changed && this.data?.workers && data && !data.workers) {
-        this.sections.agents = false;
-      }
-      if (!changed && JSON.stringify(this.data?.agents) === JSON.stringify(data?.agents)
+      if (!changed && this.data?.used === data?.used && this.data?.limit === data?.limit
+          && this.data?.context?.sessionCache === data?.context?.sessionCache
+          && JSON.stringify(this.data?.workerTasks) === JSON.stringify(data?.workerTasks)
+          && JSON.stringify(this.data?.agents) === JSON.stringify(data?.agents)
           && JSON.stringify(this.data?.commits) === JSON.stringify(data?.commits)
           && JSON.stringify(this.data?.overview) === JSON.stringify(data?.overview)
           && this.data?.unpushed === data?.unpushed
@@ -61,58 +135,187 @@ export default class Workers extends View {
     });
   }
   render(cx) {
+    if (this.host) {
+      this.viewport = globalThis.window.viewport_size();
+      return div();
+    }
     const agent = current();
     if (!agent || shared(toggleKey) === false) return div();
-    const t = theme();
     const data = agent.address === this.id ? this.data : null;
-    const members = data?.agents ?? null;
-    const rows = members ?? [];
-    const commits = data?.commits ?? [];
-    const overview = data?.overview;
-    const section = (key, title, count, body, open = true) => h_flex().id(`section-${key}`).h(28).px(8).gap(7).items_center()
-      .rounded(7).cursor_pointer().text_color(t.foreground).hover(s => s.bg(t.hover))
-      .on_mouse_down('left', stop).on_click((_, cx) => { this.sections[key] = !(this.sections[key] ?? open); cx.notify(); })
-      .child(div().font_medium().child(title))
-      .child(div().text_size(11).text_color(t.dim).child(count == null ? '' : String(count)))
-      .child(div().flex_1()).child(glyph(this.sections[key] ?? open ? 'chevron-down' : 'chevron-right'));
-    const content = (key, title, count, body, open = true) => v_flex().gap(2).child(section(key, title, count, body, open))
-      .when(this.sections[key] ?? open, e => e.child(body));
-    const list = v_flex().id(`members-${agent.address}`).max_h(155).gap(2).px(8).py(5)
-      .overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
-    if (!rows.length) list.child(div().px(3).py(6).text_color(t.muted).child(members ? '暂无子智能体' : '等待 Jcode 会话数据…'));
-    for (const lines of rows) {
-      const item = v_flex().gap(2).py(5).px(3).flex_none();
-      for (const [i, text] of lines.entries()) item.child(div().text_size(i ? 12 : 13).text_color(i ? t.muted : t.foreground).child(text));
-      list.child(item);
+    if (!data) return div();
+    const t = theme();
+    const cacheColor = '#6DD9B4';
+    const pins = shared('jcode.cardPins') ?? [];
+    const visible = key => this.single ? key === this.single : !pins.includes(key);
+    const overview = data.overview;
+    const files = overview?.files ?? [];
+    const commits = data.commits ?? [];
+    const workers = data.workerTasks ?? (data.agents ?? []).map(([title, detail]) => ({
+      task: detail && !detail.startsWith('turn-step:') ? detail : title.split(' · ')[0],
+      status: title.split(' · ')[1] ?? ''
+    }));
+    const running = status => /^(running|working|streaming|thinking|busy|in_progress)$/i.test(status);
+    const active = workers.filter(w => running(w.status)).length;
+    const closed = key => shared('jcode.collapsed.'+key) === true;
+    const showWorkers = workers.length > 0 || data.workers || this.single==='agents';
+    const showCommits = commits.length > 0 || data.unpushed != null;
+    const stack = v_flex().id('motion-stack').relative().w(cardWidth).gap(4).text_size(12).text_color(t.foreground)
+      .left(this.snap.x).top(this.snap.y)
+      .transition('left',motion(160)).transition('top',motion(160))
+      .on_mouse_down('left',e=>{ this.press = e.position; })
+      .on_window_mouse_up('left',(e,cx)=>{
+        const down = this.press;
+        this.press = null;
+        if (!down || !e.bounds || Math.hypot(e.position.x-down.x,e.position.y-down.y)<3) return;
+        const zoom = settings().zoom || 1;
+        const view = globalThis.window.viewport_size();
+        const panel = findPanel(layout(),'panel');
+        const right = view.width/zoom-10;
+        const edges = [10,right];
+        if (panel && !panel.hidden) edges.push(right-(panel.size?.px ?? 368)-10);
+        const b = e.bounds;
+        const dx = snapDistance(b.x/zoom,b.width/zoom,edges);
+        const dy = snapDistance(b.y/zoom,b.height/zoom,[10,view.height/zoom-10]);
+        const x = clampSnap(this.snap.x+dx);
+        const y = clampSnap(this.snap.y+dy);
+        setShared(positionKey(this.key),{
+          x:b.x/zoom+x-this.snap.x, y:b.y/zoom+y-this.snap.y, height:b.height/zoom,
+        });
+        if (dx || dy) {
+          this.snap = {x,y};
+          cx.notify();
+        }
+      });
+    const card = key => v_flex().w_full().flex_none().rounded(10).bg(t.surface).border_1().border_color(this.hover===key ? t.ansi4 : t.border);
+    const text = (s, color=t.foreground, size=12) => div().text_size(size).text_color(color).child(String(s));
+    const click = (el,id,fn) => el.id(id).cursor_pointer().on_mouse_down('left',stop)
+      .on_click((_,cx) => { cx.stop_propagation(); fn(); cx.notify(); });
+    const openTab = child => {
+      run('layout.select', {stack:'panel-body', child});
+      run('layout.show', {id:'panel'});
+    };
+    const icon = (name, color=t.muted) => svg('mods/jcode-float/'+name+'.svg').size(15).flex_none().text_color(color);
+    const colors = {agents:'#C5A5FF',changes:'#EBB66B',commits:'#6DD9B4',context:'#88B4F7'};
+    const heading = (key,title,summary,action,toggle) => {
+      const hot = this.hover === key;
+      const timing = hot ? motion(120) : motion(100,'ease-in-out');
+      const pinned = pins.includes(key);
+      const link = key==='changes' || key==='context';
+      const titleRow = h_flex().items_center().gap(5).h(28).flex_1().min_w(0)
+        .child(text(title,t.foreground,13).font_semibold())
+        .when(link && !hot && !pinned, e => e.child(text('↗',t.muted,11)));
+      const pin = () => {
+        this.hover = null;
+        setShared('jcode.cardPins',pinned ? pins.filter(id=>id!==key) : [...pins,key]);
+      };
+      const control = (symbol,fn,id,tip,color) => click(h_flex().w(22).h(26).items_center().justify_center()
+        .rounded(5).hover(s=>s.bg(t.selected)).child(glyph(symbol).text_color(color)),id,fn).tooltip(tip);
+      const group = h_flex().items_center().gap(3).h(28).rounded(6).pr(5)
+        .relative().child(fade('header-'+key,hot,timing,div().size_full().rounded(6).bg(t.hover)).absolute().top(0).left(0).size_full())
+        .child(h_flex().w(27).h(28).relative().items_center().justify_center().cursor_grab()
+          .child(fade('symbol-'+key,!hot,timing,icon(key,colors[key])))
+          .child(fade('grip-'+key,hot,timing,icon('grip',t.ansi4)).absolute().left(6).top(6)))
+        .child(click(titleRow,'head-'+key,action))
+        .child(fade('pin-'+key,hot || pinned,timing,hot || pinned
+          ? control('pin',pin,'pin-'+key,pinned ? '取消固定，返回卡片组' : '固定为独立浮窗',pinned ? t.ansi4 : t.foreground)
+          : h_flex().w(22).h(26).items_center().justify_center().child(glyph('pin').text_color(t.foreground))))
+        .child(click(summary,'summary-'+key,action))
+        .when(!!toggle,e=>e.child(control(closed(key)?'chevron-right':'chevron-down',toggle,'toggle-'+key,
+          closed(key)?'展开':'收起',t.muted)));
+      return v_flex().h(38).px(4).py(5).id('header-'+key).on_hover((over,cx)=>{
+        if (over) this.hover=key;
+        else if (this.hover===key) this.hover=null;
+        cx.notify();
+      }).child(group);
+    };
+    const row = () => h_flex().h(22).flex_none().items_center().gap(8).px(7).rounded(5).hover(s=>s.bg(t.hover));
+    const list = (key,rows) => v_flex().id('list-'+key).max_h(rows*22).px(6).overflow_y_scrollbar().mode('hover');
+    const section = (key,title,summary,body) => {
+      const toggle = () => setShared('jcode.collapsed.'+key,!closed(key));
+      const changes = key === 'changes';
+      if (!visible(key)) return;
+      const panel = card(key).child(heading(key,title,summary,changes ? () => openTab(key) : toggle,toggle));
+      // Keep the clipped body mounted so a second click can reverse the native transition.
+      const rows = key==='agents' ? Math.min(4,Math.max(1,workers.length))
+        : changes ? Math.min(5,Math.max(1,files.length))
+        : Math.min(6,Math.min(commits.length,this.more ? 8 : 3)
+          + Number(commits.length>3));
+      const content = v_flex().id('fold-'+key).flex_none().overflow_hidden()
+        .h(closed(key) ? 0 : rows*22+8)
+        .transition('height',closed(key) ? motion(140,'ease-in-out') : motion(180))
+        .child(v_flex().flex_none().pb(8).child(changes ? click(body,'open-changes',()=>openTab(key)) : body));
+      panel.child(content);
+      stack.child(panel);
+    };
+    if (showWorkers) {
+      const body = list('agents',4).track_scroll(this.scroll);
+      if (!workers.length) body.child(text('暂无子智能体',t.muted).px(7));
+      workers.forEach(({task,status},i) => {
+        const busy = running(status);
+        const symbol = busy ? 'spinner' : /failed|crashed|error/i.test(status) ? 'x'
+          : /waiting|blocked|pending/i.test(status) ? 'clock' : 'circle-check';
+        body.child(row().id('worker-'+i).tooltip(task+' · '+status)
+          .child(glyph(symbol).text_color(busy ? t.ansi2 : symbol==='x' ? t.ansi1 : t.muted))
+          .child(text(task,busy ? t.foreground : t.muted).min_w(0).flex_1().truncate()));
+      });
+      section('agents','子智能体',text(active+' / '+workers.length,active ? t.ansi2 : t.muted,11),body);
     }
-    const commitList = v_flex().id('commit-list').gap(1).px(8).py(5).max_h(180).overflow_y_scrollbar().mode('hover');
-    for (const commit of commits) commitList.child(h_flex().gap(7).items_center().h(25).flex_none().id(`commit-${commit.hash}`).tooltip(commit.subject)
-      .child(div().w(8).h(8).flex_none().rounded(8).bg(t.ansi6))
-      .child(div().w(54).flex_none().truncate().text_size(11).text_color(t.dim).child(commit.hash.slice(0, 7)))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(commit.subject))
-      .child(div().text_size(11).text_color(t.dim).child(commit.age)));
-    if (data?.unpushed != null) commitList.child(div().px(3).py(4).text_size(11).text_color(t.dim).child(`${data.unpushed} unpushed`));
-    const overviewList = v_flex().id('overview-list').max_h(172).gap(3).px(8).py(5).overflow_y_scrollbar().mode('hover');
-    if (overview?.usage) overviewList.child(div().text_color(t.foreground).child(overview.usage));
-    if (overview?.remaining) overviewList.child(div().text_size(11).text_color(t.dim).child(overview.remaining));
-    for (const file of overview?.files ?? []) overviewList.child(h_flex().gap(7).items_center().h(23).flex_none().id(`file-${file.path}`).tooltip(file.path)
-      .child(div().w(14).text_size(11).text_color(file.status === 'D' ? t.ansi1 : file.status === 'M' ? t.blocked : t.ansi2).child(file.status))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(file.path.split(/[\\/]/).pop()))
-      .when(file.added != null, e => e.child(div().text_size(11).text_color(t.ansi2).child(`+${file.added}`)))
-      .when(file.removed != null, e => e.child(div().text_size(11).text_color(t.ansi1).child(`−${file.removed}`))));
-    if (overview?.files?.length) overviewList.child(div().text_size(11).text_color(t.dim).child(`${overview.files.length} changed files`));
-    const box = v_flex().w(this.expanded ? 326 : 165).max_h(720).px(5).py(5).gap(4)
-      .text_size(12.5).text_color(t.foreground)
-      .child(h_flex().id('toggle-jcode').h(30).px(8).items_center().gap(7).rounded(7).cursor_pointer()
-        .on_mouse_down('left', stop).on_click((_, cx) => { this.expanded = !this.expanded; cx.notify(); })
-        .child(div().font_medium().child('Jcode'))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(data?.title || ''))
-        .child(glyph(this.expanded ? 'chevron-down' : 'chevron-right')));
-    if (this.expanded) {
-      box.child(content('agents', '子智能体', members ? rows.length : null, list, !!rows.length))
-        .when(commits.length > 0 || data?.unpushed != null, e => e.child(content('commits', 'Commits', commits.length, commitList)))
-        .when(Boolean(overview), e => e.child(content('overview', 'Overview', overview?.files?.length ?? null, overviewList)));
+    const diff = (added,removed) => h_flex().items_center().gap(6)
+      .child(text(added == null ? '–' : '+'+added,t.ansi2,11))
+      .child(text(removed == null ? '–' : '−'+removed,removed ? t.ansi1 : t.muted,11));
+    if (overview) {
+      const body = list('changes',5);
+      for (const file of files) body.child(row().id('file-'+file.path).tooltip(file.path)
+        .child(text(file.status,file.status==='M' ? t.ansi3 : file.status==='D' ? t.ansi1 : t.ansi2,11).w(15))
+        .child(text(file.path.split(/[\\/]/).pop()).min_w(0).flex_1().truncate())
+        .child(diff(file.added,file.removed)));
+      if (!files.length) body.child(text('暂无文件变更',t.muted).px(7));
+      const total = k => files.reduce((n,f)=>n+f[k],0);
+      const stats = closed('changes') && files.length && files.every(f=>f.added!=null && f.removed!=null)
+        ? diff(total('added'),total('removed')) : text(files.length+' 个文件',t.muted,11);
+      section('changes','Changes',stats,body);
     }
-    return box;
+    if (showCommits) {
+      const body = list('commits',6);
+      const more = this.more;
+      const shown = commits.slice(0,more ? commits.length : 3);
+      shown.forEach((c,i) => {
+        const color = i<data.unpushed ? cacheColor : t.muted;
+        const mark = h_flex().w(15).h(22).relative().items_center().justify_center();
+        if (shown.length>1) mark.child(div().absolute().left(7).top(i===0 ? 11 : 0)
+          .w(1).h(i===0 || i===shown.length-1 ? 11 : 22).bg(t.border));
+        mark.child(div().size(7).rounded(4).bg(color));
+        body.child(row().id('commit-'+c.hash).tooltip(c.hash+'  '+c.subject).child(mark)
+          .child(text(c.hash.slice(0,7),color,10).flex_none())
+          .child(text(c.subject).flex_1().min_w(0).truncate()).child(text(c.age,t.muted,11)));
+      });
+      if (commits.length>3) body.child(click(row().pl(30).child(text(more ? '收起' : '查看全部 '+commits.length+' 条',t.muted,11))
+        .child(glyph(more ? 'chevron-up' : 'chevron-right')),'more-commits',()=>{this.more=!more;}));
+      section('commits','Commits',text(data.unpushed==null ? '' : data.unpushed ? data.unpushed+' 未推送' : '已同步',t.muted,11),body);
+    }
+    if (visible('context') && (overview || data.context)) {
+      const used = data.limit>0 && data.used!=null ? Math.max(0,data.used/data.limit) : null;
+      const cache = data.context?.sessionCache;
+      const amount = n => n>=1000 ? Math.round(n/1000)+'K' : String(n);
+      const remaining = used==null ? '—' : amount(Math.max(0,data.limit-data.used));
+      const stats = h_flex().gap(4).items_center().child(text(used==null?'—':(100*used).toFixed(1)+'%',t.ansi4).font_semibold())
+        .child(text('剩余 '+remaining,t.muted,11));
+      const bar = div().relative().w_full().h(5).rounded(3).bg(t.border).overflow_hidden();
+      if (used) bar.child(div().h_full().w((100*Math.min(1,used)).toFixed(2)+'%').bg(t.ansi4).rounded(3));
+      // One tick per 16K tokens, thinning only when ticks would overlap.
+      const step = 16000 * Math.max(1, Math.ceil(data.limit / (16000 * 64)));
+      for (let n=step; n<data.limit; n+=step) {
+        bar.child(div().absolute().top(0).left((100*n/data.limit)+'%').w(1).h(5).bg(t.surface+'88'));
+      }
+      const footer = h_flex().h(34).items_center().gap(6);
+      footer.child(text(used==null?'—':amount(data.used)+' / '+amount(data.limit)));
+      footer.child(div().flex_1()).child(h_flex().items_center().gap(5).id('cache-hit').tooltip('会话累计缓存读取量占累计提示词量的比例')
+        .child(icon('cache',cacheColor)).child(text(cache==null ? '—' : (cache*100).toFixed(2)+'%',cacheColor).font_semibold()));
+      const open = () => openTab('context');
+      stack.child(card('context').child(heading('context','上下文',stats,open))
+        .child(click(v_flex().px(13).child(bar).child(footer),'open-context',open)));
+    }
+    // Herdr clips overlays to their measured bounds, including during relative motion.
+    return v_flex().p(snapRange).child(stack);
   }
 }

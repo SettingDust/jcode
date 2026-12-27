@@ -61,7 +61,7 @@ def customize_tabs(text):
     text = patch(text, '.when(w?.buttons, el => el.child(h_flex()', '''.when(panelIcons, el => el.child(panelButton("timeline", "Timeline", "mods/workspace-chrome/clock.svg"))
           .child(panelButton("context", "Context", "mods/workspace-chrome/layers.svg")))
         .when(showWorkers, el => el.child(button("jcode-workers", svg("mods/jcode-tabs/workers.svg").size(16),
-          workersOn ? "隐藏子智能体" : "显示子智能体", () => setShared("jcode.workers", !workersOn))
+          workersOn ? "隐藏会话卡片" : "显示会话卡片", () => setShared("jcode.workers", !workersOn))
           .when(workersOn, btn => btn.bg(t.selected).text_color(t.foreground))))
         .when(w?.buttons, el => el.child(h_flex()''')
     return text.replace('Boolean(program?.icon)', 'Boolean(program?.icon) && lead?.app !== "jcode"')
@@ -117,6 +117,17 @@ def update_panel():
     print('jcode-panel', call('check', str(folder)).strip()[:180])
 
 
+def update_float():
+    folder = mods / 'jcode-float'
+    if not (folder / 'mod.json').is_file():
+        raise SystemExit('Install the Jcode layout first.')
+    for icon in (src / 'float-icons').glob('*.svg'):
+        shutil.copyfile(icon, folder / icon.name)
+    install_data(folder)
+    shutil.copyfile(src / 'float.js', folder / 'main.js')
+    print('jcode-float', call('check', str(folder)).strip()[:180])
+
+
 def install():
     original = json.loads(call('status'))['layout']
     if original != 'main' or layout.exists():
@@ -138,16 +149,16 @@ def install():
         write(js, customize(js.read_text(encoding='utf8')))
     shutil.copyfile(src.parents[1] / 'assets/brand/jcode-mark.svg', mods / 'jcode-menu/jcode-mark.svg')
     write(mods / 'jcode-tabs/workers.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="black" stroke-linecap="round" stroke-width="1.5" d="M3 4h10M6 8h7M3 12h10"/></svg>')
-    for name, source in [('jcode-panel','panel.js'), ('jcode-float','float.js')]:
+    for name in ('jcode-panel', 'jcode-float'):
         folder = mods / name
         folder.mkdir()
         save(folder / 'mod.json', {'place': 'none'})
         if name == 'jcode-panel':
             update_panel()
         else:
-            shutil.copyfile(src / source, folder / 'main.js')
+            update_float()
     for name in names:
-        if name == 'jcode-panel':
+        if name in ('jcode-panel', 'jcode-float'):
             continue
         if name != 'jcode-menu':
             install_data(mods / name)
@@ -175,7 +186,11 @@ def install():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
-    if parser.parse_args().update_panel:
+    parser.add_argument('--update-float', action='store_true', help='Refresh only the existing session cards')
+    args = parser.parse_args()
+    if args.update_float:
+        update_float()
+    elif args.update_panel:
         update_panel()
     else:
         install()
