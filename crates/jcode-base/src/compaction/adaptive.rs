@@ -63,12 +63,10 @@ impl Index {
     }
 }
 impl CompactionManager {
-    pub(in super::super) fn adaptive_enabled(&self) -> bool {
-        self.compaction_config.strategy == "adaptive"
-            && self
-                .active_summary
-                .as_ref()
-                .is_none_or(|s| s.openai_encrypted_content.is_none())
+    pub(in super::super) fn has_readable_history(&self) -> bool {
+        self.active_summary
+            .as_ref()
+            .is_none_or(|s| s.openai_encrypted_content.is_none())
     }
     fn adaptive_index(&self) -> Index {
         self.index
@@ -94,14 +92,14 @@ impl CompactionManager {
     }
     pub(in super::super) fn restore_receipts(&mut self) {
         self.receipts.published =
-            if self.adaptive_enabled() && self.compaction_config.adaptive.tool_reduction {
+            if self.has_readable_history() && self.compaction_config.adaptive.tool_reduction {
                 self.adaptive_index().reduced
             } else {
                 vec![]
             };
     }
     pub fn queue_reduction(&mut self, tags: Vec<String>) -> usize {
-        if !self.adaptive_enabled()
+        if !self.has_readable_history()
             || !self.compaction_config.adaptive.agent_reduction
             || !self.compaction_config.adaptive.tool_reduction
         {
@@ -117,7 +115,7 @@ impl CompactionManager {
         r.queue.len() - before
     }
     pub fn reduction_status(&self) -> String {
-        if !self.adaptive_enabled() || !self.compaction_config.adaptive.tool_reduction {
+        if !self.has_readable_history() || !self.compaction_config.adaptive.tool_reduction {
             return "Tool reduction disabled".into();
         }
         format!(
@@ -244,8 +242,8 @@ impl CompactionManager {
         provider: Arc<dyn Provider>,
         range: Option<(usize, usize)>,
     ) -> Result<(), String> {
-        if !self.adaptive_enabled() {
-            return Err("Rebuild requires adaptive compaction and readable history".into());
+        if !self.has_readable_history() {
+            return Err("Rebuild requires readable history".into());
         }
         let (from, to) = range.unwrap_or((1, self.compacted_count));
         if from == 0 || from > to || to > self.compacted_count || self.compacted_count > all.len() {
@@ -304,7 +302,19 @@ impl CompactionManager {
         };
         let mut ranges = hierarchical_ranges(input, cfg.chunk_tokens, keep);
         if rebuild.is_none() {
-            ranges.retain(|r| r.end + MIN_TURNS_TO_KEEP <= input.len());
+            let mut cap = input.len().saturating_sub(MIN_TURNS_TO_KEEP);
+            if !manual && !preview && matches!(self.mode, crate::config::CompactionMode::Semantic) {
+                cap = cap.min(self.semantic_cutoff(active));
+            }
+            if ranges.last().is_some_and(|r| r.end > cap) {
+                let safe = hierarchical_ranges(input, 0, keep)
+                    .into_iter()
+                    .map(|r| r.end)
+                    .take_while(|end| *end <= cap)
+                    .last()
+                    .unwrap_or(0);
+                ranges = hierarchical_ranges(&input[..safe], cfg.chunk_tokens, 0);
+            }
         }
         if preview
             && ranges.last().is_some_and(|r| {

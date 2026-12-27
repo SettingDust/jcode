@@ -226,7 +226,6 @@ mod tests {
         let body = "原始内容".repeat(2000);
         let history = history(&body);
         let mut manager = super::super::CompactionManager::new();
-        manager.compaction_config.strategy = "adaptive".into();
         manager.compaction_config.adaptive.cache_aware = false;
         let tags = plan(&history, 0, &[]);
         assert_eq!(manager.queue_reduction(tags.clone()), 1);

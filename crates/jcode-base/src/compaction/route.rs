@@ -83,14 +83,6 @@ mod tests {
             if self.model() == "retry" && !instruction.contains("Previous output invalid") {
                 return Ok(("{}".into(), Default::default()));
             }
-            if self.model() == "merge" {
-                assert!(instruction.starts_with("Merge"));
-                let inputs: serde_json::Value = serde_json::from_str(prompt).unwrap();
-                assert_eq!(inputs.as_array().unwrap().len(), 5);
-                assert_eq!(inputs[0]["id"], "n1");
-                assert_eq!(inputs[0]["metadata"]["constraints"][0], "no push");
-                assert_eq!(inputs[0]["summary"], "detail");
-            }
             Ok((
                 r#"{"summary":{"p1":"detail","p2":"verification","p3":"partial","p4":"gist"},"importance":92,"facts":[],"constraints":["no push"],"decisions":[],"openTasks":[],"events":[],"userObservations":[]}"#.into(),
                 Default::default(),
@@ -159,21 +151,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_retry_then_merge_complete_children() {
+    async fn malformed_adaptive_response_retries_once() {
         let p = chat();
         p.set_model("retry").unwrap();
-        let digest = tiers::summarize(p.clone(), &[Message::user("local only")], None)
+        let units = tiers::adaptive(p, &[Message::user("local only")], "")
             .await
             .unwrap();
-        let mut index = tree::Tree::default();
-        for i in 0..5 {
-            index.push(i, i + 1, digest.clone());
-        }
-        p.set_model("merge").unwrap();
-        index.fold(p, 8192).await.unwrap();
-        assert_eq!(index.len(), 6);
-        let (m0, m1) = index.render(0);
-        assert!(m1.is_empty() && m0.contains("no push") && m0.contains("gist"));
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].0, 1);
     }
     async fn settle(manager: &mut CompactionManager, history: &[Message]) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -188,7 +173,6 @@ mod tests {
     #[tokio::test]
     async fn adaptive_publish_restore_and_rebuild() {
         let mut manager = CompactionManager::new();
-        manager.compaction_config.strategy = "adaptive".into();
         manager.compaction_config.keep_recent_turns = 2;
         manager.compaction_config.chunk_tokens = 512;
         let mut history = vec![
@@ -227,44 +211,18 @@ mod tests {
         assert!(manager.last_compaction.is_none());
     }
     #[tokio::test]
-    async fn compaction_replay_shadow_publish_and_stale_source() {
-        for (preview, edit) in [(true, false), (false, false), (false, true)] {
-            let mut manager = CompactionManager::new();
-            manager.compaction_config.strategy =
-                if preview { "shadow" } else { "hierarchical" }.into();
-            manager.compaction_config.keep_recent_turns = 2;
-            let mut history = vec![
-                Message::user(&"x".repeat(4096)),
-                Message::assistant_text("done"),
-                Message::user("next"),
-                Message::user("now"),
-            ];
-            manager.start_stage(&history, chat(), true).unwrap();
-            if edit {
-                history[0] = Message::user("different");
-            }
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while manager.pending_task.is_some() {
-                    tokio::task::yield_now().await;
-                    manager.check_and_apply_compaction_with(&history);
-                }
-            })
-            .await
-            .unwrap();
-            if preview || edit {
-                assert!(manager.persisted_state().is_none());
-            } else {
-                let state = manager.persisted_state().unwrap();
-                assert_eq!(state.compacted_count, 2);
-                let restored_index: serde_json::Value =
-                    serde_json::from_str(state.hierarchy.as_ref().unwrap()).unwrap();
-                assert_eq!(restored_index["tree"]["nodes"]["n1"]["end"], 2);
-                assert!(state.summary_text.contains("[M1]"));
-                assert!(state.summary_text.contains("no push"));
-                let mut restored = CompactionManager::new();
-                restored.restore_persisted_state(&state, history.len());
-                assert_eq!(restored.active_messages(&history).len(), 2);
-            }
-        }
+    async fn default_compaction_rejects_stale_source() {
+        let mut manager = CompactionManager::new();
+        manager.compaction_config.keep_recent_turns = 2;
+        let mut history = vec![
+            Message::user(&"x".repeat(4096)),
+            Message::assistant_text("done"),
+            Message::user("next"),
+            Message::user("now"),
+        ];
+        manager.force_compact_with(&history, chat()).unwrap();
+        history[0] = Message::user("different");
+        settle(&mut manager, &history).await;
+        assert!(manager.persisted_state().is_none());
     }
 }

@@ -959,11 +959,7 @@ impl CompactionManager {
             return false;
         }
         let active = self.active_messages(all_messages);
-        let min_tail = if self.adaptive_enabled() {
-            MIN_TURNS_TO_KEEP
-        } else {
-            RECENT_TURNS_TO_KEEP
-        };
+        let min_tail = MIN_TURNS_TO_KEEP;
         match self.mode {
             CompactionMode::Reactive => {
                 let reactive_threshold = self.effective_reactive_threshold();
@@ -993,7 +989,7 @@ impl CompactionManager {
         if self.pending_task.is_some() {
             return;
         }
-        if self.adaptive_enabled() {
+        if self.has_readable_history() {
             if !self.suppress_compaction_until_new_message && self.last_compaction.is_none() {
                 if let Err(e) = self.start_adaptive(all_messages, provider, false, None) {
                     crate::logging::warn(&format!("[adaptive] {e}"));
@@ -1001,74 +997,6 @@ impl CompactionManager {
             }
             return;
         }
-        if self.staged()
-            && !self.suppress_compaction_until_new_message
-            && (self.compaction_config.strategy != "shadow"
-                || !self.should_compact_with(all_messages))
-        {
-            let _ = self.start_stage(all_messages, provider, false);
-            return;
-        }
-        if !self.should_compact_with(all_messages) {
-            return;
-        }
-
-        let active = self.active_messages(all_messages);
-
-        // Calculate cutoff within active messages.
-        // Semantic mode uses relevance scoring; other modes use recency.
-        let mut cutoff = match self.mode {
-            crate::config::CompactionMode::Semantic => self.semantic_cutoff(active),
-            _ => active.len().saturating_sub(RECENT_TURNS_TO_KEEP),
-        };
-        if cutoff == 0 {
-            return;
-        }
-
-        // Adjust cutoff to not split tool call/result pairs
-        cutoff = safe_compaction_cutoff(active, cutoff);
-        if cutoff == 0 {
-            return;
-        }
-
-        // Snapshot messages to summarize (must clone for the async task)
-        let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
-        let msg_count = messages_to_summarize.len();
-        let existing_summary = self.active_summary.clone();
-        let mode_label = self.mode_trigger_label().to_string();
-        let estimated_tokens = self.effective_token_count_with(all_messages);
-        crate::logging::info(&format!(
-            "[TIMING] compaction_start: trigger={}, active_messages={}, cutoff={}, estimated_tokens={}, has_existing_summary={}",
-            mode_label,
-            active.len(),
-            cutoff,
-            estimated_tokens,
-            existing_summary.is_some(),
-        ));
-
-        self.pending_cutoff = cutoff;
-        self.pending_trigger = Some(mode_label.clone());
-
-        // Spawn background task that notifies via Bus when done
-        self.pending_task = crate::runtime_activity::spawn(async move {
-            let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
-            let duration_ms = start.elapsed().as_millis() as u64;
-            crate::logging::info(&format!(
-                "Compaction ({}) finished in {:.2}s ({} messages summarized)",
-                mode_label,
-                duration_ms as f64 / 1000.0,
-                msg_count,
-            ));
-            crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
-            result.map(|mut result| {
-                result.duration_ms = duration_ms;
-                result.summarized_messages = msg_count;
-                result
-            })
-        });
     }
 
     /// Ensure context fits before an API call.
@@ -1084,7 +1012,7 @@ impl CompactionManager {
         provider: Arc<dyn Provider>,
     ) -> CompactionAction {
         self.refresh_context_cap();
-        if self.adaptive_enabled() {
+        if self.has_readable_history() {
             self.check_and_apply_compaction_with(all_messages);
             self.reclaim_local(all_messages);
         }
@@ -1224,66 +1152,10 @@ impl CompactionManager {
             return Err("Compaction already in progress".to_string());
         }
 
-        let active = self.active_messages(all_messages);
-
-        if self.adaptive_enabled() {
-            return self.start_adaptive(all_messages, provider, true, None);
+        if !self.has_readable_history() {
+            return Err("Encrypted history requires provider-native compaction".into());
         }
-        if self.staged() && self.compaction_config.strategy == "hierarchical" {
-            return self.start_stage(all_messages, provider, true);
-        }
-        if active.len() <= RECENT_TURNS_TO_KEEP {
-            return Err(format!(
-                "Not enough messages to compact (need more than {}, have {})",
-                RECENT_TURNS_TO_KEEP,
-                active.len()
-            ));
-        }
-
-        if self.context_usage_with(all_messages) < MANUAL_COMPACT_MIN_THRESHOLD {
-            return Err(format!(
-                "Context usage too low ({:.1}%) - nothing to compact",
-                self.context_usage_with(all_messages) * 100.0
-            ));
-        }
-
-        let mut cutoff = active.len().saturating_sub(RECENT_TURNS_TO_KEEP);
-        if cutoff == 0 {
-            return Err("No messages available to compact after keeping recent turns".to_string());
-        }
-
-        cutoff = safe_compaction_cutoff(active, cutoff);
-        if cutoff == 0 {
-            return Err("Cannot compact - would split tool call/result pairs".to_string());
-        }
-
-        let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
-        let msg_count = messages_to_summarize.len();
-        let existing_summary = self.active_summary.clone();
-
-        self.pending_cutoff = cutoff;
-        self.pending_trigger = Some("manual".to_string());
-
-        self.pending_task = crate::runtime_activity::spawn(async move {
-            let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
-            let duration_ms = start.elapsed().as_millis() as u64;
-            crate::logging::info(&format!(
-                "Compaction finished in {:.2}s ({} messages summarized)",
-                duration_ms as f64 / 1000.0,
-                msg_count,
-            ));
-            crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
-            result.map(|mut result| {
-                result.duration_ms = duration_ms;
-                result.summarized_messages = msg_count;
-                result
-            })
-        });
-
-        Ok(())
+        self.start_adaptive(all_messages, provider, true, None)
     }
 
     /// Check if background compaction is done and apply it, updating rolling
