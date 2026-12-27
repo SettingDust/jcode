@@ -94,12 +94,6 @@ pub(super) fn render_message_into(
                     line.spans.remove(0);
                 }
                 acc.line_copy_offsets[start + 1..].fill(0);
-                acc.push_blank();
-                acc.frames.push((
-                    start..acc.lines.len(),
-                    Style::default().fg(user_color()),
-                    " User",
-                ));
             }
             if !crate::session::is_attached_image_label_text(&msg.content) {
                 let ordinal = acc.anchor_prompt_ordinal;
@@ -109,13 +103,21 @@ pub(super) fn render_message_into(
                 {
                     for line in super::super::inline_image_ui::anchored_image_lines(
                         items,
-                        width,
+                        if width >= 16 { width - 6 } else { width },
                         ctx.inline_images_visible,
                         &super::super::inline_image_ui::AppExpandLevels(app),
                     ) {
                         acc.push_auto(line);
                     }
                 }
+            }
+            if width >= 16 {
+                acc.push_blank();
+                acc.frames.push((
+                    start..acc.lines.len(),
+                    Style::default().fg(user_color()),
+                    " User",
+                ));
             }
         }
         "assistant" => {

@@ -885,7 +885,11 @@ pub(super) fn draw_messages(
             }
             let rel_idx = region.abs_line_idx - scroll;
             if let Some(line) = visible_lines.get_mut(rel_idx) {
-                *line = Line::default();
+                if region.render != jcode_tui_messages::ImageRegionRender::Fit
+                    || prepared.wrapped_copy_offset(region.abs_line_idx) != Some(2)
+                {
+                    *line = Line::default();
+                }
             }
         }
     }
@@ -912,6 +916,12 @@ pub(super) fn draw_messages(
             let total_height = region.height;
             let image_end = region.end_line;
             let is_fit = region.render == jcode_tui_messages::ImageRegionRender::Fit;
+            // Framed attachments share the same two-cell gutter as their label.
+            let content_area = if is_fit && prepared.wrapped_copy_offset(abs_idx) == Some(2) {
+                Rect { x: content_area.x + 2, width: content_area.width.saturating_sub(6), ..content_area }
+            } else {
+                content_area
+            };
             // Scale fit images into the exact box layout reserved for them
             // (`region.width` cols x `region.height` rows). Fitting into the
             // full content width instead let the rounded-up row count upscale

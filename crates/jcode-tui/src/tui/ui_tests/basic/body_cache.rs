@@ -937,6 +937,33 @@ fn read_tool_call(tool_id: &str) -> crate::message::ToolCall {
 }
 
 #[test]
+fn user_attachments_stay_inside_prompt_frame() {
+    let mut image = anchored_tool_image("unused");
+    image.source = crate::session::RenderedImageSource::UserInput;
+    image.anchor = Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal: 0 });
+    for visible in [true, false] {
+        let state = TestState {
+            display_messages: vec![DisplayMessage::user("see attachment"), DisplayMessage::assistant("reply")],
+            side_pane_images: vec![image.clone()],
+            pin_images: true,
+            inline_images_visible: visible,
+            ..Default::default()
+        };
+        let body = super::prepare::prepare_body(&state, 80, false);
+        let rows = wrapped_row_texts(&body);
+        let label = rows.iter().position(|row| row.contains("shot.png")).unwrap();
+        let bottom = rows.iter().position(|row| row.contains('╰')).unwrap();
+        assert!(label < bottom && rows[bottom + 1..].iter().any(|row| row.contains("reply")));
+        if visible {
+            let region = &body.image_regions[0];
+            assert!(region.abs_line_idx > label && region.height > 0 && region.end_line <= bottom);
+            assert_eq!(body.wrapped_copy_offsets[region.abs_line_idx], 2);
+        }
+        assert!(rows[label..bottom].iter().all(|row| row.starts_with('│') && row.ends_with('│')), "{rows:?}");
+    }
+}
+
+#[test]
 fn test_prepare_body_anchors_tool_image_after_tool_message() {
     let state = TestState {
         display_messages: vec![

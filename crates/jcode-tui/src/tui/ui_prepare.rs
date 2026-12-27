@@ -2394,7 +2394,7 @@ fn wrap_framed_lines(
         }
     }
     let mut wrapped_idx = 0usize;
-    let mut frames = frames.iter().peekable();
+    let mut pending_frames = frames.iter().peekable();
 
     let mut raw_to_wrapped: Vec<usize> = Vec::with_capacity(lines.len() + 1);
 
@@ -2413,23 +2413,25 @@ fn wrap_framed_lines(
         raw_to_wrapped.push(wrapped_idx);
         let is_user_line = user_line_mask.get(orig_idx).copied().unwrap_or(false);
         let wrap_width = if is_user_line { user_width } else { full_width };
-        while frames
+        while pending_frames
             .peek()
             .is_some_and(|(range, _, _)| orig_idx >= range.end)
         {
-            frames.next();
+            pending_frames.next();
         }
-        let frame = frames
+        let frame = pending_frames
             .peek()
             .filter(|(range, _, _)| range.contains(&orig_idx));
-        let mut new_lines = markdown::wrap_line(
-            line,
-            if frame.is_some() {
+        // Image markers encode geometry, even when their text exceeds the viewport.
+        let new_lines = if super::mermaid::parse_inline_image_placeholder(&line).is_some() {
+            vec![line]
+        } else {
+            markdown::wrap_line(line, if frame.is_some() {
                 user_width.saturating_sub(4).max(1)
             } else {
                 wrap_width
-            },
-        );
+            })
+        };
         let count = new_lines.len();
         let first_copy_offset = line_copy_offsets.get(orig_idx).copied().unwrap_or(0);
         // Same invariant as `wrap_lines`: the row widths sum to the source span
@@ -2473,52 +2475,6 @@ fn wrap_framed_lines(
             }
         }
 
-        // Add the frame after wrapping so it never becomes part of the copied text.
-        if let Some((range, style, label)) = frame {
-            for (n, row) in new_lines.iter_mut().enumerate() {
-                if orig_idx == range.start || orig_idx + 1 == range.end {
-                    let (l, r) = if orig_idx == range.start {
-                        ("╭", "╮")
-                    } else {
-                        ("╰", "╯")
-                    };
-                    // Tool summaries are already width-budgeted, styled tool rows.
-                    // Keep their raw text and map only the leading border as a gutter.
-                    if orig_idx == range.start && label.is_empty() && row.width() > 0 {
-                        let fill = user_width.saturating_sub(row.width() + 5);
-                        row.spans.insert(0, Span::styled("╭─ ", *style));
-                        row.spans.push(Span::styled(format!(" {}╮", "─".repeat(fill)), *style));
-                        row.alignment = Some(ratatui::layout::Alignment::Left);
-                        wrapped_copy_offsets[wrapped_idx + n] += 3;
-                        continue;
-                    }
-                    let title = if orig_idx == range.start && !label.is_empty() {
-                        format!("─ {label} ")
-                    } else {
-                        String::new()
-                    };
-                    let title = if ui::line_display_width(&title) + 3 <= user_width {
-                        title
-                    } else {
-                        String::new()
-                    };
-                    *row = Line::styled(
-                        format!(
-                            "{l}{title}{}{r}",
-                            "─".repeat(user_width - 2 - ui::line_display_width(&title))
-                        ),
-                        *style,
-                    );
-                } else {
-                    let pad = user_width.saturating_sub(3 + row.width());
-                    row.spans.insert(0, Span::styled("│ ", *style));
-                    row.spans
-                        .push(Span::styled(format!("{}│", " ".repeat(pad)), *style));
-                    row.alignment = Some(ratatui::layout::Alignment::Left);
-                    wrapped_copy_offsets[wrapped_idx + n] += 2;
-                }
-            }
-        }
         wrapped_lines.extend(new_lines);
         wrapped_idx += count;
     }
@@ -2533,7 +2489,65 @@ fn wrap_framed_lines(
     wrapped_line_map.shrink_to_fit();
     wrapped_copy_offsets.shrink_to_fit();
 
+    // Scan before adding borders: the raster marker must own the following blank rows.
     let image_regions = compute_image_regions(&wrapped_lines);
+    // The viewport paints raster pixels separately. Keep their placeholder
+    // row blank so the same frame pass draws both sides even on a cold cache.
+    if !super::mermaid::is_video_export_mode() {
+        for region in &image_regions {
+            if region.render == jcode_tui_messages::ImageRegionRender::Fit {
+                wrapped_lines[region.abs_line_idx] = Line::default();
+            }
+        }
+    }
+    for (range, style, label) in frames {
+        let start = raw_to_wrapped[range.start];
+        let end = raw_to_wrapped[range.end];
+        for idx in start..end {
+            let row = &mut wrapped_lines[idx];
+            if idx == start || idx + 1 == end {
+                let (l, r) = if idx == start {
+                    ("╭", "╮")
+                } else {
+                    ("╰", "╯")
+                };
+                // Tool summaries are already width-budgeted, styled tool rows.
+                // Keep their raw text and map only the leading border as a gutter.
+                if idx == start && label.is_empty() && row.width() > 0 {
+                    let fill = user_width.saturating_sub(row.width() + 5);
+                    row.spans.insert(0, Span::styled("╭─ ", *style));
+                    row.spans.push(Span::styled(format!(" {}╮", "─".repeat(fill)), *style));
+                    row.alignment = Some(ratatui::layout::Alignment::Left);
+                    wrapped_copy_offsets[idx] += 3;
+                    continue;
+                }
+                let title = if idx == start && !label.is_empty() {
+                    format!("─ {label} ")
+                } else {
+                    String::new()
+                };
+                let title = if ui::line_display_width(&title) + 3 <= user_width {
+                    title
+                } else {
+                    String::new()
+                };
+                *row = Line::styled(
+                    format!(
+                        "{l}{title}{}{r}",
+                        "─".repeat(user_width - 2 - ui::line_display_width(&title))
+                    ),
+                    *style,
+                );
+            } else {
+                let pad = user_width.saturating_sub(3 + row.width());
+                row.spans.insert(0, Span::styled("│ ", *style));
+                row.spans
+                    .push(Span::styled(format!("{}│", " ".repeat(pad)), *style));
+                row.alignment = Some(ratatui::layout::Alignment::Left);
+                wrapped_copy_offsets[idx] += 2;
+            }
+        }
+    }
 
     let mut edit_tool_ranges = Vec::new();
     for (msg_idx, file_path, raw_start, raw_end, expandable) in edit_ranges {
