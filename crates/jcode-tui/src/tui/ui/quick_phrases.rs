@@ -104,7 +104,7 @@ impl QuickPhraseBar {
                 " ",
                 style
                     .fg(Color::White)
-                    .bg(blend_color(Color::Rgb(0, 0, 0), accent_color(), 0.53))
+                    .bg(accent_color())
                     .add_modifier(ratatui::style::Modifier::BOLD),
             )
         } else {

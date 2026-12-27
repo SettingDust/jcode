@@ -163,6 +163,7 @@ fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
     let hovered = terminal.backend().buffer();
     let highlight = hovered[(1, row)].bg;
     assert_ne!(highlight, original[(1, row)].bg);
+    assert_eq!(highlight, original[(1, row)].fg);
     for x in [0, 1, 3, 5] {
         assert_eq!(hovered[(x, row)].bg, highlight);
     }
