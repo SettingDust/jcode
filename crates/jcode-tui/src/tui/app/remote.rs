@@ -867,7 +867,14 @@ async fn apply_terminal_event<B: Backend>(
                 needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
             } else {
                 app.note_client_interaction();
-                app.handle_mouse_event(mouse);
+                let previous_len = app.input.len();
+                if let Some(draft) = input::dispatch_mouse_event(app, mouse) {
+                    let result = key_handling::submit_remote_enter_input(app, remote, false).await;
+                    input::finish_quick_phrase(app, draft);
+                    result?;
+                } else {
+                    note_composer_edit(app, remote, previous_len);
+                }
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -1097,7 +1104,14 @@ where
                 needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
             } else {
                 app.note_client_interaction();
-                app.handle_mouse_event(mouse);
+                if let Some(draft) = input::dispatch_mouse_event(app, mouse) {
+                    let result = handle_disconnected_key_event(
+                        app,
+                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                    );
+                    input::finish_quick_phrase(app, draft);
+                    result?;
+                }
                 needs_redraw = true;
             }
         }

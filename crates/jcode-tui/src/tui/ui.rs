@@ -2647,6 +2647,11 @@ use overflow::transcript_definitely_overflows;
 #[path = "ui/replay.rs"]
 mod replay;
 
+#[path = "ui/quick_phrases.rs"]
+mod quick_phrases;
+pub use quick_phrases::QuickPhraseBar;
+pub(crate) use quick_phrases::Action as QuickPhraseAction;
+
 fn section_rule(width: u16) -> Line<'static> {
     Line::styled("─".repeat(width as usize), Style::default().fg(dim_color()))
 }
@@ -2655,6 +2660,9 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let secondary = secondary_render_active();
     if !secondary {
         panel_image_preview::clear_regions();
+        if let Some(bar) = app.quick_phrase_bar() {
+            bar.clear();
+        }
     }
     let area = frame.area().intersection(*frame.buffer_mut().area());
     if area.width == 0 || area.height == 0 {
@@ -3487,7 +3495,19 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     if show_input_rule && chunks[6].height > blocker_height {
         let gap = chunks[6];
         let rule = Rect::new(gap.x, gap.bottom() - 1, gap.width, 1);
-        frame.render_widget(section_rule(rule.width), rule);
+        let phrases = &crate::config::config().display.quick_phrases;
+        if !secondary
+            && !phrases.is_empty()
+            && rule.width >= 10
+            && let Some(bar) = app.quick_phrase_bar()
+            && app.inline_interactive_state().is_none()
+            && app.prompt_history_search().is_none()
+            && !input_ui::command_suggestions_active(app, &app.command_suggestions())
+        {
+            bar.draw(frame, rule, phrases);
+        } else {
+            frame.render_widget(section_rule(rule.width), rule);
+        }
     }
 
     if let Some(rows) = replay_banner {

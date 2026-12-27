@@ -10,7 +10,7 @@ mod power;
 mod session;
 pub use session::{HibernationMode, SessionBackend, SessionConfig};
 pub use {
-    display::{DisplayConfig, ResumeOpenElsewhere, ResumeTimeMode},
+    display::{DisplayConfig, QuickPhrase, ResumeOpenElsewhere, ResumeTimeMode},
     menubar::MenubarConfig,
     power::PowerConfig,
 };

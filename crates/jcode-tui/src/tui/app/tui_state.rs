@@ -663,6 +663,13 @@ impl crate::tui::TuiState for App {
         )
     }
 
+    fn quick_phrase_bar(&self) -> Option<&crate::tui::ui::QuickPhraseBar> {
+        (self.pending_login.is_none()
+            && self.pending_account_input.is_none()
+            && self.pending_ssh_remote_name.is_none())
+        .then_some(&self.quick_phrases)
+    }
+
     fn input(&self) -> &str {
         &self.input
     }

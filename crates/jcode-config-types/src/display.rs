@@ -6,6 +6,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A quick phrase button and its associated input text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct QuickPhrase {
+    pub label: String,
+    pub text: String,
+}
+
 /// Display/UI configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +42,8 @@ pub struct DisplayConfig {
     pub compact_thinking: bool,
     /// Tool names excluded from automatic folding. An empty list disables exclusions.
     pub always_visible_tools: Vec<String>,
+    /// Quick phrases in display order. An empty list hides the buttons.
+    pub quick_phrases: Vec<QuickPhrase>,
     /// How to display reasoning/thinking content (off/full/current).
     /// When unset, falls back to `show_thinking` (true => full, false => off).
     #[serde(
@@ -226,6 +235,23 @@ impl Default for DisplayConfig {
             centered: false,
             show_thinking: true,
             compact_thinking: false,
+            quick_phrases: [
+                ("提交", "提交改动"),
+                ("推送", "把本地提交推送到远端"),
+                ("继续", "继续"),
+                ("确认", "确认"),
+                ("开始", "开始"),
+                ("提交推送", "提交推送"),
+                ("架构", "架构视角审查，现在方向是否正确"),
+                ("接下来", "接下来要做什么"),
+                ("审查", "审查冗余测试，验证，过度防御，设计"),
+            ]
+            .into_iter()
+            .map(|(label, text)| QuickPhrase {
+                label: label.into(),
+                text: text.into(),
+            })
+            .collect(),
             always_visible_tools: vec![
                 "write".into(),
                 "edit".into(),
@@ -397,6 +423,25 @@ mod tests {
         let missing: DisplayConfig = serde_json::from_str("{}").expect("display config");
         assert!(missing.show_thinking);
         assert_eq!(missing.reasoning_display(), ReasoningDisplayMode::Full);
+    }
+
+    #[test]
+    fn quick_phrases_default_to_nine_and_can_be_replaced_or_disabled() {
+        let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.quick_phrases.len(), 9);
+        assert_eq!(missing.quick_phrases[0].label, "提交");
+        assert_eq!(missing.quick_phrases[0].text, "提交改动");
+
+        let custom: DisplayConfig = serde_json::from_str(
+            r#"{"quick_phrases":[{"label":"检查","text":"运行测试"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(custom.quick_phrases.len(), 1);
+        assert_eq!(custom.quick_phrases[0].label, "检查");
+        assert_eq!(custom.quick_phrases[0].text, "运行测试");
+
+        let disabled: DisplayConfig = serde_json::from_str(r#"{"quick_phrases":[]}"#).unwrap();
+        assert!(disabled.quick_phrases.is_empty());
     }
 
     #[test]

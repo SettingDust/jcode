@@ -76,7 +76,10 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
 }
 
 /// Whether the command palette is active for the current composer state.
-fn command_suggestions_active(app: &dyn TuiState, suggestions: &[(String, &'static str)]) -> bool {
+pub(super) fn command_suggestions_active(
+    app: &dyn TuiState,
+    suggestions: &[(String, &'static str)],
+) -> bool {
     let mode = composer_mode(app.input(), app.is_remote_mode());
     !suggestions.is_empty()
         && matches!(mode, ComposerMode::SlashCommand | ComposerMode::Chat)

@@ -488,7 +488,10 @@ fn apply_terminal_event(
                 return Ok(app.update_tool_fold_hover(mouse.column, mouse.row));
             }
             app.note_client_interaction();
-            app.handle_mouse_event(mouse);
+            if let Some(draft) = super::input::dispatch_mouse_event(app, mouse) {
+                super::input::handle_enter(app);
+                super::input::finish_quick_phrase(app, draft);
+            }
             Ok(true)
         }
         Some(Ok(Event::Resize(_, _))) => Ok(app.should_redraw_after_resize()),

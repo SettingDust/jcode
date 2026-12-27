@@ -804,6 +804,9 @@ pub trait TuiState {
     fn login_input_is_secret(&self) -> bool {
         false
     }
+    fn quick_phrase_bar(&self) -> Option<&ui::QuickPhraseBar> {
+        None
+    }
     fn input(&self) -> &str;
     /// Whether the one-based composer image tag has a pending payload.
     /// This does not acknowledge delivery to a provider.

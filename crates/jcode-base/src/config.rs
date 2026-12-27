@@ -10,7 +10,7 @@ pub use jcode_config_types::{
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
     LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
     NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
-    NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
+    NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig, QuickPhrase,
     ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionBackend,
     SessionConfig, SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel,
     WebSearchConfig, WebSearchEngine,

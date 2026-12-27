@@ -2894,6 +2894,45 @@ pub(super) fn handle_global_control_shortcuts(
     }
 }
 
+/// Handle a mouse press before normal selection. Only a left press needs the
+/// caller's session-specific Enter path. Keep the draft isolated until it returns.
+pub(super) fn dispatch_mouse_event(
+    app: &mut App,
+    mouse: crossterm::event::MouseEvent,
+) -> Option<ComposerDraft> {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let MouseEventKind::Down(button @ (MouseButton::Left | MouseButton::Right)) = mouse.kind else {
+        app.handle_mouse_event(mouse);
+        return None;
+    };
+    let Some(hit) = crate::tui::TuiState::quick_phrase_bar(app)
+        .and_then(|bar| bar.click(mouse.column, mouse.row))
+    else {
+        app.handle_mouse_event(mouse);
+        return None;
+    };
+    let crate::tui::ui::QuickPhraseAction::Phrase(text) = hit else {
+        return None;
+    };
+    app.set_diff_pane_focus(false);
+    app.set_diagram_focus(false);
+    if button == MouseButton::Right {
+        insert_input_text(app, text);
+        return None;
+    }
+    let mut draft = ComposerDraft::default();
+    draft.swap(app);
+    app.input.push_str(text);
+    app.cursor_pos = app.input.len();
+    Some(draft)
+}
+
+pub(super) fn finish_quick_phrase(app: &mut App, mut draft: ComposerDraft) {
+    draft.swap(app);
+    app.reset_tab_completion();
+    app.sync_model_picker_preview_from_input();
+}
+
 pub(super) fn handle_enter(app: &mut App) -> bool {
     if app.intercept_login_or_chat_key() {
         return true;

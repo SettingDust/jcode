@@ -1616,6 +1616,7 @@ pub struct App {
     /// Historical todo snapshot for replay and export.
     pinned_todos_payload: Option<String>,
     /// User-expanded state for the pinned todo band's `+N more` row.
+    quick_phrases: super::ui::QuickPhraseBar,
     pinned_todos_expanded: bool,
     /// Running and terminal background tasks shown beneath the pinned todo band.
     background_task_rows: Vec<crate::tui::BackgroundTaskRow>,

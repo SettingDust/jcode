@@ -215,6 +215,9 @@ show_thinking = true
 # Keep these tools visible when folding tool calls. Set to [] to disable exclusions.
 always_visible_tools = ["write", "edit", "apply_patch"]
 
+# Omit quick_phrases for the nine built-in phrases, or set it to [] to hide them.
+# quick_phrases = [{ label = "提交", text = "提交改动" }]
+
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
