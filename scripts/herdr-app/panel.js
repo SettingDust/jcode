@@ -79,7 +79,10 @@ export default class Panel extends View {
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)
-      .overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
+      // The hover scrollbar overlays the rightmost Context actions on long entries.
+      .when(isContext, el => el.overflow_y_scroll())
+      .when(!isContext, el => el.overflow_y_scrollbar().mode('hover'))
+      .track_scroll(this.scroll);
     if (!agent) content.child(caption(t, 'Select a local Jcode tab'));
     else if (!data) content.child(caption(t, 'Waiting for Jcode session data…'));
     else if (this.kind === 'Timeline') content.child(timeline(t, data.tasks));
