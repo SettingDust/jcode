@@ -117,54 +117,6 @@ pub(super) fn clean_text(text: &str, limit: usize, depth: usize) -> String {
 }
 
 // Input and receipt budgets in Unicode characters.
-fn limits(name: &str) -> (usize, usize) {
-    match name {
-        "bash" | "shell" | "exec_command" => (4096, 8192),
-        "edit" | "write" | "apply_patch" => (8192, 4096),
-        "read" | "agentgrep" | "grep" => (2048, 6144),
-        _ => (2048, 4096),
-    }
-}
-
-pub(super) fn history(messages: &[Message]) -> Result<String> {
-    let mut records = Vec::new();
-    let mut calls = HashMap::new();
-    for (index, message) in messages.iter().enumerate() {
-        for block in &message.content {
-            let data = match block {
-                ContentBlock::Text { text, .. } => json!({"text": clean_text(text, 16384, 0)}),
-                ContentBlock::ToolUse {
-                    id, name, input, ..
-                } => {
-                    calls.insert(id, name.as_str());
-                    let limit = limits(name).0;
-                    let mut input = sanitize(input, limit, 0);
-                    let encoded = input.to_string();
-                    if encoded.chars().count() > limit + 128 {
-                        input = json!(clip(&encoded, limit));
-                    }
-                    json!({"call": scrub(name, 256), "id": scrub(id, 256), "input": input})
-                }
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    content,
-                    is_error,
-                } => {
-                    let name = calls.get(tool_use_id).copied().unwrap_or_default();
-                    json!({"result_for": scrub(tool_use_id, 256), "error": is_error,
-                        "receipt": clean_text(content, limits(name).1, 0)})
-                }
-                _ => continue,
-            };
-            records.push(
-                json!({"record": index + 1, "role": format!("{:?}", message.role), "data": data}),
-            );
-        }
-    }
-    anyhow::ensure!(!records.is_empty(), "no visible history to summarize");
-    Ok(serde_json::to_string(&records)?)
-}
-
 fn arguments(name: &str, input: &Value) -> String {
     let fields: &[&str] = match name {
         "bash" | "shell" | "exec_command" => &["command", "cmd", "cwd", "workdir", "run_in_background"],
@@ -381,19 +333,11 @@ mod tests {
             r#"{"error":"failed","headers":{"Authorization":"LEAK"}}"#,
             true,
         );
-        let raw = history(&[call, result]).unwrap();
+        let raw = compact(&[call, result]).unwrap();
         assert!(!raw.contains("LEAK"));
-        let records: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(records[0]["data"]["call"], "bash");
-        assert!(
-            records[0]["data"]["input"]["command"]
-                .as_str()
-                .unwrap()
-                .contains("deploy")
-        );
-        assert_eq!(records[1]["record"], 2);
-        assert_eq!(records[1]["data"]["result_for"], "id");
-        assert_eq!(records[1]["data"]["error"], true);
+        assert!(raw.starts_with("TC m1 id bash "));
+        assert!(raw.contains("deploy"));
+        assert!(raw.contains("TC m2 id bash → error "));
         assert!(raw.contains("failed"));
     }
 
