@@ -35,7 +35,7 @@ pub(super) struct Metadata {
     open_tasks: Vec<String>,
     user_observations: Vec<String>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Digest {
     pub layers: [String; 4],
     pub meta: Metadata,

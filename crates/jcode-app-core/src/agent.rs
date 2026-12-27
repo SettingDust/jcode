@@ -878,6 +878,8 @@ impl Agent {
             let compaction = self.registry.compaction();
             match compaction.try_write() {
                 Ok(mut manager) => {
+                    manager.set_calibration_model(&self.provider.model());
+                    manager.set_preview_session(&self.session.id);
                     let discarded_oversized_native =
                         manager.discard_oversized_openai_native_compaction();
                     let messages = {

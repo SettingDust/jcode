@@ -5,6 +5,8 @@ use std::time::Duration;
 
 #[path = "adaptive.rs"]
 mod adaptive;
+#[path = "preview_store.rs"]
+mod preview_store;
 pub(super) use adaptive::Receipts;
 type Layers = tiers::Digest;
 type Key = [u8; 32];
@@ -39,6 +41,8 @@ struct Index {
     legacy: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reduced: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    distant: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     snapshot: String,
     tree: tree::Tree,
@@ -68,6 +72,20 @@ pub(super) fn sections(text: &str) -> Vec<ContentBlock> {
     parts
 }
 impl CompactionManager {
+    pub(super) fn preview_pending(&self) -> bool {
+        self.stage.pending.is_some_and(|(_, _, preview)| preview)
+    }
+    pub(super) fn cancel_preview(&mut self) {
+        if self.stage.pending.is_some_and(|(_, _, preview)| preview) {
+            if let Some(handle) = self.pending_task.take() {
+                handle.abort();
+            }
+            self.stage.pending = None;
+            self.pending_cutoff = 0;
+            self.pending_trigger = None;
+        }
+    }
+
     pub(super) fn discard_stage(&mut self, all: &[Message], result: &CompactionResult) -> bool {
         if let Some((end, key)) = self.stage.rebuild.take() {
             self.stage = Stage::default();

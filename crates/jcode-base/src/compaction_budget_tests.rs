@@ -39,6 +39,9 @@ fn proactive_floor_accepts_tokens_or_percentage() {
 
     manager.compaction_config.proactive_floor_tokens = 150_000;
     manager.set_budget(200_000);
+    // A changed model window invalidates the previous growth series.
+    assert!(manager.token_history.is_empty());
+    manager.token_history = [50_000, 70_000, 79_999].into_iter().collect();
     manager.update_observed_input_tokens(79_999);
     assert!(manager.anti_signals_block(&[]));
     manager.update_observed_input_tokens(80_000);

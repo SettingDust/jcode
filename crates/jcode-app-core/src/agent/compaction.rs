@@ -131,6 +131,7 @@ impl Agent {
 
         match compaction.try_write() {
             Ok(mut manager) => {
+                manager.set_preview_session(&self.session.id);
                 let stats = manager.stats_with(&messages);
                 let status_msg = format!(
                     "**Context Status:**\n\

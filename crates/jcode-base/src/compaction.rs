@@ -73,6 +73,7 @@ struct HardThresholdWait {
 
 #[path = "compaction/active_char_estimate.rs"]
 mod active_char_estimate;
+mod calibration;
 use active_char_estimate::ActiveCharEstimate;
 mod image_history;
 pub use image_history::compact_request_images;
@@ -86,6 +87,7 @@ pub use image_history::compact_request_images;
 pub struct CompactionManager {
     stage: hierarchy::Stage,
     receipts: hierarchy::Receipts,
+    schedule: scheduler::Schedule,
     index: Option<String>,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
@@ -131,6 +133,10 @@ pub struct CompactionManager {
     /// Provider-reported input token usage from the latest request.
     /// Used to trigger compaction with real token counts instead of only heuristics.
     observed_input_tokens: Option<u64>,
+    /// Message estimate paired with this report on its first read.
+    observed_payload: std::sync::OnceLock<usize>,
+    request_estimate: Option<usize>,
+    calibration_model: Option<String>,
 
     /// Learned `observed / char-estimate` ratio (f32 bits, 0 = unset).
     /// The chars/4 heuristic undercounts code, JSON and tool schemas, which made
@@ -186,6 +192,7 @@ impl CompactionManager {
             active_chars: ActiveCharEstimate::default(),
             stage: Default::default(),
             receipts: Default::default(),
+            schedule: Default::default(),
             index: None,
             pending_task: None,
             pending_trigger: None,
@@ -196,6 +203,9 @@ impl CompactionManager {
             model_token_budget: DEFAULT_TOKEN_BUDGET,
             context_cap_override: None,
             observed_input_tokens: None,
+            observed_payload: Default::default(),
+            request_estimate: None,
+            calibration_model: None,
             estimate_calibration: std::sync::atomic::AtomicU32::new(0),
             last_compaction: None,
             mode,
@@ -223,6 +233,9 @@ impl CompactionManager {
 
     /// Update the token budget (e.g., when model changes)
     pub fn set_budget(&mut self, budget: usize) {
+        if self.model_token_budget != budget {
+            self.reset_token_measurements();
+        }
         self.model_token_budget = budget;
         self.refresh_context_cap();
     }
@@ -236,6 +249,7 @@ impl CompactionManager {
             Some(trimmed.to_string())
         };
         if self.active_provider != next {
+            self.reset_token_measurements();
             self.active_provider = next;
         }
         self.refresh_context_cap();
@@ -244,13 +258,12 @@ impl CompactionManager {
     /// Convenience helper to update both token budget and active provider together.
     pub fn set_budget_for_provider(&mut self, budget: usize, provider: &str) {
         let trimmed = provider.trim();
-        self.active_provider = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-        self.model_token_budget = budget;
-        self.refresh_context_cap();
+        let next = (!trimmed.is_empty()).then_some(trimmed);
+        if self.active_provider.as_deref() != next {
+            self.reset_token_measurements();
+            self.active_provider = next.map(str::to_owned);
+        }
+        self.set_budget(budget);
     }
 
     pub fn active_provider(&self) -> Option<&str> {
@@ -385,12 +398,14 @@ impl CompactionManager {
         total_messages: usize,
     ) {
         self.stage = Default::default();
-        self.pending_task = None;
+        self.schedule = Default::default();
+        if let Some(handle) = self.pending_task.take() {
+            handle.abort();
+        }
         self.pending_trigger = None;
         self.pending_cutoff = 0;
-        self.observed_input_tokens = None;
+        self.reset_token_measurements();
         self.last_compaction = None;
-        self.token_history.clear();
         self.turns_since_last_compact = 0;
         self.embedding_history.clear();
         self.semantic_embed_cache.clear();
@@ -499,7 +514,7 @@ impl CompactionManager {
             summary.text.push_str("\n\n");
             summary.text.push_str(&fallback);
         }
-        self.observed_input_tokens = None;
+        self.clear_observed_input_tokens();
         true
     }
 
@@ -544,7 +559,7 @@ impl CompactionManager {
         let cfg = &self.compaction_config;
 
         // 1. Already compacting — never double-trigger.
-        if self.pending_task.is_some() {
+        if self.pending_task.is_some() && !self.preview_pending() {
             return true;
         }
 
@@ -865,6 +880,10 @@ impl CompactionManager {
     /// Get current token estimate using the caller's message list
     pub fn token_estimate_with(&self, all_messages: &[Message]) -> usize {
         let raw = self.raw_token_estimate_with(all_messages);
+        if self.compaction_config.strategy == "adaptive" {
+            let overhead = estimate_compaction_tokens(None, 0, self.token_budget);
+            return overhead.saturating_add(self.scale_payload(raw.saturating_sub(overhead)));
+        }
         (raw as f64 * self.estimate_calibration() as f64) as usize
     }
 
@@ -902,12 +921,20 @@ impl CompactionManager {
 
     /// Store provider-reported input token usage for compaction decisions.
     pub fn update_observed_input_tokens(&mut self, tokens: u64) {
+        self.observed_payload.take();
         self.observed_input_tokens = Some(tokens);
+        if let Some(raw) = self.request_estimate.take() {
+            if tokens > 0 && self.adaptive_enabled() {
+                let _ =
+                    self.adaptive_token_count(raw, usize::try_from(tokens).unwrap_or(usize::MAX));
+            }
+        }
     }
 
     /// The active transcript no longer has a provider measurement. Keep the
     /// estimator and its calibration, but do not use the old prompt as a floor.
     pub fn clear_observed_input_tokens(&mut self) {
+        self.request_estimate = None;
         self.observed_input_tokens = None;
     }
 
@@ -915,10 +942,13 @@ impl CompactionManager {
     pub fn effective_token_count_with(&self, all_messages: &[Message]) -> usize {
         let observed = self
             .observed_input_tokens
-            .and_then(|tokens| usize::try_from(tokens).ok())
+            .map(|tokens| usize::try_from(tokens).unwrap_or(usize::MAX))
             .unwrap_or(0);
         if observed > 0 {
             let raw = self.raw_token_estimate_with(all_messages);
+            if self.compaction_config.strategy == "adaptive" {
+                return self.adaptive_token_count(raw, observed);
+            }
             self.learn_estimate_calibration(raw, observed);
             return raw.max(observed);
         }
@@ -930,7 +960,7 @@ impl CompactionManager {
         let estimate = self.token_estimate();
         let observed = self
             .observed_input_tokens
-            .and_then(|tokens| usize::try_from(tokens).ok())
+            .map(|tokens| usize::try_from(tokens).unwrap_or(usize::MAX))
             .unwrap_or(0);
         estimate.max(observed)
     }
@@ -959,12 +989,16 @@ impl CompactionManager {
             return false;
         }
         let active = self.active_messages(all_messages);
-        let min_tail = MIN_TURNS_TO_KEEP;
+        let min_tail = if self.adaptive_enabled() {
+            MIN_TURNS_TO_KEEP
+        } else {
+            RECENT_TURNS_TO_KEEP
+        };
         match self.mode {
             CompactionMode::Reactive => {
                 let reactive_threshold = self.effective_reactive_threshold();
                 let reactive_threshold_tokens = self.effective_reactive_threshold_tokens();
-                self.pending_task.is_none()
+                (self.pending_task.is_none() || self.preview_pending())
                     && (self.context_usage_with(all_messages) >= reactive_threshold
                         || (reactive_threshold_tokens > 0
                             && self.effective_token_count_with(all_messages)
@@ -986,16 +1020,25 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) {
-        if self.pending_task.is_some() {
+        if self.preview_pending() && self.should_compact_with(all_messages) {
+            self.cancel_preview();
+        }
+        if self.pending_task.is_some()
+            || self.suppress_compaction_until_new_message
+            || self.last_compaction.is_some()
+        {
             return;
         }
-        if self.has_readable_history() {
-            if !self.suppress_compaction_until_new_message && self.last_compaction.is_none() {
-                if let Err(e) = self.start_adaptive(all_messages, provider, false, None) {
-                    crate::logging::warn(&format!("[adaptive] {e}"));
-                }
+        if self.adaptive_enabled()
+            || (self.compaction_config.strategy == "shadow"
+                && self.has_readable_history()
+                && !self.should_compact_with(all_messages))
+        {
+            if let Err(e) = self.start_adaptive(all_messages, provider, false, None) {
+                crate::logging::warn(&format!("[adaptive] {e}"));
             }
-            return;
+        } else if self.compaction_config.strategy != "adaptive" {
+            self.maybe_legacy(all_messages, provider);
         }
     }
 
@@ -1012,8 +1055,15 @@ impl CompactionManager {
         provider: Arc<dyn Provider>,
     ) -> CompactionAction {
         self.refresh_context_cap();
-        if self.has_readable_history() {
-            self.check_and_apply_compaction_with(all_messages);
+        self.check_and_apply_compaction_with(all_messages);
+        if self.compaction_config.strategy == "shadow"
+            && self.preview_pending()
+            && self.should_compact_with(all_messages)
+        {
+            self.cancel_preview();
+        }
+        if self.adaptive_enabled() {
+            self.begin_cache_pass(all_messages);
             self.reclaim_local(all_messages);
         }
         // If we're already critically full, hard-compact synchronously *before*
@@ -1148,10 +1198,14 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) -> Result<(), String> {
+        self.cancel_preview();
         if self.pending_task.is_some() {
             return Err("Compaction already in progress".to_string());
         }
 
+        if self.compaction_config.strategy != "adaptive" {
+            return self.manual_legacy(all_messages, provider);
+        }
         if !self.has_readable_history() {
             return Err("Encrypted history requires provider-native compaction".into());
         }
@@ -1233,7 +1287,7 @@ impl CompactionManager {
                 // Store summary
                 self.active_summary = Some(summary);
                 self.discard_oversized_openai_native_compaction();
-                self.observed_input_tokens = None;
+                self.clear_observed_input_tokens();
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;
                 self.last_compaction = Some(CompactionEvent {
                     trigger: trigger.clone(),
@@ -1313,6 +1367,9 @@ impl CompactionManager {
     pub fn messages_for_api_with(&mut self, all_messages: &[Message]) -> Vec<Message> {
         let mut messages = self.messages_for_continuation_with(all_messages);
         self.project_receipts(&mut messages, all_messages);
+        if self.adaptive_enabled() {
+            self.request_estimate = Some(self.raw_token_estimate_with(all_messages));
+        }
         compact_request_images(&mut messages);
         messages
     }
@@ -1569,7 +1626,7 @@ impl CompactionManager {
         self.index = None;
         self.receipts = Default::default();
         self.active_summary = Some(summary);
-        self.observed_input_tokens = None;
+        self.clear_observed_input_tokens();
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
         self.last_compaction = Some(CompactionEvent {
             trigger: "hard_compact".to_string(),
@@ -1615,7 +1672,7 @@ impl CompactionManager {
         );
 
         if truncated > 0 {
-            self.observed_input_tokens = None;
+            self.clear_observed_input_tokens();
             self.active_chars.invalidate();
         }
         truncated
@@ -1710,8 +1767,10 @@ impl Default for CompactionManager {
 
 mod evidence;
 mod hierarchy;
+mod legacy;
 mod reduction;
 mod route;
+mod scheduler;
 #[path = "compaction/summary_generation.rs"]
 mod summary_generation;
 mod tiers;

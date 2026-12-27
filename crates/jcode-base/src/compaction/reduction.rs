@@ -385,4 +385,21 @@ mod tests {
         duplicate.push(Message::tool_result("a", "two", false));
         assert!(recoverable_tool_tags(&duplicate).is_empty());
     }
+
+    #[test]
+    fn adaptive_distant_requires_two_eligible_passes() {
+        let mut source = history(&"x".repeat(AUTO_CHARS));
+        source.extend([Message::user("two"), Message::user("three")]);
+        let mut m = super::super::CompactionManager::new().with_budget(100000);
+        m.update_observed_input_tokens(86000);
+        m.begin_cache_pass(&source);
+        m.reclaim_local(&source);
+        assert!(m.persisted_state().is_none());
+        m.begin_cache_pass(&source);
+        m.reclaim_local(&source);
+        assert!(m.persisted_state().is_some());
+        assert!(
+            matches!(&m.messages_for_api_with(&source)[2].content[0],ContentBlock::ToolResult{content,..} if content.starts_with(PREFIX))
+        );
+    }
 }

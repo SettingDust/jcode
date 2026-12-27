@@ -6,18 +6,22 @@ use crate::config::CompactionConfig;
 #[derive(Default)]
 pub(in super::super) struct Receipts {
     published: Vec<String>,
-    queue: Vec<String>,
+    pub(in super::super) queue: Vec<String>,
 }
 
 fn capacity(window: usize) -> usize {
     // Leave bounded room for the next generation and estimate drift.
     window.saturating_sub((window / 12).min(22000))
 }
-fn history_budget(cfg: &CompactionConfig, window: usize, tail: usize) -> usize {
+fn history_budget(
+    manager: &CompactionManager,
+    cfg: &CompactionConfig,
+    window: usize,
+    tail: usize,
+) -> usize {
     let target = (capacity(window) as f32 * cfg.target_ratio) as usize;
-    target
-        .saturating_sub(SYSTEM_OVERHEAD_TOKENS.min(window / 4))
-        .saturating_mul(CHARS_PER_TOKEN)
+    manager
+        .calibrated_char_budget(target.saturating_sub(SYSTEM_OVERHEAD_TOKENS.min(window / 4)))
         .saturating_sub(tail)
 }
 impl Index {
@@ -87,19 +91,24 @@ impl CompactionManager {
                     .unwrap_or_default(),
                 tree: Default::default(),
                 reduced: vec![],
+                distant: vec![],
                 snapshot: String::new(),
             })
     }
     pub(in super::super) fn restore_receipts(&mut self) {
         self.receipts.published =
-            if self.has_readable_history() && self.compaction_config.adaptive.tool_reduction {
-                self.adaptive_index().reduced
+            if self.adaptive_enabled() && self.compaction_config.adaptive.tool_reduction {
+                {
+                    let i = self.adaptive_index();
+                    self.schedule.bookmark = i.distant;
+                    i.reduced
+                }
             } else {
                 vec![]
             };
     }
     pub fn queue_reduction(&mut self, tags: Vec<String>) -> usize {
-        if !self.has_readable_history()
+        if !self.adaptive_enabled()
             || !self.compaction_config.adaptive.agent_reduction
             || !self.compaction_config.adaptive.tool_reduction
         {
@@ -115,7 +124,7 @@ impl CompactionManager {
         r.queue.len() - before
     }
     pub fn reduction_status(&self) -> String {
-        if !self.has_readable_history() || !self.compaction_config.adaptive.tool_reduction {
+        if !self.adaptive_enabled() || !self.compaction_config.adaptive.tool_reduction {
             return "Tool reduction disabled".into();
         }
         format!(
@@ -156,20 +165,28 @@ impl CompactionManager {
             return;
         }
         let policy = &self.compaction_config.adaptive;
-        let pressure = self.should_compact_with(all)
-            || self.hard_context_usage_with(all) >= CRITICAL_THRESHOLD;
+        use scheduler::Pass;
+        let pressure = matches!(
+            self.schedule.pass,
+            Pass::Execute | Pass::Force | Pass::Emergency
+        ) || self.should_compact_with(all);
         let queued = !self.receipts.queue.is_empty();
-        if !pressure
-            && (!queued
-                || policy.cache_aware && self.context_usage_with(all) < policy.prepare_threshold)
-        {
+        if !pressure && (!queued || (policy.cache_aware && self.schedule.pass != Pass::Tools)) {
             return;
         }
         let active = self.active_messages(all);
         let mut tags = self.receipts.published.clone();
         if policy.tool_reduction {
             if pressure {
-                tags.extend(reduction::plan(active, self.compacted_count, &[]));
+                let window = self.calibrated_char_budget(self.token_budget) / CHARS_PER_TOKEN;
+                let now = reduction::distant(active, window);
+                if self.schedule.pass == Pass::Emergency {
+                    tags.extend(reduction::plan(active, self.compacted_count, &[]));
+                } else {
+                    let old: std::collections::HashSet<_> = self.schedule.bookmark.iter().collect();
+                    tags.extend(now.iter().filter(|tag| old.contains(tag)).cloned());
+                }
+                self.schedule.bookmark = now;
             }
             if queued {
                 tags.extend(reduction::plan(
@@ -196,7 +213,12 @@ impl CompactionManager {
             && index.tree.len() > 0
             && before.saturating_sub(net / CHARS_PER_TOKEN) > capacity(self.token_budget) * 3 / 5
         {
-            let limit = history_budget(&self.compaction_config, self.token_budget, chars(&tail));
+            let limit = history_budget(
+                self,
+                &self.compaction_config,
+                self.token_budget,
+                chars(&tail),
+            );
             let next = index.project(&self.compaction_config, limit, true);
             if next.chars().count() < old.chars().count() {
                 text = next;
@@ -207,6 +229,7 @@ impl CompactionManager {
         if net == 0 && text == old {
             return;
         }
+        index.distant = self.schedule.bookmark.clone();
         index.reduced = tags;
         let Ok(raw) = serde_json::to_string(&index) else {
             return;
@@ -222,7 +245,7 @@ impl CompactionManager {
             covers_up_to_turn: self.compacted_count,
             original_turn_count: self.compacted_count,
         });
-        self.observed_input_tokens = None;
+        self.clear_observed_input_tokens();
         let after = self.effective_token_count_with(all);
         self.last_compaction = Some(CompactionEvent {
             trigger: "adaptive-reclaim".into(),
@@ -242,7 +265,7 @@ impl CompactionManager {
         provider: Arc<dyn Provider>,
         range: Option<(usize, usize)>,
     ) -> Result<(), String> {
-        if !self.has_readable_history() {
+        if !self.adaptive_enabled() {
             return Err("Rebuild requires readable history".into());
         }
         let (from, to) = range.unwrap_or((1, self.compacted_count));
@@ -284,7 +307,20 @@ impl CompactionManager {
             return Err("Compaction already in progress".into());
         }
         let cfg = self.compaction_config.clone();
-        let preview = !manual && !self.should_compact_with(all);
+        let shadow = cfg.strategy == "shadow";
+        if !manual && self.schedule.pass == scheduler::Pass::Tools {
+            return Ok(());
+        }
+        let preview = shadow
+            || (!manual
+                && self.schedule.pass == scheduler::Pass::Defer
+                && !self.should_compact_with(all));
+        let _ = self.effective_token_count_with(all);
+        let scope = if cfg.adaptive.persist_previews && rebuild.is_none() {
+            self.schedule.scope.clone()
+        } else {
+            None
+        };
         if !manual
             && (self.stage.retry.is_some_and(|t| Instant::now() < t)
                 || preview
@@ -335,14 +371,23 @@ impl CompactionManager {
         let covered = offset + advance;
         let mut tail = active[advance..].to_vec();
         let remaining = recoverable_tool_tags(&tail);
+        index.distant = self
+            .schedule
+            .bookmark
+            .iter()
+            .filter(|t| remaining.iter().any(|(tag, _)| tag == *t))
+            .cloned()
+            .collect();
         index
             .reduced
             .retain(|t| remaining.iter().any(|(tag, _)| tag == t));
         reduction::apply(&mut tail, covered, &index.reduced);
-        let limit = history_budget(&cfg, self.token_budget, chars(&tail));
+        let limit = history_budget(self, &cfg, self.token_budget, chars(&tail));
         let cache = self.stage.adaptive_cache.clone();
         let label = if rebuild.is_some() {
             "adaptive-rebuild"
+        } else if shadow {
+            "shadow-preview"
         } else if preview {
             "adaptive-preview"
         } else if manual {
@@ -386,8 +431,18 @@ impl CompactionManager {
                     let references = target.references();
                     let block = &source[r.clone()];
                     let mut key = Sha256::new();
-                    key.update(b"adaptive-1");
-                    key.update(fingerprint(block)?);
+                    key.update(b"adaptive-2");
+                    // Provider timestamps and elapsed tool times can change after session replay.
+                    for m in block {
+                        serde_json::to_writer(&mut key, &(&m.role, &m.content))?;
+                    }
+                    key.update(model.runtime_display_name().as_bytes());
+                    key.update(format!(
+                        "{:?}:{:?}",
+                        model.serving_provider(),
+                        model.credential_mode()
+                    ));
+                    key.update(model.context_window().to_le_bytes());
                     key.update(references.as_bytes());
                     key.update(format!(
                         "{}:{}:{:?}",
@@ -399,12 +454,27 @@ impl CompactionManager {
                     let hit = if rebuild.is_some() {
                         None
                     } else {
-                        cache.lock().unwrap().get(&key).cloned()
+                        let memory = cache.lock().unwrap().get(&key).cloned();
+                        memory.or_else(|| {
+                            scope
+                                .as_deref()
+                                .and_then(|id| preview_store::load(id, &key))
+                                .filter(|units| {
+                                    let cuts = hierarchical_ranges(block, 0, 0);
+                                    units.last().is_some_and(|(end, _)| *end == block.len())
+                                        && units.iter().all(|(stop, _)| {
+                                            cuts.iter().any(|cut| cut.end == *stop)
+                                        })
+                                })
+                        })
                     };
                     let units = if let Some(hit) = hit {
                         hit
                     } else {
                         let units = tiers::adaptive(model.clone(), block, &references).await?;
+                        if let Some(id) = scope.as_deref() {
+                            preview_store::save(id, &key, &units);
+                        }
                         if rebuild.is_none() {
                             let mut map = cache.lock().unwrap();
                             if map.len() >= 256 {

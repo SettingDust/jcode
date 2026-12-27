@@ -77,9 +77,13 @@ mod tests {
         }
         async fn complete_simple_with_usage(
             &self,
-            prompt: &str,
+            _prompt: &str,
             instruction: &str,
         ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+            anyhow::ensure!(
+                std::env::var("JCODE_TEST_PREVIEW_REPLAY").as_deref() != Ok("read"),
+                "offline"
+            );
             if self.model() == "retry" && !instruction.contains("Previous output invalid") {
                 return Ok(("{}".into(), Default::default()));
             }
@@ -224,5 +228,82 @@ mod tests {
         history[0] = Message::user("different");
         settle(&mut manager, &history).await;
         assert!(manager.persisted_state().is_none());
+    }
+
+    #[tokio::test]
+    async fn adaptive_preview_cross_process() {
+        let Ok(phase) = std::env::var("JCODE_TEST_PREVIEW_REPLAY") else {
+            let home = tempfile::tempdir().unwrap();
+            for step in ["write", "read"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "compaction::route::tests::adaptive_preview_cross_process",
+                        "--nocapture",
+                    ])
+                    .env("JCODE_TEST_PREVIEW_REPLAY", step)
+                    .env("JCODE_HOME", home.path())
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{step}: {output:?}"
+                );
+                assert!(
+                    home.path()
+                        .join("cache/compaction-previews")
+                        .read_dir()
+                        .unwrap()
+                        .next()
+                        .is_some()
+                );
+            }
+            return;
+        };
+        let mut m = CompactionManager::new().with_budget(100_000);
+        m.set_preview_session("durable");
+        m.compaction_config.chunk_tokens = 512;
+        let h = vec![
+            Message::user(&"x".repeat(4096)),
+            Message::assistant_text("done"),
+            Message::user("next"),
+            Message::user("now"),
+        ];
+        m.update_observed_input_tokens(55000);
+        m.start_adaptive(&h, chat(), phase == "read", None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(m.compacted_count, if phase == "read" { 2 } else { 0 });
+        if phase == "read" {
+            let mut other = CompactionManager::new();
+            other.set_preview_session("different");
+            other.compaction_config.chunk_tokens = 512;
+            other.force_compact_with(&h, chat()).unwrap();
+            settle(&mut other, &h).await;
+            assert!(other.persisted_state().is_none());
+        }
+    }
+    #[tokio::test]
+    async fn legacy_and_shadow_publish_plain_summaries_only() {
+        for strategy in ["legacy", "shadow"] {
+            let mut m = CompactionManager::new().with_budget(100_000);
+            m.compaction_config.strategy = strategy.into();
+            m.compaction_config.chunk_tokens = 512;
+            let h = vec![Message::user(&"x".repeat(2100)); 16];
+            m.update_observed_input_tokens(55000);
+            m.maybe_start_compaction_with(&h, chat());
+            assert_eq!(
+                m.pending_trigger.as_deref(),
+                (strategy == "shadow").then_some("shadow-preview")
+            );
+            settle(&mut m, &h).await;
+            assert!(m.persisted_state().is_none());
+            m.update_observed_input_tokens(85000);
+            m.maybe_start_compaction_with(&h, chat());
+            settle(&mut m, &h).await;
+            let state = m.persisted_state().expect("live legacy summary");
+            assert!(state.hierarchy.is_none());
+            assert_eq!(m.active_messages(&h).len(), RECENT_TURNS_TO_KEEP);
+        }
     }
 }

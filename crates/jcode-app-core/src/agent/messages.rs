@@ -200,6 +200,9 @@ impl Agent {
             usage.counters.prompt(&usage.provider).map(|p| p.context()),
         )
         .await;
+        if self.provider.uses_jcode_compaction() && !usage.mirror {
+            self.registry.compaction().write().await.observe_cache_read(usage.counters.cache_read_input_tokens);
+        }
         if let Some(context) = usage.prompt_tokens {
             crate::session_telemetry::save_context(
                 &self.session,
