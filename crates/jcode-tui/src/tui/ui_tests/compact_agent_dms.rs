@@ -155,6 +155,7 @@ fn consecutive_dms_keep_each_body_on_append_and_edit() {
         text.contains("first note") && text.contains("second note"),
         "{text}"
     );
+    assert_eq!(text.matches(" Agent").count(), 2, "{text}");
     let before = after.clone();
     after[2] = dm("cow", "updated note");
     let body = assert_dm_rebuild_matches_full(before, after, 100);

@@ -94,6 +94,8 @@ pub(super) fn render_message_into(
                     line.spans.remove(0);
                 }
                 acc.line_copy_offsets[start + 1..].fill(0);
+                acc.push_blank();
+                acc.frames.push((start..acc.lines.len(), Style::default().fg(user_color()), " User"));
             }
             if !crate::session::is_attached_image_label_text(&msg.content) {
                 let ordinal = acc.anchor_prompt_ordinal;
@@ -101,23 +103,31 @@ pub(super) fn render_message_into(
                 if let (Some(app), Some(items)) =
                     (ctx.app, ctx.anchored_images.by_prompt.get(&ordinal))
                 {
-                    for line in super::super::inline_image_ui::anchored_image_lines(
-                        items,
-                        if width >= 16 { width - 6 } else { width },
-                        ctx.inline_images_visible,
-                        &super::super::inline_image_ui::AppExpandLevels(app),
-                    ) {
-                        acc.push_auto(line);
+                    for item in items {
+                        let framed = width >= 20;
+                        let mut rows = super::super::inline_image_ui::anchored_image_lines(
+                            std::slice::from_ref(item),
+                            if framed { width - 7 } else { width },
+                            ctx.inline_images_visible,
+                            &super::super::inline_image_ui::AppExpandLevels(app),
+                        ).into_iter();
+                        // Replace the outer spacers with the label as title and a bottom edge.
+                        let start = acc.lines.len();
+                        if framed {
+                            rows.next();
+                            if rows.as_slice().last().is_some_and(|line| line.width() == 0) {
+                                rows.next_back();
+                            }
+                        }
+                        for line in rows {
+                            acc.push_auto(line);
+                        }
+                        if framed {
+                            acc.push_blank();
+                            acc.frames.push((start..acc.lines.len(), Style::default().fg(dim_color()), ""));
+                        }
                     }
                 }
-            }
-            if width >= 16 {
-                acc.push_blank();
-                acc.frames.push((
-                    start..acc.lines.len(),
-                    Style::default().fg(user_color()),
-                    " User",
-                ));
             }
         }
         "assistant" => {
@@ -370,11 +380,7 @@ pub(super) fn render_message_into(
             let start = acc.lines.len();
             let framed = width >= 16
                 && !cached.is_empty()
-                && !msg
-                    .title
-                    .as_deref()
-                    .is_some_and(|title| title.starts_with("DM from "))
-                && !msg.content.contains("[image:");
+                && (!msg.content.contains("[image:") || msg.title.as_deref().is_some_and(|t| t.starts_with("DM from ")));
             if framed {
                 acc.push_blank();
             }

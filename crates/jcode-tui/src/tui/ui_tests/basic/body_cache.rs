@@ -937,14 +937,16 @@ fn read_tool_call(tool_id: &str) -> crate::message::ToolCall {
 }
 
 #[test]
-fn user_attachments_stay_inside_prompt_frame() {
+fn user_attachments_have_independent_image_frames() {
     let mut image = anchored_tool_image("unused");
     image.source = crate::session::RenderedImageSource::UserInput;
     image.anchor = Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal: 0 });
+    let mut second = image.clone();
+    second.label = Some("second.png".into());
     for visible in [true, false] {
         let state = TestState {
             display_messages: vec![DisplayMessage::user("see attachment"), DisplayMessage::assistant("reply")],
-            side_pane_images: vec![image.clone()],
+            side_pane_images: vec![image.clone(), second.clone()],
             pin_images: true,
             inline_images_visible: visible,
             ..Default::default()
@@ -953,13 +955,18 @@ fn user_attachments_stay_inside_prompt_frame() {
         let rows = wrapped_row_texts(&body);
         let label = rows.iter().position(|row| row.contains("shot.png")).unwrap();
         let bottom = rows.iter().position(|row| row.contains('╰')).unwrap();
+        assert!(bottom < label && rows[label].starts_with("╭─") && rows[label].contains("1×1"), "{rows:?}");
+        let second_label = rows.iter().position(|row| row.contains("second.png")).unwrap();
+        assert!(rows[second_label].starts_with("╭─") && rows[second_label - 1].starts_with('╰'));
+        let bottom = rows.iter().rposition(|row| row.contains('╰')).unwrap();
         assert!(label < bottom && rows[bottom + 1..].iter().any(|row| row.contains("reply")));
         if visible {
+            assert_eq!(body.image_regions.len(), 2);
             let region = &body.image_regions[0];
-            assert!(region.abs_line_idx > label && region.height > 0 && region.end_line <= bottom);
+            assert!(region.abs_line_idx > label && region.height > 0 && region.end_line < second_label);
             assert_eq!(body.wrapped_copy_offsets[region.abs_line_idx], 2);
         }
-        assert!(rows[label..bottom].iter().all(|row| row.starts_with('│') && row.ends_with('│')), "{rows:?}");
+        assert!(rows[label + 1..second_label - 1].iter().all(|row| row.starts_with('│') && row.ends_with('│')), "{rows:?}");
     }
 }
 
