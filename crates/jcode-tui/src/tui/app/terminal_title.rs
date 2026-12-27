@@ -99,7 +99,39 @@ impl HerdrTodos {
     }
 }
 
+fn core_label(name: &str, task: Option<&str>) -> String {
+    let label = crate::process_title::terminal_session_label(name, None);
+    let task = task.unwrap_or_default().trim();
+    let text = if task.is_empty() || task.eq_ignore_ascii_case(name) {
+        label
+    } else {
+        format!("{label} · {task}")
+    };
+    crate::process_title::terminal_window_title(
+        crate::id::session_icon(name),
+        Some(&text),
+        None,
+        false,
+    )
+}
+
 impl App {
+    fn herdr_display_title<'a>(&'a self, title: &'a TerminalTitleState, id: &'a str) -> &'a str {
+        let summary = title.herdr_todos.as_ref().filter(|t| t.id == id);
+        self.session
+            .custom_title
+            .as_deref()
+            .or_else(|| summary.and_then(|t| t.title.as_deref()))
+            .or_else(|| {
+                (summary.is_none() && title.session_id == id)
+                    .then_some(title.todo_title.as_deref())
+                    .flatten()
+            })
+            .or(self.session.title.as_deref())
+            .or_else(|| crate::id::extract_session_name(id))
+            .unwrap_or(id)
+    }
+
     pub(super) fn sync_herdr_agent_state(&self) {
         if self.suppress_terminal_title_updates
             || !self.is_remote_client()
@@ -114,19 +146,7 @@ impl App {
         let mut title = self.terminal_title.borrow_mut();
         // Todo snapshots are decoded when received. Never load local files on a UI tick.
         let summary = title.herdr_todos.as_ref().filter(|t| t.id == id);
-        let display_title = self
-            .session
-            .custom_title
-            .as_deref()
-            .or_else(|| summary.and_then(|t| t.title.as_deref()))
-            .or_else(|| {
-                (summary.is_none() && title.session_id == id)
-                    .then_some(title.todo_title.as_deref())
-                    .flatten()
-            })
-            .or(self.session.title.as_deref())
-            .or_else(|| crate::id::extract_session_name(id))
-            .unwrap_or(id);
+        let display_title = self.herdr_display_title(&title, id);
         if herdr::core_terminal() {
             self.herdr_panels.borrow_mut().sync(self, id, display_title);
         }
@@ -141,7 +161,8 @@ impl App {
             .last_herdr
             .as_ref()
             .is_some_and(|(at, last, session)| {
-                *last == state && session == id
+                *last == state
+                    && session == id
                     && (herdr::core_terminal() || at.elapsed() < Duration::from_secs(1))
             })
         {
@@ -255,7 +276,9 @@ impl App {
             if !herdr::show_title() {
                 return;
             }
-            state.base.clone()
+            let id = state.session_id.as_str();
+            let name = crate::id::extract_session_name(id).unwrap_or(id);
+            core_label(name, Some(self.herdr_display_title(&state, id)))
         } else {
             title_with_metrics(&state.base, self.display_edit_line_counts, work, active)
         };
@@ -355,6 +378,15 @@ mod tests {
         app.set_terminal_title_base("second", "Second task".into());
         assert_eq!(app.terminal_title.borrow().last_work, None);
         assert!(app.terminal_title.borrow().last_sent.is_empty());
+    }
+
+    #[test]
+    fn core_title_keeps_identity_when_the_task_changes() {
+        assert_eq!(core_label("calf", Some("Calf")), "🐮 Calf");
+        assert_eq!(
+            core_label("calf", Some("右侧工作区")),
+            "🐮 Calf · 右侧工作区"
+        );
     }
 
     #[test]
