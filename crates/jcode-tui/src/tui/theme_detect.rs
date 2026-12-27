@@ -113,7 +113,21 @@ fn windows_terminal_session(session: Option<&str>) -> bool {
     session.is_some_and(|id| !id.trim().is_empty())
 }
 
+// Herdr Core on Windows sends OSC 11 replies as ordinary Win32 key presses.
+// A fragmented reply can outlive the parser timeout. Its final backslash
+// then looks exactly like typed input. Avoid the query in both the picker
+// and the interactive reader, including on focus changes and after reload.
+fn skip_herdr_background_query(windows: bool, terminal_id: Option<&str>) -> bool {
+    windows && terminal_id.is_some_and(|id| !id.trim().is_empty())
+}
+
 fn current_terminal_supports_background_query() -> bool {
+    if skip_herdr_background_query(
+        cfg!(windows),
+        jcode_env::var("HC_TERMINAL_ID").ok().as_deref(),
+    ) {
+        return false;
+    }
     windows_terminal_session(jcode_env::var("WT_SESSION").ok().as_deref())
         || terminal_background_query_supported(
             jcode_env::var("TERM").ok().as_deref(),
@@ -326,6 +340,14 @@ mod tests {
         for value in ["", "auto", " AUTO ", "unknown"] {
             assert!(super::is_auto_theme(value), "{value}");
         }
+    }
+
+    #[test]
+    fn skip_osc_11_only_in_windows_herdr_core_terminals() {
+        assert!(super::skip_herdr_background_query(true, Some("t1k")));
+        assert!(!super::skip_herdr_background_query(false, Some("t1k")));
+        assert!(!super::skip_herdr_background_query(true, None));
+        assert!(!super::skip_herdr_background_query(true, Some("  ")));
     }
 
     #[test]
