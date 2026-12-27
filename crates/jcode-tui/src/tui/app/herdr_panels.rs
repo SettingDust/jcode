@@ -1,4 +1,5 @@
 //! Read-only Herdr Core panel snapshots. The UI never probes the filesystem.
+mod context;
 use super::App;
 use crate::tui::info_widget::{GitInfo, format_tokens, short_age};
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub(super) struct Panels {
     enabled: Arc<AtomicBool>,
-    sender: Option<SyncSender<Option<Value>>>,
+    sender: Option<SyncSender<Option<(Value, context::Projection)>>>,
     thread: Option<std::thread::JoinHandle<()>>,
     checked: Option<Instant>,
     session: String,
@@ -72,7 +73,7 @@ impl Panels {
         if !safe_id(&id) {
             return;
         }
-        let (tx, rx) = sync_channel::<Option<Value>>(1);
+        let (tx, rx) = sync_channel::<Option<(Value, context::Projection)>>(1);
         let enabled = self.enabled.clone();
         let thread = std::thread::Builder::new()
             .name("herdr-panels".into())
@@ -84,12 +85,14 @@ impl Panels {
                 let marker = directory.join("enabled");
                 let path = directory.join(format!("{id}.json"));
                 let mut previous = Vec::new();
+                let mut composition = context::Composition::default();
                 for snapshot in rx {
                     let active = marker.is_file();
                     enabled.store(active, Ordering::Relaxed);
                     if !active {
                         cleanup(&path, &mut previous);
-                    } else if let Some(value) = snapshot {
+                    } else if let Some((mut value, projection)) = snapshot {
+                        composition.attach(&mut value, projection);
                         let _ = publish(&path, &mut previous, &value);
                     }
                 }
@@ -121,7 +124,8 @@ impl Panels {
             let snapshot = self.enabled().then(|| {
                 let mut data = snapshot(app, title, &self.workers);
                 data["panel"] = json!(self.panel_action);
-                data
+                let projection = context::Projection::capture(app, session, &mut data);
+                (data, projection)
             });
             let _ = tx.try_send(snapshot);
         }
