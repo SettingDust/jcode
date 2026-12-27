@@ -11,6 +11,10 @@ pub enum WebSearchEngine {
     Duckduckgo,
     /// Bing search. Uses the Bing API when configured, otherwise Bing HTML search.
     Bing,
+    Firecrawl,
+    Exa,
+    Tavily,
+    Tinyfish,
     /// Kagi Search API v1. Requires the configured API key environment variable.
     Kagi,
     /// SearXNG metasearch instance (JSON API). Requires `searxng_url` (or the
@@ -32,6 +36,10 @@ impl WebSearchEngine {
         match self {
             Self::Duckduckgo => "duckduckgo",
             Self::Bing => "bing",
+            Self::Firecrawl => "firecrawl",
+            Self::Exa => "exa",
+            Self::Tavily => "tavily",
+            Self::Tinyfish => "tinyfish",
             Self::Kagi => "kagi",
             Self::Searxng => "searxng",
             Self::Custom => "custom",
@@ -43,6 +51,10 @@ impl WebSearchEngine {
         match value.trim().to_ascii_lowercase().as_str() {
             "duckduckgo" | "ddg" => Some(Self::Duckduckgo),
             "bing" => Some(Self::Bing),
+            "firecrawl" => Some(Self::Firecrawl),
+            "exa" => Some(Self::Exa),
+            "tavily" => Some(Self::Tavily),
+            "tinyfish" => Some(Self::Tinyfish),
             "kagi" => Some(Self::Kagi),
             "searxng" | "searx" => Some(Self::Searxng),
             "custom" => Some(Self::Custom),
@@ -108,7 +120,7 @@ impl Default for CustomWebSearchConfig {
 }
 
 /// Configuration for the websearch tool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebSearchConfig {
     /// HTTP JSON provider configuration for engine = "custom".
@@ -125,6 +137,18 @@ pub struct WebSearchConfig {
     pub bing_market: String,
     /// Environment variable containing the Kagi API key. No inline key is stored.
     pub kagi_api_key_env: String,
+    #[serde(skip_serializing)]
+    pub firecrawl_api_key: Option<String>,
+    pub firecrawl_api_key_env: String,
+    #[serde(skip_serializing)]
+    pub exa_api_key: Option<String>,
+    pub exa_api_key_env: String,
+    #[serde(skip_serializing)]
+    pub tavily_api_key: Option<String>,
+    pub tavily_api_key_env: String,
+    #[serde(skip_serializing)]
+    pub tinyfish_api_key: Option<String>,
+    pub tinyfish_api_key_env: String,
     /// Base URL of a SearXNG instance (e.g. "https://searx.example.org"), used
     /// by the `searxng` engine. When empty, the `searxng_url_env` variable is
     /// consulted instead.
@@ -153,6 +177,15 @@ pub struct WebSearchConfig {
     pub native_anthropic_tool_version: String,
 }
 
+impl std::fmt::Debug for WebSearchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSearchConfig")
+            .field("engine", &self.engine)
+            .field("fallback_engines", &self.fallback_engines)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for WebSearchConfig {
     fn default() -> Self {
         Self {
@@ -163,6 +196,14 @@ impl Default for WebSearchConfig {
             bing_api_key_env: "JCODE_BING_API_KEY".to_string(),
             bing_market: "en-US".to_string(),
             kagi_api_key_env: "KAGI_API_KEY".to_string(),
+            firecrawl_api_key: None,
+            firecrawl_api_key_env: "FIRECRAWL_API_KEY".into(),
+            exa_api_key: None,
+            exa_api_key_env: "EXA_API_KEY".into(),
+            tavily_api_key: None,
+            tavily_api_key_env: "TAVILY_API_KEY".into(),
+            tinyfish_api_key: None,
+            tinyfish_api_key_env: "TINYFISH_API_KEY".into(),
             searxng_url: None,
             searxng_url_env: "JCODE_SEARXNG_URL".to_string(),
             prefer_native: true,
@@ -213,5 +254,24 @@ mod tests {
         );
         assert_eq!(WebSearchEngine::Kagi.as_str(), "kagi");
         assert!(WebSearchEngine::Kagi.is_local());
+    }
+
+    #[test]
+    fn search_api_keys_are_input_only() {
+        for name in ["firecrawl", "exa", "tavily", "tinyfish"] {
+            let config: WebSearchConfig = serde_json::from_value(
+                serde_json::json!({"engine":name,(format!("{name}_api_key")):"private-token"}),
+            )
+            .unwrap();
+            assert_eq!(config.engine.as_str(), name);
+            assert_eq!(WebSearchEngine::parse(name), Some(config.engine));
+            assert!(!format!("{config:?}").contains("private-token"));
+            let serialized = serde_json::to_value(config).unwrap();
+            assert!(!serialized.to_string().contains("private-token"));
+            assert_eq!(
+                serialized[format!("{name}_api_key_env")],
+                format!("{}_API_KEY", name.to_uppercase())
+            );
+        }
     }
 }

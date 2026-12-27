@@ -5,6 +5,8 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "websearch_api.rs"]
+mod api;
 #[path = "websearch_kagi.rs"]
 mod kagi;
 
@@ -88,7 +90,16 @@ impl Tool for WebSearchTool {
         if engines.contains(&WebSearchEngine::Custom) {
             profiles.push(Profile::Custom);
         }
-        if engines.contains(&WebSearchEngine::Kagi) {
+        if engines.iter().any(|e| {
+            matches!(
+                e,
+                WebSearchEngine::Kagi
+                    | WebSearchEngine::Firecrawl
+                    | WebSearchEngine::Exa
+                    | WebSearchEngine::Tavily
+                    | WebSearchEngine::Tinyfish
+            )
+        }) {
             profiles.push(Profile::Kagi);
         }
         let clients = session_http::clients(&ctx.session_id, &profiles)?;
@@ -182,6 +193,19 @@ impl WebSearchTool {
                     .await
             }
             WebSearchEngine::Searxng => self.search_searxng(query, num_results).await,
+            WebSearchEngine::Firecrawl
+            | WebSearchEngine::Exa
+            | WebSearchEngine::Tavily
+            | WebSearchEngine::Tinyfish => {
+                api::search(
+                    clients.kagi,
+                    engine,
+                    query,
+                    num_results,
+                    &crate::config::config().websearch,
+                )
+                .await
+            }
             WebSearchEngine::Kagi => {
                 let config = crate::config::config();
                 kagi::search(

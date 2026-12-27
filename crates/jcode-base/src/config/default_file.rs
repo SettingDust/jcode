@@ -411,7 +411,7 @@ update_channel = "stable"
 # key. Providers without native search use the local engines below.
 # Anthropic API keys are billed about $10 per 1,000 searches.
 prefer_native = true
-# Local websearch engine: "duckduckgo", "bing", "kagi", "searxng", "custom", or "native"
+# Local websearch engine: "duckduckgo", "bing", "kagi", "firecrawl", "exa", "tavily", "tinyfish", "searxng", "custom", or "native"
 # ("native" forces prefer_native on and otherwise runs fallback_engines).
 engine = "duckduckgo"
 # Local engines to try on errors or empty results. Default falls back to keyless Bing HTML.
@@ -422,6 +422,9 @@ fallback_engines = ["bing"]
 # bing_api_key = ""
 # Bing market/region, for example "en-US" or "zh-CN".
 bing_market = "en-US"
+# For firecrawl, exa, tavily or tinyfish set prefer_native = false.
+# Use <engine>_api_key_env (default uppercase ENGINE_API_KEY) or <engine>_api_key.
+# See docs/api-web-search.md for credential handling and fallback settings.
 # Kagi Search API v1: set engine = "kagi" and prefer_native = false above.
 # Export the API key in this variable. Kagi searches incur API charges.
 # kagi_api_key_env = "KAGI_API_KEY"
