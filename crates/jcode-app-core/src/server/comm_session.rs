@@ -250,6 +250,7 @@ where
             }
             Ok((new_session_id, launched))
         }
+        Err(error) if error.is::<crate::terminal_launch::HerdrRunUnconfirmed>() => Err(error),
         Err(error) => {
             cleanup_prepared_visible_spawn_session(&new_session_id);
             Err(error)
@@ -390,7 +391,11 @@ pub(super) async fn spawn_swarm_agent(
         client_terminal_env_for_session(req_session_id, client_connections).await;
     let configured_swarm_model =
         session_swarm_model(req_session_id, sessions, agents_config.swarm_model.clone()).await;
-    let resolved_spawn_mode = resolve_swarm_spawn_mode(spawn_mode, agents_config.swarm_spawn_mode);
+    let resolved_spawn_mode = resolve_swarm_spawn_mode(
+        spawn_mode,
+        agents_config.swarm_spawn_mode,
+        crate::terminal_launch::is_herdr_client(&client_terminal_env),
+    );
     let selection = resolve_swarm_spawn_selection(
         requested_model.clone(),
         configured_swarm_model.clone(),
@@ -458,6 +463,13 @@ pub(super) async fn spawn_swarm_agent(
                     .env("JCODE_SPAWN_SWARM_ID", swarm_id)
                     .env("JCODE_SPAWN_COORDINATOR_SESSION_ID", req_session_id)
                     .with_client_terminal_env(client_terminal_env.clone());
+                // Herdr creates the new shell from its own environment. Keep the worker
+                // on this coordinator's runtime even for a non-default socket or home.
+                let context = if crate::terminal_launch::is_herdr_client(&client_terminal_env) {
+                    context.with_local_runtime(&super::socket_path())
+                } else {
+                    context
+                };
                 spawn_visible_session_window_with_context(
                     session_id,
                     cwd,
@@ -471,6 +483,11 @@ pub(super) async fn spawn_swarm_agent(
 
     let (new_session_id, is_headless_fallback) = match visible_spawn {
         Ok((new_session_id, true)) => Ok((new_session_id, false)),
+        // Preserve the prepared session and never start a second worker if
+        // the CLI may already have delivered the resume command.
+        Err(error) if error.is::<crate::terminal_launch::HerdrRunUnconfirmed>() => {
+            return Err(error);
+        }
         Ok((_, false)) | Err(_) => {
             let cmd = if let Some(ref dir) = resolved_working_dir {
                 format!("create_session:{dir}")

@@ -4,12 +4,16 @@
 //! badges, not a repository-wide `git diff` (other sessions may share the repo).
 //! Time is the current/last observed working episode (including continuations),
 //! never the age of an open tab or a fabricated lifetime total.
-use super::{App, DisplayMessage};
+use super::{App, DisplayMessage, ProcessingStatus};
+use crate::tui::herdr::{self, AgentState};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct TerminalTitleState {
     pub base: String,
+    pub(super) herdr_todos: Option<HerdrTodos>,
+    last_herdr: Option<(Instant, AgentState, String)>,
+    pub(super) todo_title: Option<String>,
     pub session_id: String,
     pub last_sent: String,
     pub last_refresh: Option<Instant>,
@@ -60,26 +64,149 @@ fn title_with_metrics(
     title
 }
 
+pub(super) struct HerdrTodos {
+    id: String,
+    title: Option<String>,
+    progress: String,
+    blocked: bool,
+}
+
+impl HerdrTodos {
+    pub(super) fn new(
+        id: &str,
+        todos: &[crate::todo::TodoItem],
+        plan: &crate::todo::TodoPlan,
+    ) -> Self {
+        let done = todos
+            .iter()
+            .filter(|t| crate::todo::todo_status_is_completed(&t.status))
+            .count();
+        let blocked = done < todos.len()
+            && todos.iter().all(|t| {
+                crate::todo::todo_status_is_completed(&t.status)
+                    || crate::todo::todo_requires_user_auth(t)
+            });
+        Self {
+            id: id.into(),
+            title: crate::todo::derive_session_title(todos, plan),
+            blocked,
+            progress: if todos.is_empty() {
+                String::new()
+            } else {
+                format!("{done}/{}", todos.len())
+            },
+        }
+    }
+}
+
 impl App {
-    /// Tell herdr (when running in a herdr pane) whether this client is
-    /// working or idle and which session to resume. Tick-safe: unchanged
-    /// state is a cheap comparison and reports are sent off-thread.
     pub(super) fn sync_herdr_agent_state(&self) {
-        if self.suppress_terminal_title_updates || !self.is_remote_client() {
+        if self.suppress_terminal_title_updates
+            || !self.is_remote_client()
+            || self.remote_startup_phase.is_some()
+            || !herdr::active()
+        {
             return;
         }
-        let state = if self.is_processing() {
-            crate::tui::herdr::AgentState::Working
-        } else {
-            crate::tui::herdr::AgentState::Idle
+        let Some(id) = self.active_client_session_id() else {
+            return;
         };
-        crate::tui::herdr::sync(state, self.active_client_session_id());
+        let mut title = self.terminal_title.borrow_mut();
+        // Todo snapshots are decoded when received. Never load local files on a UI tick.
+        let summary = title.herdr_todos.as_ref().filter(|t| t.id == id);
+        let state = if self.is_processing() {
+            AgentState::Working
+        } else if summary.is_some_and(|t| t.blocked) {
+            AgentState::Blocked
+        } else {
+            AgentState::Idle
+        };
+        if title
+            .last_herdr
+            .as_ref()
+            .is_some_and(|(at, last, session)| {
+                *last == state && session == id && at.elapsed() < Duration::from_secs(1)
+            })
+        {
+            return;
+        }
+        let activity = match &self.status {
+            ProcessingStatus::Idle => "Working",
+            ProcessingStatus::Sending => "Requesting",
+            ProcessingStatus::Connecting(_) => "Connecting",
+            ProcessingStatus::Thinking(_) => "Thinking",
+            ProcessingStatus::Streaming => "Responding",
+            ProcessingStatus::WaitingForNetwork { .. } => "Reconnecting",
+            ProcessingStatus::RunningTool(name) => match name.as_str() {
+                "edit" | "apply_patch" | "write" => "Editing",
+                "agentgrep" | "read" => "Searching",
+                "bash" => "Running",
+                "swarm" => "Coordinating",
+                _ => "Using tools",
+            },
+        };
+        let mut active = 0;
+        let mut members = 0;
+        for m in &self.remote_swarm_members {
+            if m.session_id != id && m.role.as_deref() != Some("coordinator") {
+                members += 1;
+                active += usize::from(jcode_tui_render::swarm_gallery::is_active_status(&m.status));
+            }
+        }
+        let display_title = self
+            .session
+            .custom_title
+            .as_deref()
+            .or_else(|| summary.and_then(|t| t.title.as_deref()))
+            .or_else(|| {
+                (summary.is_none() && title.session_id == id)
+                    .then_some(title.todo_title.as_deref())
+                    .flatten()
+            })
+            .or(self.session.title.as_deref())
+            .or_else(|| crate::id::extract_session_name(id))
+            .unwrap_or(id);
+        herdr::sync(
+            state,
+            id,
+            herdr::Display {
+                title: if herdr::show_title() {
+                    display_title.into()
+                } else {
+                    String::new()
+                },
+                activity,
+                progress: summary.map(|s| s.progress.clone()).unwrap_or_default(),
+                swarm: if members > 0 {
+                    format!("{active}/{members}")
+                } else {
+                    String::new()
+                },
+                background: self
+                    .background_task_rows
+                    .iter()
+                    .filter(|r| r.status == crate::tui::BackgroundTaskRowStatus::Running)
+                    .count(),
+                compacting: self.remote_compacting,
+                context: self
+                    .current_stream_context_tokens()
+                    .filter(|_| self.context_limit > 0)
+                    .map(|n| (100.0 * n as f64 / self.context_limit as f64).round() as u32),
+                diff: self.display_edit_line_counts,
+                model: self.remote_provider_model.clone().unwrap_or_default(),
+                provider: self.remote_provider_name.clone().unwrap_or_default(),
+                effort: self.remote_reasoning_effort.clone().unwrap_or_default(),
+            },
+        );
+        title.last_herdr = Some((Instant::now(), state, id.into()));
     }
 
     pub(super) fn set_terminal_title_base(&self, session_id: &str, base: String) {
         let mut state = self.terminal_title.borrow_mut();
         if state.session_id != session_id {
+            let todos = state.herdr_todos.take().filter(|t| t.id == session_id);
             *state = TerminalTitleState::default();
+            state.herdr_todos = todos;
             state.session_id = session_id.to_owned();
         }
         state.base = base;
@@ -138,6 +265,36 @@ impl App {
 mod tests {
     use super::*;
     use crate::message::ToolCall;
+
+    #[test]
+    fn herdr_requires_all_remaining_tasks_to_need_authorization() {
+        use crate::todo::{TodoItem, TodoPlan, TodoUserAuth};
+        let mut todos = [
+            TodoItem {
+                status: "pending".into(),
+                requires_user_auth: Some(TodoUserAuth {
+                    reason: "Login".into(),
+                }),
+                ..Default::default()
+            },
+            TodoItem {
+                status: "in_progress".into(),
+                ..Default::default()
+            },
+        ];
+        let plan = TodoPlan {
+            title: Some("配置账号".into()),
+            ..Default::default()
+        };
+        assert!(!HerdrTodos::new("one", &todos, &plan).blocked);
+        todos[1].status = "completed".into();
+        let summary = HerdrTodos::new("one", &todos, &plan);
+        assert!(summary.blocked);
+        assert_eq!(summary.progress, "1/2");
+        assert_eq!(summary.title.as_deref(), Some("配置账号"));
+        todos[0].status = "completed".into();
+        assert!(!HerdrTodos::new("one", &todos, &plan).blocked);
+    }
 
     #[test]
     fn terminal_title_counts_follow_append_remove_and_history_replace() {

@@ -46,7 +46,8 @@ impl App {
         if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
             || !(self.todos_view_enabled
                 || self.latest_todo_card_index().is_some()
-                || crate::config::config().display.pin_todos)
+                || crate::config::config().display.pin_todos
+                || crate::tui::herdr::active())
             || self
                 .remote_todos_requested_at
                 .is_some_and(|at| at.elapsed() < self.remote_todos_poll_interval())
@@ -110,6 +111,11 @@ impl App {
         }
         self.remote_todos_payload = Some((session_id.clone(), payload));
         let state = self.current_todo_state();
+        if crate::tui::herdr::active() {
+            self.terminal_title.borrow_mut().herdr_todos = Some(
+                super::terminal_title::HerdrTodos::new(&session_id, &state.0, &state.1),
+            );
+        }
         self.live_todo_worker_session = state
             .3
             .iter()

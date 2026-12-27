@@ -36,6 +36,12 @@ impl App {
             return;
         }
         let cfg = &crate::config::config().notifications;
+        // Herdr already notifies on working -> idle. Fall back when reporting failed.
+        if crate::tui::herdr::connected()
+            && jcode_env::var("JCODE_HERDR_NOTIFICATIONS").as_deref() != Ok("both")
+        {
+            return;
+        }
         if !cfg.turn_complete {
             return;
         }

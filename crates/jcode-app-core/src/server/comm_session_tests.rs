@@ -367,6 +367,29 @@ fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
 }
 
 #[test]
+fn unconfirmed_herdr_run_preserves_the_prepared_session() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().unwrap();
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+    let mut prepared = String::new();
+    let error = prepare_visible_spawn_session(
+        Some(temp_home.path().to_str().unwrap()),
+        &Default::default(),
+        None,
+        false,
+        Some("Queued task"),
+        |id, _, _, _| {
+            prepared = id.to_owned();
+            Err(crate::terminal_launch::HerdrRunUnconfirmed("w1:p2".into()).into())
+        },
+    )
+    .unwrap_err();
+    assert!(error.is::<crate::terminal_launch::HerdrRunUnconfirmed>());
+    assert!(crate::session::Session::load(&prepared).is_ok());
+    crate::env::remove_var("JCODE_HOME");
+}
+
+#[test]
 fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");

@@ -225,7 +225,9 @@ fn push_unique_terminal(candidates: &mut Vec<String>, term: impl Into<String>) {
     }
 }
 
-#[cfg(unix)]
+mod herdr;
+pub use herdr::{HerdrRunUnconfirmed, is_herdr_client, spawn as spawn_herdr};
+
 fn terminal_env_value(client_terminal_env: &[(String, String)], key: &str) -> Option<String> {
     if client_terminal_env.is_empty() {
         return jcode_env::var(key).ok().filter(|value| !value.is_empty());
@@ -374,13 +376,22 @@ pub fn detected_resume_terminal() -> Option<String> {
 
 #[cfg(not(unix))]
 pub fn detected_resume_terminal() -> Option<String> {
-    if jcode_env::var("WT_SESSION").is_ok() {
+    detected_windows_terminal(&[])
+}
+
+#[cfg(not(unix))]
+fn detected_windows_terminal(env: &[(String, String)]) -> Option<String> {
+    let set = |key| terminal_env_value(env, key).is_some();
+    if set("HERDR_ENV") && set("HERDR_PANE_ID") {
+        return Some("herdr".to_string());
+    }
+    if set("WT_SESSION") {
         return Some("wt".to_string());
     }
-    if jcode_env::var("WEZTERM_EXECUTABLE").is_ok() || jcode_env::var("WEZTERM_PANE").is_ok() {
+    if set("WEZTERM_EXECUTABLE") || set("WEZTERM_PANE") {
         return Some("wezterm".to_string());
     }
-    if jcode_env::var("ALACRITTY_WINDOW_ID").is_ok() {
+    if set("ALACRITTY_WINDOW_ID") {
         return Some("alacritty".to_string());
     }
     None
@@ -492,7 +503,10 @@ pub fn spawn_command_in_new_terminal_with(
         )
     };
     #[cfg(not(unix))]
-    let candidates = resume_terminal_candidates();
+    let candidates = windows_resume_terminal_candidates_with(
+        jcode_env::var("JCODE_TERMINAL").ok(),
+        detected_windows_terminal(&command.client_terminal_env),
+    );
     spawn_command_with_candidates(command, cwd, candidates, spawn_detached)
 }
 
@@ -505,6 +519,9 @@ fn spawn_command_with_candidates(
     let mut last_spawn_error: Option<std::io::Error> = None;
 
     for term in candidates {
+        if term == "herdr" {
+            return herdr::spawn(command, cwd);
+        }
         let Some(mut cmd) = build_spawn_command(&term, command, cwd) else {
             continue;
         };
@@ -1170,44 +1187,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn herdr_spawn_splits_calling_pane_and_runs_resume_command() {
-        let command = TerminalCommand::new(
-            "/usr/local/bin/jcode",
-            vec!["--resume".to_string(), "ses herdr".to_string()],
-        )
-        .client_terminal_env(vec![
-            ("HERDR_ENV".to_string(), "1".to_string()),
-            ("HERDR_PANE_ID".to_string(), "w2:p7".to_string()),
-            (
-                "HERDR_BIN_PATH".to_string(),
-                "/opt/herdr/bin/herdr".to_string(),
-            ),
-        ])
-        .fresh_spawn();
-
-        let cmd = build_spawn_command("herdr", &command, Path::new("/work/a b"))
-            .expect("herdr spawn command should build");
-        assert_eq!(cmd.get_program().to_string_lossy(), "sh");
-        let args: Vec<String> = cmd
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args[0], "-c");
-        assert!(args[1].contains("pane split --current --direction right"));
-        assert!(args[1].contains("pane run \"$pane_id\""));
-        assert_eq!(args[2], "jcode-herdr-spawn");
-        assert_eq!(args[3], "/opt/herdr/bin/herdr");
-        assert_eq!(args[4], "/work/a b");
-        assert_eq!(
-            args[5],
-            "'/usr/local/bin/jcode' '--resume' 'ses herdr' && exit"
-        );
-        assert_eq!(env_value(&cmd, "JCODE_FRESH_SPAWN").as_deref(), Some("1"));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn herdr_spawn_adapter_executes_split_then_run_with_quoted_values() {
+    fn herdr_spawn_adapter_creates_background_tab_then_runs_with_quoted_values() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!(
@@ -1226,7 +1206,7 @@ mod tests {
         std::fs::write(
             &herdr,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = pane ] && [ \"$2\" = split ]; then\n  printf '%s\\n' '{{\"result\":{{\"pane\":{{\"pane_id\":\"w9:p12\"}}}}}}'\nfi\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = tab ] && [ \"$2\" = create ]; then\n  printf '%s\\n' '{{\"result\":{{\"root_pane\":{{\"pane_id\":\"w1:p12\"}}}}}}'\nfi\n",
                 log.display()
             ),
         )
@@ -1244,24 +1224,34 @@ mod tests {
             ("HERDR_PANE_ID".to_string(), "w1:p1".to_string()),
             ("HERDR_BIN_PATH".to_string(), herdr.display().to_string()),
         ]);
-        let mut process =
-            build_spawn_command("herdr", &command, &cwd).expect("build Herdr adapter");
-        assert!(process.status().expect("run Herdr adapter").success());
+        assert!(herdr::spawn(&command, &cwd).unwrap());
 
-        let calls = std::fs::read_to_string(log).expect("read fake Herdr calls");
+        let calls = std::fs::read_to_string(&log).expect("read fake Herdr calls");
         let lines: Vec<&str> = calls.lines().collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[0],
             format!(
-                "pane split --current --direction right --cwd {} --focus",
+                "tab create --workspace w1 --cwd {} --label jcode --no-focus",
                 cwd.display()
             )
         );
         assert_eq!(
             lines[1],
-            "pane run w9:p12 '/opt/Jcode App/jcode' '--resume' 'session with spaces' && exit"
+            "pane run w1:p12 '/opt/Jcode App/jcode' '--resume' 'session with spaces' && exit"
         );
+        let mut script = std::fs::read_to_string(&herdr).unwrap();
+        script.push_str("if [ \"$1\" = pane ]; then exit 1; fi\n");
+        std::fs::write(&herdr, script).unwrap();
+        let error = spawn_command_with_candidates(
+            &command,
+            &cwd,
+            vec!["herdr".into(), "kitty".into()],
+            |_| panic!("must not retry"),
+        )
+        .unwrap_err();
+        assert!(error.is::<HerdrRunUnconfirmed>());
+        assert_eq!(std::fs::read_to_string(log).unwrap().lines().count(), 4);
         let _ = std::fs::remove_dir_all(dir);
     }
 

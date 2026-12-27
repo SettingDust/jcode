@@ -1,0 +1,29 @@
+# 在 Herdr 中使用 Jcode
+
+在 Herdr 的终端中运行 `jcode` 即可，无需配置侧栏。在 Herdr 侧栏的 Agents 列表查看会话。Jcode 默认在编辑时保持聊天阅读位置，按 `Alt+S` 可切换输入滚动锁。Jcode 会上报空闲（`idle`）、工作中（`working`）或等待授权（`blocked`）等状态。
+
+有会话标题时，Jcode 将 `title` 设为会话标题，将 `display_agent` 设为 `Jcode · 会话标题`，供侧栏的 `agent` 字段显示。这是展示信息，不会重命名工作区或标签页。
+
+通过 Herdr 启动可见的 swarm 成员时，Jcode 在当前工作区新建标签页（Tab），保持当前标签页的焦点。默认配置 `inline` 在 Herdr 内按 `auto` 处理，显式指定的单次 `inline`、`headless` 或全局 `headless` 仍然生效。若提示无法确认启动结果，先检查新标签页再重试，以免重复启动。自定义的 `[terminal].spawn_hook` 优先于内置启动方式。
+
+## 标题和通知
+
+按需在启动 Jcode 前设置环境变量。
+
+- `JCODE_HERDR_TITLE=0` 不向 Herdr 展示会话标题，仍上报状态。
+- `JCODE_HERDR_NOTIFICATIONS=both` 保留 Jcode 自身的回合完成通知，仍遵循 Jcode 的通知设置。默认在状态上报正常时只由 Herdr 通知，避免重复提醒。
+
+## 自定义侧栏信息
+
+如果还想查看任务进度、swarm 和上下文用量，可将以下内容合并到 Herdr 配置中。**这会改变所有 agent 的侧栏布局**，不只影响 Jcode。已有 `[ui.sidebar.agents]` 时只替换 `rows`。
+
+```toml
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent"], ["state_text", "$jcode_progress", "$jcode_swarm", "$jcode_ctx"]]
+```
+
+`$jcode_progress` 表示已完成任务数和任务总数，`$jcode_swarm` 表示活跃成员数和成员总数。还可选用 `$jcode_title`、`$jcode_model`、`$jcode_provider`、`$jcode_effort`、`$jcode_bg`、`$jcode_compaction`、`$jcode_diff`。
+
+Herdr 0.9.5 已验证能加载上述配置。该版本不将 `jcode` 识别为规范 agent ID，使用 `rows_by_agent.jcode` 会报 `unknown canonical agent id`。`display_agent` 只是显示名称，不能用于注册 ID。
+
+Herdr 0.9.2 之前的版本可能拒绝带恢复命令的状态上报。遇到该参数错误时，Jcode 会去掉恢复命令重试。需要手动恢复时，运行 `jcode --resume <会话 ID>`。

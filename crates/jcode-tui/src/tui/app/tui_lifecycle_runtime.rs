@@ -140,6 +140,7 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
+        self.terminal_title.borrow_mut().todo_title = todo_title;
     }
 
     /// Both SessionId and History can be the first message to identify the

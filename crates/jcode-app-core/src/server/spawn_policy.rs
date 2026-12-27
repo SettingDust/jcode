@@ -24,12 +24,18 @@ pub(in crate::server) const DEFAULT_SWARM_WORKER_EFFORT: &str = "low";
 /// configured `agents.swarm_spawn_mode` (inline by default) decides. Without
 /// this, `auto` tried a visible window first and, from terminals jcode cannot
 /// target (VS Code, Cursor), opened a separate terminal app instead of the
-/// inline gallery the user configured. Configuring `auto` still works.
+/// inline gallery the user configured. Herdr can open a background tab in
+/// the same workspace, so it promotes the inline default to auto. Explicit
+/// per-call modes and configured headless remain authoritative.
 pub(in crate::server) fn resolve_swarm_spawn_mode(
     requested: Option<SwarmSpawnMode>,
     configured: SwarmSpawnMode,
+    in_herdr: bool,
 ) -> SwarmSpawnMode {
     match requested {
+        Some(SwarmSpawnMode::Auto) | None if in_herdr && configured == SwarmSpawnMode::Inline => {
+            SwarmSpawnMode::Auto
+        }
         Some(SwarmSpawnMode::Auto) | None => configured,
         Some(mode) => mode,
     }

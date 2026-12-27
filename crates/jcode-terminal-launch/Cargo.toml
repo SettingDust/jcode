@@ -7,6 +7,10 @@ publish = false
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 anyhow = "1"
+serde_json = "1"
+
+[target.'cfg(not(unix))'.dependencies]
+base64 = "0.22"
 
 [lints]
 workspace = true

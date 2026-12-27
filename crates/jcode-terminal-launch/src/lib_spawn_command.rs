@@ -17,43 +17,6 @@ pub(super) fn build_spawn_command(
 
     match term {
         #[cfg(unix)]
-        "herdr" => {
-            // `pane split` deliberately creates a shell and returns its pane id;
-            // `pane run` is the atomic, bracketed-paste-aware way to start a
-            // command in that shell. Keep the small composition here rather
-            // than requiring every user to configure an equivalent spawn hook.
-            let herdr = terminal_env_value(&command.client_terminal_env, "HERDR_BIN_PATH")
-                .unwrap_or_else(|| "herdr".to_string());
-            // Unlike tmux/zellij, herdr runs the command inside an interactive
-            // shell, which would outlive jcode and leave an empty pane behind
-            // (e.g. after `swarm stop`). Exit that shell when jcode exits
-            // cleanly so the pane closes, but keep it open after a failure so
-            // the error stays readable.
-            // The server may start a clean shell that does not inherit this
-            // process's env, so serialize runtime allowlist values only when a
-            // runtime context was explicitly supplied.
-            let command_line = format!("{} && exit", shell_command(&command_parts(command)));
-            let script = concat!(
-                "set -eu; ",
-                "response=\"$(\"$1\" pane split --current --direction right --cwd \"$2\" --focus)\"; ",
-                "pane_id=\"$(printf '%s\\n' \"$response\" | sed -n '",
-                "s/.*\\\"pane_id\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p' | head -n 1)\"; ",
-                "test -n \"$pane_id\"; ",
-                "exec \"$1\" pane run \"$pane_id\" \"$3\""
-            );
-            cmd = jcode_env::command("sh");
-            cmd.current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .args(["-c", script, "jcode-herdr-spawn", &herdr])
-                .arg(cwd)
-                .arg(command_line);
-            if command.fresh_spawn {
-                cmd.env("JCODE_FRESH_SPAWN", "1");
-            }
-        }
-        #[cfg(unix)]
         "tmux" => {
             cmd.args(["split-window", "-h"]);
             if let Some(pane) = terminal_env_value(&command.client_terminal_env, "TMUX_PANE") {

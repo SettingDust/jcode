@@ -1,15 +1,5 @@
-//! Native agent-state reporting for the herdr terminal multiplexer.
-//!
-//! When jcode runs inside a herdr pane (`HERDR_ENV=1`), it reports its state
-//! (`idle` / `working`), the command that resumes the current session, and
-//! releases the pane when the user quits. The interactive TUI never blocks a
-//! turn on a user decision, so `blocked` is not reported. See
-//! <https://herdr.dev/docs/add-herdr-support/>.
-//!
-//! Reports go through `"$HERDR_BIN_PATH" pane report-agent ...` on a single
-//! background thread. Only the latest pending report is kept, every command
-//! has a short timeout, and failures are ignored so herdr can never slow down
-//! or break the TUI. Outside herdr every entry point is a no-op.
+//! Herdr lifecycle and display metadata belong to the interactive client.
+//! One background sender coalesces snapshots. No filesystem or CLI work on redraw.
 
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +20,7 @@ const MAX_RESUME_BYTES: usize = 8 * 1024;
 pub enum AgentState {
     Idle,
     Working,
+    Blocked,
 }
 
 impl AgentState {
@@ -37,6 +28,7 @@ impl AgentState {
         match self {
             Self::Idle => "idle",
             Self::Working => "working",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -71,20 +63,135 @@ impl HerdrEnv {
     }
 }
 
-enum Job {
-    Report(StateReport),
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Display {
+    pub title: String,
+    pub activity: &'static str,
+    pub progress: String,
+    pub swarm: String,
+    pub background: usize,
+    pub compacting: bool,
+    pub context: Option<u32>,
+    pub diff: (usize, usize),
+    pub model: String,
+    pub provider: String,
+    pub effort: String,
+}
+
+fn clean(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect()
+}
+
+fn metadata_args(pane: &str, display: Option<&Display>, seq: u64) -> Vec<String> {
+    let mut args = [
+        "pane",
+        "report-metadata",
+        pane,
+        "--source",
+        "jcode:ui",
+        "--agent",
+        AGENT,
+        "--applies-to-source",
+        SOURCE,
+        "--seq",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(seq.to_string());
+    if let Some(d) = display {
+        args.extend([
+            "--ttl-ms".into(),
+            "600000".into(),
+            "--state-label".into(),
+            format!("working={}", d.activity),
+            "--state-label".into(),
+            "blocked=Authorization required".into(),
+            "--state-label".into(),
+            if d.compacting {
+                "idle=Compacting"
+            } else {
+                "idle=Idle"
+            }
+            .into(),
+        ]);
+    } else {
+        args.push("--clear-state-labels".into());
+    }
+    let empty = Display::default();
+    let d = display.unwrap_or(&empty);
+    let title = clean(&d.title);
+    if title.is_empty() {
+        args.extend(["--clear-title".into(), "--clear-display-agent".into()]);
+    } else {
+        args.extend([
+            format!("--title={title}"),
+            "--display-agent".into(),
+            clean(&format!("Jcode · {title}")),
+        ]);
+    }
+    for (key, value) in [
+        ("title", title),
+        ("progress", d.progress.clone()),
+        ("swarm", d.swarm.clone()),
+        (
+            "bg",
+            if d.background > 0 {
+                d.background.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "compaction",
+            if d.compacting { "Compacting" } else { "" }.into(),
+        ),
+        (
+            "ctx",
+            d.context.map(|n| format!("{n}%")).unwrap_or_default(),
+        ),
+        (
+            "diff",
+            if d.diff != (0, 0) {
+                format!("+{} -{}", d.diff.0, d.diff.1)
+            } else {
+                String::new()
+            },
+        ),
+        ("model", clean(&d.model)),
+        ("provider", clean(&d.provider)),
+        ("effort", clean(&d.effort)),
+    ] {
+        if value.is_empty() {
+            args.extend(["--clear-token".into(), format!("jcode_{key}")]);
+        } else {
+            args.extend(["--token".into(), format!("jcode_{key}={value}")]);
+        }
+    }
+    args
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    report: StateReport,
+    display: Display,
 }
 
 #[derive(Default)]
 struct Slot {
-    pending: Option<Job>,
+    latest: Option<Snapshot>,
+    dirty: bool,
     released: bool,
+    finished: bool,
 }
 
+type Mailbox = Arc<(Mutex<Slot>, Condvar)>;
 struct Reporter {
-    env: HerdrEnv,
-    slot: Arc<(Mutex<Slot>, Condvar)>,
-    last_submitted: Mutex<Option<StateReport>>,
+    slot: Mailbox,
+    connected: Arc<AtomicBool>,
 }
 
 static REPORTER: OnceLock<Option<Reporter>> = OnceLock::new();
@@ -104,108 +211,151 @@ fn reporter() -> Option<&'static Reporter> {
             ));
             let slot = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
             let worker_slot = Arc::clone(&slot);
-            let worker_env = env.clone();
+            let connected = Arc::new(AtomicBool::new(false));
+            let ready = connected.clone();
             let spawned = std::thread::Builder::new()
                 .name("herdr-reporter".into())
-                .spawn(move || worker_loop(worker_env, worker_slot));
+                .spawn(move || worker_loop(env, worker_slot, ready));
             if let Err(error) = spawned {
                 crate::logging::warn(&format!("herdr: failed to start reporter: {error}"));
                 return None;
             }
-            Some(Reporter {
-                env,
-                slot,
-                last_submitted: Mutex::new(None),
-            })
+            Some(Reporter { slot, connected })
         })
         .as_ref()
 }
 
-/// Report the current state and session. Cheap enough for every UI tick:
-/// outside herdr it returns immediately, and unchanged state is dropped
-/// without allocating. A newer report replaces one that has not been sent.
-pub fn sync(state: AgentState, session_id: Option<&str>) {
-    let Some(reporter) = reporter() else {
-        return;
-    };
-    let report = {
-        let mut last = lock(&reporter.last_submitted);
-        if last
-            .as_ref()
-            .is_some_and(|last| last.state == state && last.session_id.as_deref() == session_id)
-        {
-            return;
-        }
-        let report = StateReport {
-            state,
-            session_id: session_id.map(str::to_owned),
-            resume_argv: session_id
-                .and_then(|id| resume_argv_for_session(id, |key| jcode_env::var(key).ok())),
-        };
-        *last = Some(report.clone());
-        report
-    };
-    let (slot, wake) = &*reporter.slot;
-    let mut slot = lock(slot);
+pub(super) fn show_title() -> bool {
+    static SHOW: OnceLock<bool> = OnceLock::new();
+    *SHOW.get_or_init(|| jcode_env::var("JCODE_HERDR_TITLE").as_deref() != Ok("0"))
+}
+
+pub(super) fn active() -> bool {
+    reporter().is_some()
+}
+
+pub(super) fn connected() -> bool {
+    reporter().is_some_and(|r| r.connected.load(Ordering::Relaxed))
+}
+
+pub(super) fn sync(state: AgentState, id: &str, display: Display) {
+    let Some(r) = reporter() else { return };
+    let mut slot = lock(&r.slot.0);
     if slot.released {
         return;
     }
-    slot.pending = Some(Job::Report(report));
-    wake.notify_one();
-}
-
-/// Release the pane because the user is quitting jcode. Blocks for at most
-/// [`COMMAND_TIMEOUT`]. Do not call this when jcode is about to exec itself
-/// (reload/update) since the same agent keeps running in the pane.
-pub fn release() {
-    let Some(reporter) = reporter() else {
-        return;
-    };
+    if let Some(current) = &mut slot.latest
+        && current.report.session_id.as_deref() == Some(id)
     {
-        let mut slot = lock(&reporter.slot.0);
-        if slot.released {
+        if current.report.state == state && current.display == display {
             return;
         }
-        slot.released = true;
-        slot.pending = None;
+        current.report.state = state;
+        current.display = display;
+    } else {
+        slot.latest = Some(Snapshot {
+            report: StateReport {
+                state,
+                session_id: Some(id.into()),
+                resume_argv: resume_argv_for_session(id, |key| jcode_env::var(key).ok()),
+            },
+            display,
+        });
     }
-    let seq = next_seq();
-    run_herdr(&reporter.env.bin, &release_args(&reporter.env.pane_id, seq));
+    slot.dirty = true;
+    r.slot.1.notify_one();
 }
 
-fn worker_loop(env: HerdrEnv, slot: Arc<(Mutex<Slot>, Condvar)>) {
-    let (lock_slot, wake) = &*slot;
+/// Only quit releases ownership. Serialize cleanup after any in-flight report.
+pub fn release() {
+    let Some(Some(r)) = REPORTER.get() else {
+        return;
+    };
+    let mut slot = lock(&r.slot.0);
+    if slot.released || slot.latest.is_none() {
+        return;
+    }
+    slot.released = true;
+    r.slot.1.notify_one();
+    let _done = r
+        .slot
+        .1
+        .wait_timeout_while(slot, COMMAND_TIMEOUT, |s| !s.finished);
+}
+
+fn worker_loop(env: HerdrEnv, slot: Mailbox, connected: Arc<AtomicBool>) {
+    let mut sent: Option<StateReport> = None;
+    let mut shown = None;
+    let mut failures = 0u32;
+    let mut refresh = Instant::now();
     loop {
-        let job = {
-            let mut guard = lock(lock_slot);
-            loop {
-                if guard.released {
-                    return;
+        let snapshot = {
+            let mut guard = lock(&slot.0);
+            while !guard.released && !guard.dirty {
+                if guard.latest.is_none() {
+                    guard = slot.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let delay = refresh.saturating_duration_since(Instant::now());
+                    if delay.is_zero() {
+                        break;
+                    }
+                    guard = slot
+                        .1
+                        .wait_timeout(guard, delay)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
                 }
-                if let Some(job) = guard.pending.take() {
-                    break job;
-                }
-                guard = wake.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
+            if guard.released {
+                break;
+            }
+            guard.dirty = false;
+            guard.latest.clone().expect("pending Herdr snapshot")
         };
-        match job {
-            Job::Report(report) => {
-                send_report(&env, report);
+        let renew = Instant::now() >= refresh && failures == 0;
+        if renew || sent.as_ref() != Some(&snapshot.report) {
+            let ok = send_report(&env, snapshot.report.clone());
+            connected.store(ok, Ordering::Relaxed);
+            if sent.as_ref().map(|r| &r.session_id) != Some(&snapshot.report.session_id) || renew {
+                shown = None;
             }
+            sent = ok.then_some(snapshot.report);
         }
+        if sent.is_some() && shown.as_ref() != Some(&snapshot.display) {
+            // A switch while the lifecycle call was in flight supersedes its title.
+            let guard = lock(&slot.0);
+            if guard.dirty || guard.released {
+                continue;
+            }
+            drop(guard);
+            let args = metadata_args(&env.pane_id, Some(&snapshot.display), next_seq());
+            let result = run_herdr(&env.bin, &args);
+            shown = result
+                .is_some_and(|s| s.success())
+                .then_some(snapshot.display);
+        }
+        failures = if sent.is_some() && shown.is_some() {
+            0
+        } else {
+            (failures + 1).min(6)
+        };
+        refresh =
+            Instant::now() + Duration::from_secs(if failures == 0 { 300 } else { 1 << failures });
     }
+    run_herdr(&env.bin, &metadata_args(&env.pane_id, None, next_seq()));
+    run_herdr(&env.bin, &release_args(&env.pane_id, next_seq()));
+    lock(&slot.0).finished = true;
+    slot.1.notify_all();
 }
 
-fn send_report(env: &HerdrEnv, mut report: StateReport) {
+fn send_report(env: &HerdrEnv, mut report: StateReport) -> bool {
     if RESUME_UNSUPPORTED.load(Ordering::Relaxed) {
         report.resume_argv = None;
     }
     let status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
-    // Only a usage error on a report that carried a resume command means
-    // "this herdr predates resume". Timeouts and other failures are retried
-    // naturally by the next state change and must not disable resume.
+    // A timeout or server error must not permanently disable resume.
     if !(is_usage_error(status) && resume_command(&report).is_some()) {
-        return;
+        return status.is_some_and(|s| s.success());
     }
     report.resume_argv = None;
     let retry = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
@@ -215,6 +365,7 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
             "herdr: this herdr rejects resume commands (needs 0.9.2+), reporting state only",
         );
     }
+    retry.is_some_and(|s| s.success())
 }
 
 /// Exit code clap-based CLIs such as herdr use for argument/usage errors.
@@ -263,6 +414,9 @@ fn report_args(pane_id: &str, report: &StateReport, seq: u64) -> Vec<String> {
     .map(|s| s.to_string())
     .collect();
     args.push(seq.to_string());
+    if report.state == AgentState::Blocked {
+        args.extend(["--message".into(), "Authorization required".into()]);
+    }
     if let Some(session_id) = report.session_id.as_deref() {
         args.push("--agent-session-id".into());
         args.push(session_id.to_string());
@@ -453,6 +607,29 @@ mod tests {
                 "session_fox_123"
             ]
         );
+    }
+
+    #[test]
+    fn herdr_display_is_guarded_and_cleanup_clears_all_owned_tokens() {
+        let d = Display {
+            title: "--中文\n标题".into(),
+            progress: "1/2".into(),
+            activity: "Editing",
+            ..Default::default()
+        };
+        let args = metadata_args("w1:p1", Some(&d), 1);
+        assert!(
+            args.windows(2)
+                .any(|a| a == ["--applies-to-source", SOURCE])
+        );
+        assert!(args.iter().any(|a| a == "--title=--中文标题"));
+        assert!(args.iter().any(|a| a == "working=Editing"));
+        let cleanup = metadata_args("w1:p1", None, 2);
+        assert!(cleanup.iter().any(|a| a == "--clear-display-agent"));
+        for token in args.windows(2).filter(|pair| pair[0] == "--token") {
+            let key = token[1].split_once('=').unwrap().0;
+            assert!(cleanup.windows(2).any(|p| p == ["--clear-token", key]));
+        }
     }
 
     #[test]

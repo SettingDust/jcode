@@ -34,14 +34,40 @@ fn per_call_auto_spawn_mode_defers_to_configured_mode() {
 
     // A model passing `auto` must not override an inline config with a
     // visible-terminal attempt (workers opened outside VS Code).
-    assert_eq!(resolve_swarm_spawn_mode(Some(Auto), Inline), Inline);
-    assert_eq!(resolve_swarm_spawn_mode(Some(Auto), Headless), Headless);
-    assert_eq!(resolve_swarm_spawn_mode(None, Inline), Inline);
+    assert_eq!(resolve_swarm_spawn_mode(Some(Auto), Inline, false), Inline);
+    assert_eq!(
+        resolve_swarm_spawn_mode(Some(Auto), Headless, false),
+        Headless
+    );
+    assert_eq!(resolve_swarm_spawn_mode(None, Inline, false), Inline);
     // A configured `auto` keeps its visible-then-headless behavior.
-    assert_eq!(resolve_swarm_spawn_mode(Some(Auto), Auto), Auto);
-    assert_eq!(resolve_swarm_spawn_mode(None, Auto), Auto);
+    assert_eq!(resolve_swarm_spawn_mode(Some(Auto), Auto, false), Auto);
+    assert_eq!(resolve_swarm_spawn_mode(None, Auto, false), Auto);
     // Explicit concrete modes still win over config.
-    assert_eq!(resolve_swarm_spawn_mode(Some(Visible), Inline), Visible);
-    assert_eq!(resolve_swarm_spawn_mode(Some(Headless), Visible), Headless);
-    assert_eq!(resolve_swarm_spawn_mode(Some(Inline), Visible), Inline);
+    assert_eq!(
+        resolve_swarm_spawn_mode(Some(Visible), Inline, false),
+        Visible
+    );
+    assert_eq!(
+        resolve_swarm_spawn_mode(Some(Headless), Visible, false),
+        Headless
+    );
+    assert_eq!(
+        resolve_swarm_spawn_mode(Some(Inline), Visible, false),
+        Inline
+    );
+}
+
+#[test]
+fn herdr_tries_a_visible_tab_unless_worker_mode_is_explicit() {
+    use super::super::resolve_swarm_spawn_mode;
+    use crate::config::SwarmSpawnMode::{Auto, Headless, Inline, Visible};
+    for request in [None, Some(Auto)] {
+        assert_eq!(resolve_swarm_spawn_mode(request, Inline, true), Auto);
+        assert_eq!(resolve_swarm_spawn_mode(request, Headless, true), Headless);
+        assert_eq!(resolve_swarm_spawn_mode(request, Visible, true), Visible);
+    }
+    for mode in [Headless, Inline, Visible] {
+        assert_eq!(resolve_swarm_spawn_mode(Some(mode), Inline, true), mode);
+    }
 }

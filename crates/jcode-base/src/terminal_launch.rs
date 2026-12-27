@@ -1,9 +1,10 @@
 use anyhow::{Result, bail};
 pub use jcode_terminal_launch::{
-    RUNTIME_ENV_VARS, SpawnAttempt, TerminalCommand, apply_client_terminal_env, apply_runtime_env,
-    build_hook_spawn_command, detected_resume_terminal, expand_home, parse_hook_command,
+    HerdrRunUnconfirmed, RUNTIME_ENV_VARS, SpawnAttempt, TerminalCommand,
+    apply_client_terminal_env, apply_runtime_env, build_hook_spawn_command,
+    detected_resume_terminal, expand_home, is_herdr_client, parse_hook_command,
     resume_terminal_candidates, sh_escape, shell_command, snapshot_client_terminal_env,
-    spawn_command_in_new_terminal_with,
+    spawn_command_in_new_terminal_with, spawn_herdr,
 };
 use std::path::Path;
 
@@ -60,7 +61,9 @@ pub fn spawn_command_in_new_terminal(command: &TerminalCommand, cwd: &Path) -> R
     // The user's desktop session owns terminal windows. A running `jcode
     // companion` spawns there, which is right even when this process is a
     // daemon started from another session. Without one, spawn locally.
-    if try_spawn_via_companion(command, cwd) {
+    // A companion timeout can race a successful pane run. Keep Herdr's
+    // two CLI calls local and bound to the requesting client's socket.
+    if !is_herdr_client(&command.client_terminal_env) && try_spawn_via_companion(command, cwd) {
         return Ok(true);
     }
     if try_spawn_via_configured_hook(command, cwd) {

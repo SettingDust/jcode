@@ -541,7 +541,7 @@ pub fn spawn_selfdev_in_new_terminal_with_context(
         .fresh_spawn();
     let command = context.apply(command, "selfdev", session_id);
     let spawned = crate::terminal_launch::spawn_command_in_new_terminal(&command, cwd)?;
-    if spawned {
+    if spawned && !crate::terminal_launch::is_herdr_client(&context.client_terminal_env) {
         focus_session_window_best_effort_with_env(
             session_id,
             &selfdev_title,
@@ -604,7 +604,9 @@ fn find_wezterm_gui_binary() -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn resume_terminal_candidates_windows() -> Vec<String> {
+fn resume_terminal_candidates_windows(
+    command: &crate::terminal_launch::TerminalCommand,
+) -> Vec<String> {
     jcode_env::var("JCODE_RESUME_TERMINAL")
         .ok()
         .map(|value| {
@@ -617,6 +619,17 @@ fn resume_terminal_candidates_windows() -> Vec<String> {
         })
         .filter(|candidates| !candidates.is_empty())
         .unwrap_or_else(|| {
+            if crate::terminal_launch::is_herdr_client(&command.client_terminal_env) {
+                let mut candidates = Vec::new();
+                if let Ok(term) = jcode_env::var("JCODE_TERMINAL")
+                    && !term.trim().is_empty()
+                    && term != "herdr"
+                {
+                    candidates.push(term);
+                }
+                candidates.push("herdr".into());
+                return candidates;
+            }
             vec![
                 "wezterm".to_string(),
                 "wt".to_string(),
@@ -692,8 +705,9 @@ pub fn spawn_resume_in_new_terminal_with_context(
             .map(|s| s.success())
             .unwrap_or(false);
 
-    for term in resume_terminal_candidates_windows() {
+    for term in resume_terminal_candidates_windows(&hook_command) {
         let status = match term.as_str() {
+            "herdr" => return crate::terminal_launch::spawn_herdr(&hook_command, cwd),
             "wezterm" => {
                 let Some(ref wezterm_bin) = wezterm_gui else {
                     continue;
@@ -821,8 +835,9 @@ pub fn spawn_selfdev_in_new_terminal_with_context(
             .map(|s| s.success())
             .unwrap_or(false);
 
-    for term in resume_terminal_candidates_windows() {
+    for term in resume_terminal_candidates_windows(&hook_command) {
         let status = match term.as_str() {
+            "herdr" => return crate::terminal_launch::spawn_herdr(&hook_command, cwd),
             "wezterm" => {
                 let Some(ref wezterm_bin) = wezterm_gui else {
                     continue;
