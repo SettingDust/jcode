@@ -18,6 +18,10 @@ use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+#[path = "windows_paste.rs"]
+mod windows_paste;
+
 const QUERY_INTERVAL: Duration = Duration::from_secs(5);
 /// Query cadence once the terminal reported FocusLost. Regaining focus queries
 /// immediately, so a background pane only needs an occasional refresh. Dozens
@@ -257,6 +261,8 @@ fn parse_background_report(body: &str) -> Option<ThemeMode> {
 
 #[derive(Default)]
 struct RuntimeTheme {
+    #[cfg(windows)]
+    paste: windows_paste::WindowsPaste,
     reports: ColorReports,
     last_query: Option<Instant>,
     cache_query_at: Option<Instant>,
@@ -337,6 +343,10 @@ impl RuntimeTheme {
     /// tick every 250ms forever just in case one of these was pending.
     fn next_wake(&self, now: Instant) -> Instant {
         let mut at = now + DISABLED_RECHECK_INTERVAL;
+        #[cfg(windows)]
+        if let Some(deadline) = self.paste.deadline() {
+            at = at.min(deadline);
+        }
         if let Some(deadline) = self.reports.deadline() {
             at = at.min(deadline);
         }
@@ -491,6 +501,9 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
             return Some(Event::Resize(width, height));
         }
     }
+    #[cfg(windows)]
+    let event = state.paste.next(&mut state.reports.ready, Instant::now())?;
+    #[cfg(not(windows))]
     let event = state.reports.ready.pop_front()?;
     state.note_input(&event, Instant::now());
     Some(event)
@@ -502,6 +515,10 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
 pub(super) fn try_read() -> io::Result<Option<Event>> {
     let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
     state.read_available()?;
+    #[cfg(windows)]
+    if state.reports.ready.is_empty() {
+        state.paste.idle(Instant::now());
+    }
     Ok(take_event(&mut state))
 }
 
@@ -567,6 +584,14 @@ impl EventStream {
                     if let Some(event) = take_event(state) {
                         return Poll::Ready(Some(Ok(event)));
                     }
+                }
+                #[cfg(windows)]
+                Poll::Pending => {
+                    state.paste.idle(Instant::now());
+                    return match take_event(state) {
+                        Some(event) => Poll::Ready(Some(Ok(event))),
+                        None => Poll::Pending,
+                    };
                 }
                 other => return other,
             }

@@ -16,6 +16,8 @@ use std::sync::Arc;
 mod focus;
 #[path = "remote_tests/korean_input.rs"]
 mod korean_input;
+#[path = "remote_tests/multiline_paste.rs"]
+mod multiline_paste;
 #[path = "remote_tests/quick_phrases.rs"]
 mod quick_phrases;
 
