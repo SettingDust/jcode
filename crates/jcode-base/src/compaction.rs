@@ -85,6 +85,7 @@ pub use image_history::compact_request_images;
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
     stage: hierarchy::Stage,
+    receipts: hierarchy::Receipts,
     index: Option<String>,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
@@ -184,6 +185,7 @@ impl CompactionManager {
             active_summary: None,
             active_chars: ActiveCharEstimate::default(),
             stage: Default::default(),
+            receipts: Default::default(),
             index: None,
             pending_task: None,
             pending_trigger: None,
@@ -396,6 +398,7 @@ impl CompactionManager {
         self.total_turns = total_messages;
         self.compacted_count = state.compacted_count.min(total_messages);
         self.index = state.hierarchy.clone();
+        self.receipts = Default::default();
         self.active_chars
             .reset_pending(total_messages > self.compacted_count);
         self.active_summary = Some(Summary {
@@ -404,6 +407,7 @@ impl CompactionManager {
             covers_up_to_turn: state.covers_up_to_turn,
             original_turn_count: state.original_turn_count,
         });
+        self.restore_receipts();
         self.suppress_compaction_until_new_message = total_messages > 0;
     }
 
@@ -439,7 +443,8 @@ impl CompactionManager {
         match (self.active_summary.as_ref(), state) {
             (None, None) => true,
             (Some(summary), Some(state)) => {
-                self.index == state.hierarchy && summary.text == state.summary_text
+                self.index == state.hierarchy
+                    && summary.text == state.summary_text
                     && summary.openai_encrypted_content == state.openai_encrypted_content
                     && summary.covers_up_to_turn == state.covers_up_to_turn
                     && summary.original_turn_count == state.original_turn_count
@@ -866,7 +871,8 @@ impl CompactionManager {
     fn raw_token_estimate_with(&self, all_messages: &[Message]) -> usize {
         estimate_compaction_tokens(
             self.active_summary.as_ref(),
-            self.active_message_chars_with(all_messages),
+            self.active_message_chars_with(all_messages)
+                .saturating_sub(self.reduced_chars(all_messages)),
             self.token_budget,
         )
     }
@@ -953,6 +959,11 @@ impl CompactionManager {
             return false;
         }
         let active = self.active_messages(all_messages);
+        let min_tail = if self.adaptive_enabled() {
+            MIN_TURNS_TO_KEEP
+        } else {
+            RECENT_TURNS_TO_KEEP
+        };
         match self.mode {
             CompactionMode::Reactive => {
                 let reactive_threshold = self.effective_reactive_threshold();
@@ -962,13 +973,13 @@ impl CompactionManager {
                         || (reactive_threshold_tokens > 0
                             && self.effective_token_count_with(all_messages)
                                 >= reactive_threshold_tokens))
-                    && active.len() > RECENT_TURNS_TO_KEEP
+                    && active.len() > min_tail
             }
             CompactionMode::Proactive => {
-                active.len() > RECENT_TURNS_TO_KEEP && self.should_compact_proactively(all_messages)
+                active.len() > min_tail && self.should_compact_proactively(all_messages)
             }
             CompactionMode::Semantic => {
-                active.len() > RECENT_TURNS_TO_KEEP && self.should_compact_semantic(all_messages)
+                active.len() > min_tail && self.should_compact_semantic(all_messages)
             }
         }
     }
@@ -979,9 +990,22 @@ impl CompactionManager {
         all_messages: &[Message],
         provider: Arc<dyn Provider>,
     ) {
-        if self.pending_task.is_some() { return; }
-        if self.staged() && !self.suppress_compaction_until_new_message
-            && (self.compaction_config.strategy != "shadow" || !self.should_compact_with(all_messages)) {
+        if self.pending_task.is_some() {
+            return;
+        }
+        if self.adaptive_enabled() {
+            if !self.suppress_compaction_until_new_message && self.last_compaction.is_none() {
+                if let Err(e) = self.start_adaptive(all_messages, provider, false, None) {
+                    crate::logging::warn(&format!("[adaptive] {e}"));
+                }
+            }
+            return;
+        }
+        if self.staged()
+            && !self.suppress_compaction_until_new_message
+            && (self.compaction_config.strategy != "shadow"
+                || !self.should_compact_with(all_messages))
+        {
             let _ = self.start_stage(all_messages, provider, false);
             return;
         }
@@ -1060,6 +1084,10 @@ impl CompactionManager {
         provider: Arc<dyn Provider>,
     ) -> CompactionAction {
         self.refresh_context_cap();
+        if self.adaptive_enabled() {
+            self.check_and_apply_compaction_with(all_messages);
+            self.reclaim_local(all_messages);
+        }
         // If we're already critically full, hard-compact synchronously *before*
         // kicking off any background compaction. Starting a background task here
         // would only get aborted by the hard compact (its summary is computed
@@ -1198,6 +1226,9 @@ impl CompactionManager {
 
         let active = self.active_messages(all_messages);
 
+        if self.adaptive_enabled() {
+            return self.start_adaptive(all_messages, provider, true, None);
+        }
         if self.staged() && self.compaction_config.strategy == "hierarchical" {
             return self.start_stage(all_messages, provider, true);
         }
@@ -1326,6 +1357,7 @@ impl CompactionManager {
                     ActiveCharEstimate::from_messages(self.active_messages(all_messages));
 
                 self.index = result.hierarchy;
+                self.restore_receipts();
                 // Store summary
                 self.active_summary = Some(summary);
                 self.discard_oversized_openai_native_compaction();
@@ -1408,6 +1440,7 @@ impl CompactionManager {
     /// Takes the full message list from the caller.
     pub fn messages_for_api_with(&mut self, all_messages: &[Message]) -> Vec<Message> {
         let mut messages = self.messages_for_continuation_with(all_messages);
+        self.project_receipts(&mut messages, all_messages);
         compact_request_images(&mut messages);
         messages
     }
@@ -1421,6 +1454,11 @@ impl CompactionManager {
         let active = self.active_messages(all_messages);
 
         match &self.active_summary {
+            Some(summary)
+                if summary.text.is_empty() && summary.openai_encrypted_content.is_none() =>
+            {
+                active.to_vec()
+            }
             Some(summary) => {
                 let summary_block = summary
                     .openai_encrypted_content
@@ -1439,7 +1477,9 @@ impl CompactionManager {
                     role: Role::User,
                     content: if self.index.is_some() && summary.openai_encrypted_content.is_none() {
                         hierarchy::sections(&summary.text).into()
-                    } else { vec![summary_block].into() },
+                    } else {
+                        vec![summary_block].into()
+                    },
                     timestamp: None,
                     tool_duration_ms: None,
                 });
@@ -1655,6 +1695,7 @@ impl CompactionManager {
             .min(all_messages.len());
         self.active_chars = remaining;
         self.index = None;
+        self.receipts = Default::default();
         self.active_summary = Some(summary);
         self.observed_input_tokens = None;
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
@@ -1795,12 +1836,14 @@ impl Default for CompactionManager {
     }
 }
 
-#[path = "compaction/summary_generation.rs"]
-mod summary_generation;
-mod route;
-mod tiers;
 mod evidence;
 mod hierarchy;
+mod reduction;
+mod route;
+#[path = "compaction/summary_generation.rs"]
+mod summary_generation;
+mod tiers;
+pub use reduction::{expand as expand_tool_tag, recoverable_tool_tags};
 mod tree;
 mod work;
 use summary_generation::generate_compaction_artifact;

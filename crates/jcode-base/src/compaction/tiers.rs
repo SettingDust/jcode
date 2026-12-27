@@ -58,6 +58,18 @@ struct Levels {
 
 impl Metadata {
     // Render evidence separately from the chosen detail level, never as live instructions.
+    pub(super) fn active_anchors(&self) -> impl Iterator<Item = &str> {
+        self.constraints
+            .iter()
+            .chain(&self.open_tasks)
+            .chain(
+                self.facts
+                    .iter()
+                    .filter(|f| f.category == "CONSTRAINTS")
+                    .map(|f| &f.content),
+            )
+            .map(String::as_str)
+    }
     pub(super) fn anchors(&self) -> impl Iterator<Item = &str> {
         self.constraints
             .iter()

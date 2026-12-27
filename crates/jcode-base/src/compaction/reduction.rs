@@ -1,0 +1,319 @@
+use super::{ContentBlock, Message, evidence};
+use crate::message::TOOL_OUTPUT_MISSING_TEXT;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+
+const AUTO_CHARS: usize = 4096;
+const PREFIX: &str = "[Tool result reduced";
+
+struct Receipt {
+    call: (usize, usize),
+    result: (usize, usize),
+    tag: String,
+    chars: usize,
+    saving: usize,
+    automatic: bool,
+}
+
+fn placeholder(tag: &str) -> String {
+    format!("{PREFIX}, success. Restore with conversation_search(tag=\"{tag}\")]")
+}
+
+fn tag(id: &str, body: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update((id.len() as u64).to_be_bytes())
+        .chain_update(id)
+        .chain_update(body)
+        .finalize();
+    format!("§{}", &format!("{digest:x}")[..32])
+}
+
+// Positions are local to this snapshot. A detached tail and its source history
+// must produce identical tags, even after earlier turns leave the request.
+fn receipts(messages: &[Message]) -> Vec<Receipt> {
+    let cutoff = jcode_compaction_core::hierarchical_ranges(messages, usize::MAX, 1)
+        .last()
+        .map_or(0, |range| range.end);
+    let mut calls = HashMap::new();
+    let mut results = HashSet::new();
+    let mut ambiguous = HashSet::new();
+    let mut signed = HashSet::new();
+    for (i, message) in messages.iter().enumerate() {
+        for (j, block) in message.content.iter().enumerate() {
+            match block {
+                ContentBlock::ToolUse {
+                    id,
+                    thought_signature,
+                    ..
+                } => {
+                    if calls.insert(id, (i, j)).is_some() {
+                        ambiguous.insert(id);
+                    }
+                    if thought_signature.is_some() {
+                        signed.insert(i);
+                    }
+                }
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    if !results.insert(tool_use_id) {
+                        ambiguous.insert(tool_use_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    for (i, message) in messages.iter().enumerate() {
+        for (j, block) in message.content.iter().enumerate() {
+            let ContentBlock::ToolResult {
+                tool_use_id: id,
+                content,
+                is_error,
+            } = block
+            else {
+                continue;
+            };
+            let Some(&call) = calls.get(id) else { continue };
+            if call >= (i, j)
+                || id.is_empty()
+                || ambiguous.contains(id)
+                || content.is_empty()
+                || content.starts_with(PREFIX)
+                || content.contains(TOOL_OUTPUT_MISSING_TEXT)
+                || content.contains(" chars truncated for context recovery]")
+                || content.contains("[truncated]")
+            {
+                continue;
+            }
+            let ContentBlock::ToolUse { name, .. } = &messages[call.0].content[call.1] else {
+                unreachable!()
+            };
+            let tag = tag(id, content);
+            let chars = content.chars().count();
+            let protected = i >= cutoff
+                || signed.contains(&call.0)
+                || *is_error == Some(true)
+                || matches!(
+                    name.as_str(),
+                    "ask_user"
+                        | "request_user_input"
+                        | "send_message_to_user_async"
+                        | "request_user_input_async"
+                        | "permission"
+                        | "approve"
+                )
+                || content.contains("pending approval")
+                || content.contains("awaiting approval");
+            let saving = if protected {
+                0
+            } else {
+                chars.saturating_sub(placeholder(&tag).chars().count())
+            };
+            let automatic = matches!(
+                name.as_str(),
+                "read"
+                    | "agentgrep"
+                    | "grep"
+                    | "bash"
+                    | "shell"
+                    | "exec_command"
+                    | "edit"
+                    | "write"
+                    | "apply_patch"
+                    | "webfetch"
+                    | "websearch"
+            ) && !content.contains("run_in_background")
+                && !content.contains("running in background");
+            entries.push(Receipt {
+                call,
+                result: (i, j),
+                tag,
+                chars,
+                saving,
+                automatic,
+            });
+        }
+    }
+    entries
+}
+
+pub fn recoverable_tool_tags(messages: &[Message]) -> Vec<(String, usize)> {
+    receipts(messages)
+        .into_iter()
+        .map(|r| (r.tag, r.saving))
+        .collect()
+}
+
+pub(super) fn plan(messages: &[Message], _offset: usize, requested: &[String]) -> Vec<String> {
+    let requested: HashSet<_> = requested.iter().collect();
+    receipts(messages)
+        .into_iter()
+        .filter(|r| {
+            r.saving > 0
+                && if requested.is_empty() {
+                    r.automatic && r.chars >= AUTO_CHARS
+                } else {
+                    requested.contains(&r.tag)
+                }
+        })
+        .map(|r| r.tag)
+        .collect()
+}
+
+pub(super) fn apply(messages: &mut [Message], _offset: usize, tags: &[String]) -> usize {
+    if tags.is_empty() {
+        return 0;
+    }
+    let tags: HashSet<_> = tags.iter().collect();
+    let mut saved = 0;
+    for r in receipts(messages) {
+        if r.saving == 0 || !tags.contains(&r.tag) {
+            continue;
+        }
+        let (i, j) = r.result;
+        if let ContentBlock::ToolResult { content, .. } = &mut messages[i].content[j] {
+            *content = placeholder(&r.tag);
+            saved += r.saving;
+        }
+    }
+    saved
+}
+
+pub fn expand(messages: &[Message], tag: &str) -> Option<String> {
+    let r = receipts(messages).into_iter().find(|r| r.tag == tag)?;
+    let ContentBlock::ToolUse {
+        id, name, input, ..
+    } = &messages[r.call.0].content[r.call.1]
+    else {
+        return None;
+    };
+    let ContentBlock::ToolResult {
+        content, is_error, ..
+    } = &messages[r.result.0].content[r.result.1]
+    else {
+        return None;
+    };
+    let clean = |text: &str| evidence::clean_text(text, usize::MAX, 0);
+    Some(serde_json::json!({"tag": tag, "call": clean(name), "id": clean(id), "input": evidence::sanitize(input, usize::MAX, 0), "error": is_error, "receipt": clean(content)}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(id: &str) -> ContentBlock {
+        ContentBlock::ToolUse {
+            id: id.into(),
+            name: "read".into(),
+            input: serde_json::json!({"path":"file.rs", "password":"LEAK"}),
+            thought_signature: None,
+        }
+    }
+
+    fn history(body: &str) -> Vec<Message> {
+        let mut assistant = Message::assistant_text("");
+        assistant.content = vec![call("a")].into();
+        vec![
+            Message::user("start"),
+            assistant,
+            Message::tool_result("a", body, false),
+            Message::user("next"),
+        ]
+    }
+
+    #[test]
+    fn adaptive_receipts_restore_without_changing_continuation() {
+        let body = "原始内容".repeat(2000);
+        let history = history(&body);
+        let mut manager = super::super::CompactionManager::new();
+        manager.compaction_config.strategy = "adaptive".into();
+        manager.compaction_config.adaptive.cache_aware = false;
+        let tags = plan(&history, 0, &[]);
+        assert_eq!(manager.queue_reduction(tags.clone()), 1);
+        manager.reclaim_local(&history);
+        let state = manager.persisted_state().unwrap();
+        assert_eq!(state.compacted_count, 0);
+        manager.restore_persisted_state(&state, history.len());
+        assert!(
+            expand(&manager.messages_for_continuation_with(&history), &tags[0])
+                .unwrap()
+                .contains(&body)
+        );
+        let api = manager.messages_for_api_with(&history);
+        assert!(
+            matches!(&api[2].content[0],ContentBlock::ToolResult{content,..} if content.starts_with(PREFIX))
+        );
+    }
+    #[test]
+    fn stable_tag_restores_scrubbed_source_only() {
+        let body = format!("{}\nAuthorization: Bearer LEAK\nend", "中".repeat(10000));
+        let source = history(&body);
+        let tags = plan(&source, 0, &[]);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags, plan(&source, 97, &[]));
+        let restored = expand(&source, &tags[0]).unwrap();
+        assert!(restored.contains("file.rs") && restored.contains("end"));
+        assert!(!restored.contains("LEAK"));
+        assert!(expand(&history("changed"), &tags[0]).is_none());
+        assert!(expand(&source[2..], &tags[0]).is_none());
+    }
+
+    #[test]
+    fn explicit_reduction_preserves_protocol_and_counts_unicode_once() {
+        let source = history(&"字".repeat(500));
+        assert!(plan(&source, 0, &[]).is_empty());
+        let (tag, saving) = recoverable_tool_tags(&source).pop().unwrap();
+        let tags = plan(&source, 0, &[tag.clone(), tag.clone()]);
+        assert_eq!(tags.len(), 1);
+        let mut request = source.clone();
+        assert_eq!(apply(&mut request, 20, &tags), saving);
+        let ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } = &request[2].content[0]
+        else {
+            panic!()
+        };
+        assert_eq!(tool_use_id, "a");
+        assert_eq!(*is_error, None);
+        assert_eq!(saving, 500 - content.chars().count());
+        assert!(content.contains(&tag));
+        assert_eq!(apply(&mut request, 0, &tags), 0);
+        assert!(expand(&request, &tag).is_none());
+        assert!(expand(&source, &tag).is_some());
+    }
+
+    #[test]
+    fn rejects_current_failed_signed_and_pending_groups() {
+        let body = "x".repeat(AUTO_CHARS);
+        let mut source = history(&body);
+        let tags = plan(&source, 0, &[]);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(apply(&mut source[..3], 0, &tags), 0);
+        source[1].content = vec![call("a"), call("pending")].into();
+        assert_eq!(apply(&mut source, 0, &tags), 0);
+        let mut signed = call("a");
+        if let ContentBlock::ToolUse {
+            thought_signature, ..
+        } = &mut signed
+        {
+            *thought_signature = Some("signature".into());
+        }
+        source[1].content = vec![signed].into();
+        assert!(plan(&source, 0, &tags).is_empty());
+        source[1].content = vec![call("a")].into();
+        source[2] = Message::tool_result("a", &body, true);
+        assert!(plan(&source, 0, &tags).is_empty());
+    }
+
+    #[test]
+    fn missing_truncated_and_ambiguous_sources_are_unavailable() {
+        for body in [TOOL_OUTPUT_MISSING_TEXT, "head\n[truncated]\ntail"] {
+            assert!(recoverable_tool_tags(&history(body)).is_empty());
+        }
+        let mut duplicate = history("one");
+        duplicate.push(Message::tool_result("a", "two", false));
+        assert!(recoverable_tool_tags(&duplicate).is_empty());
+    }
+}

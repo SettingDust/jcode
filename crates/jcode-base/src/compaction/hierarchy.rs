@@ -3,17 +3,23 @@ use jcode_compaction_core::{hierarchical_ranges, message_char_count};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+#[path = "adaptive.rs"]
+mod adaptive;
+pub(super) use adaptive::Receipts;
 type Layers = tiers::Digest;
 type Key = [u8; 32];
 #[derive(Default)]
 pub(super) struct Stage {
     cache: Arc<std::sync::Mutex<HashMap<Key, Layers>>>,
     pending: Option<(usize, Key, bool)>,
+    adaptive_cache: Arc<std::sync::Mutex<HashMap<Key, Vec<(usize, Layers)>>>>,
+    rebuild: Option<(usize, Key)>,
     warmed: usize,
     retry: Option<Instant>,
 }
 impl Stage {
     pub(super) fn failed(&mut self) {
+        self.rebuild = None;
         if self.pending.take().is_some() {
             self.retry = Some(Instant::now() + Duration::from_secs(60));
         }
@@ -32,6 +38,10 @@ struct Index {
     version: u8,
     covered: usize,
     legacy: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reduced: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    snapshot: String,
     tree: tree::Tree,
 }
 
@@ -118,6 +128,8 @@ impl CompactionManager {
                 version: 2,
                 covered: offset,
                 legacy: old,
+                reduced: vec![],
+                snapshot: String::new(),
                 tree: Default::default(),
             });
         let cache = self.stage.cache.clone();
@@ -234,6 +246,11 @@ impl CompactionManager {
         Ok(())
     }
     pub(super) fn discard_stage(&mut self, all: &[Message], result: &CompactionResult) -> bool {
+        if let Some((end, key)) = self.stage.rebuild.take() {
+            self.stage = Stage::default();
+            return self.compacted_count != end
+                || all.get(..end).and_then(|s| fingerprint(s).ok()) != Some(key);
+        }
         let Some((offset, key, preview)) = self.stage.pending.take() else {
             return false;
         };

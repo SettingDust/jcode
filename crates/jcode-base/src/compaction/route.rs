@@ -175,6 +175,57 @@ mod tests {
         let (m0, m1) = index.render(0);
         assert!(m1.is_empty() && m0.contains("no push") && m0.contains("gist"));
     }
+    async fn settle(manager: &mut CompactionManager, history: &[Message]) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while manager.pending_task.is_some() {
+                tokio::task::yield_now().await;
+                manager.check_and_apply_compaction_with(history);
+            }
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn adaptive_publish_restore_and_rebuild() {
+        let mut manager = CompactionManager::new();
+        manager.compaction_config.strategy = "adaptive".into();
+        manager.compaction_config.keep_recent_turns = 2;
+        manager.compaction_config.chunk_tokens = 512;
+        let mut history = vec![
+            Message::user(&"x".repeat(4096)),
+            Message::assistant_text("done"),
+            Message::user(&"y".repeat(4096)),
+            Message::assistant_text("done"),
+            Message::user("next"),
+            Message::user("now"),
+        ];
+        manager
+            .start_adaptive(&history, chat(), true, None)
+            .unwrap();
+        settle(&mut manager, &history).await;
+        let state = manager.persisted_state().unwrap();
+        assert_eq!(state.compacted_count, 4);
+        assert!(state.summary_text.contains("[M0]") && state.summary_text.contains("no push"));
+        manager.restore_persisted_state(&state, history.len());
+        assert!(
+            manager
+                .rebuild_with(&history, chat(), Some((2, 3)))
+                .is_err()
+        );
+        for range in [Some((1, 2)), None] {
+            manager.rebuild_with(&history, chat(), range).unwrap();
+            settle(&mut manager, &history).await;
+            assert_eq!(manager.active_messages(&history).len(), 2);
+            assert_eq!(
+                manager.last_compaction.take().unwrap().trigger,
+                "adaptive-rebuild"
+            );
+        }
+        manager.rebuild_with(&history, chat(), None).unwrap();
+        history[0] = Message::user("new branch");
+        settle(&mut manager, &history).await;
+        assert!(manager.last_compaction.is_none());
+    }
     #[tokio::test]
     async fn compaction_replay_shadow_publish_and_stale_source() {
         for (preview, edit) in [(true, false), (false, false), (false, true)] {
