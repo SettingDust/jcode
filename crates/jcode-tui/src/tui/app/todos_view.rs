@@ -41,6 +41,9 @@ impl App {
         snapshot
     }
     pub(super) fn close_workers(&mut self) {
+        if self.herdr_panels.get_mut().close() && self.workers.page.is_none() {
+            return;
+        }
         let previous = self.workers.previous.take();
         self.workers = Default::default();
         let mut snapshot = self.decorate_workers(self.side_panel.clone(), false);
@@ -52,6 +55,14 @@ impl App {
         self.apply_side_panel_snapshot(snapshot);
     }
     pub(super) fn poll_workers(&mut self) -> bool {
+        if self.herdr_panels.get_mut().enabled() && self.workers.page.is_some() {
+            let visible = self.workers_visible();
+            self.close_workers();
+            if visible {
+                self.herdr_panels.get_mut().open();
+            }
+            return true;
+        }
         if !self.workers_visible()
             || self
                 .workers
@@ -62,18 +73,7 @@ impl App {
         }
         self.refresh_workers(false)
     }
-    fn refresh_workers(&mut self, open: bool) -> bool {
-        if !open && self.workers.page.is_none() {
-            return false;
-        }
-        if open {
-            if !self.workers_visible() {
-                self.workers.previous = self.side_panel.focused_page_id.clone();
-            }
-            self.side_panel_user_hidden = false;
-            self.side_panel_explicit_hidden = false;
-        }
-        self.workers.checked = Some(Instant::now());
+    pub(super) fn worker_rows(&self) -> Vec<String> {
         let mut worker_rows = timeline_agents::rows(self);
         if self.remote_todos_payload.is_some() {
             let state = self.current_todo_state();
@@ -120,6 +120,25 @@ impl App {
                 }
             }
         }
+        worker_rows
+    }
+
+    fn refresh_workers(&mut self, open: bool) -> bool {
+        if open && self.herdr_panels.get_mut().open() {
+            return true;
+        }
+        if !open && self.workers.page.is_none() {
+            return false;
+        }
+        if open {
+            if !self.workers_visible() {
+                self.workers.previous = self.side_panel.focused_page_id.clone();
+            }
+            self.side_panel_user_hidden = false;
+            self.side_panel_explicit_hidden = false;
+        }
+        self.workers.checked = Some(Instant::now());
+        let worker_rows = self.worker_rows();
         let content = if worker_rows.is_empty() {
             "◆ No subagents in this session".to_owned()
         } else {
@@ -629,7 +648,7 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     if command == "/workers" || (command == "/timeline" && arg.trim() == "agents") {
         match arg.trim() {
             "off" => app.close_workers(),
-            "" if app.workers_visible() => app.close_workers(),
+            "" if app.workers_visible() || app.herdr_panels.borrow().visible() => app.close_workers(),
             "" | "on" | "agents" => {
                 app.refresh_workers(true);
             }

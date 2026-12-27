@@ -119,14 +119,17 @@ impl App {
         let server_name = self.remote_server_short_name.as_deref().unwrap_or("jcode");
         let icon = connection_type_icon(self.connection_type.as_deref()).unwrap_or(session_icon);
         let session_label = crate::process_title::terminal_session_label(&session_name, None);
-        let fallback_label = if server_name.eq_ignore_ascii_case("jcode") {
+        let core = crate::tui::herdr::core_terminal();
+        let fallback_label = if core {
+            session_label
+        } else if server_name.eq_ignore_ascii_case("jcode") {
             format!("jcode {session_label}")
         } else {
             format!("jcode/{} {session_label}", server_name.to_lowercase())
         };
-        if server_name.eq_ignore_ascii_case("jcode") {
-            crate::process_title::set_client_display_title(&session_name, is_canary);
-        } else {
+        // On Windows proctitle writes SetConsoleTitleW. A repeated update
+        // would replace the cached OSC title even if its text did not change.
+        if !(cfg!(windows) && core) {
             crate::process_title::set_client_remote_display_title(
                 server_name,
                 &session_name,
@@ -137,7 +140,7 @@ impl App {
             icon,
             display_title,
             Some(&fallback_label),
-            is_canary,
+            is_canary && !core,
         );
         self.set_terminal_title_base(session_id, window_title);
         self.terminal_title.borrow_mut().todo_title = todo_title;

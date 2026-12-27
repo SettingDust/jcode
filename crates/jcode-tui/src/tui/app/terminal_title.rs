@@ -114,6 +114,22 @@ impl App {
         let mut title = self.terminal_title.borrow_mut();
         // Todo snapshots are decoded when received. Never load local files on a UI tick.
         let summary = title.herdr_todos.as_ref().filter(|t| t.id == id);
+        let display_title = self
+            .session
+            .custom_title
+            .as_deref()
+            .or_else(|| summary.and_then(|t| t.title.as_deref()))
+            .or_else(|| {
+                (summary.is_none() && title.session_id == id)
+                    .then_some(title.todo_title.as_deref())
+                    .flatten()
+            })
+            .or(self.session.title.as_deref())
+            .or_else(|| crate::id::extract_session_name(id))
+            .unwrap_or(id);
+        if herdr::core_terminal() {
+            self.herdr_panels.borrow_mut().sync(self, id, display_title);
+        }
         let state = if self.is_processing() {
             AgentState::Working
         } else if summary.is_some_and(|t| t.blocked) {
@@ -160,19 +176,6 @@ impl App {
                 active += usize::from(jcode_tui_render::swarm_gallery::is_active_status(&m.status));
             }
         }
-        let display_title = self
-            .session
-            .custom_title
-            .as_deref()
-            .or_else(|| summary.and_then(|t| t.title.as_deref()))
-            .or_else(|| {
-                (summary.is_none() && title.session_id == id)
-                    .then_some(title.todo_title.as_deref())
-                    .flatten()
-            })
-            .or(self.session.title.as_deref())
-            .or_else(|| crate::id::extract_session_name(id))
-            .unwrap_or(id);
         herdr::sync(
             state,
             id,

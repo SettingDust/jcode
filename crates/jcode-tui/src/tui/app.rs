@@ -149,6 +149,7 @@ mod swarm_hint;
 mod terminal_liveness;
 mod fastsh_command;
 mod terminal_setup_command;
+mod herdr_panels;
 mod terminal_title;
 mod todo_completion;
 mod timeline;
@@ -976,6 +977,7 @@ pub struct App {
     display_user_message_count: usize,
     display_edit_tool_message_count: usize,
     display_edit_line_counts: (usize, usize),
+    herdr_panels: RefCell<herdr_panels::Panels>,
     terminal_title: RefCell<terminal_title::TerminalTitleState>,
     compacted_history_lazy: CompactedHistoryLazyState,
     recent_history_paging: state_ui_history_marker::RecentHistoryPagingState,
