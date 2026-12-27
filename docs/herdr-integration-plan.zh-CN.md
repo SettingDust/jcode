@@ -1,5 +1,11 @@
 # 在 Herdr 中使用 Jcode
 
+## 桌面版 Herdr App 与 herdr-core（`hc`）
+
+在桌面端的终端中启动 `jcode`。Jcode 通过 OSC 7501 上报状态，Agents 列表据此识别会话。默认标签页跟随终端标题，手动命名的标签页保留原名。设置 `JCODE_HERDR_TITLE=0` 可关闭标题同步。用 `hc ls` 查看 Agent 和状态，用 `hc get <地址>` 查看 `title`。下文的侧栏 TOML 和 Worker 新建标签页功能仅适用于 Herdr TUI。
+
+## 终端版 Herdr TUI（`herdr`）
+
 在 Herdr 的终端中运行 `jcode` 即可，无需配置侧栏。在 Herdr 侧栏的 Agents 列表查看会话。Jcode 默认在编辑时保持聊天阅读位置，按 `Alt+S` 可切换输入滚动锁。Jcode 会上报空闲（`idle`）、工作中（`working`）或等待授权（`blocked`）等状态。
 
 有会话标题时，Jcode 将 `title` 设为会话标题，将 `display_agent` 设为 `Jcode · 会话标题`，供侧栏的 `agent` 字段显示。这是展示信息，不会重命名工作区或标签页。
