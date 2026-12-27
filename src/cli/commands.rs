@@ -10,6 +10,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use crate::{browser, gateway, memory, session, storage};
 
 mod ambient;
+pub(super) mod context_entry;
 
 mod menubar;
 mod provider_setup;
@@ -1572,8 +1573,7 @@ struct SessionRenameOutput {
     cleared: bool,
 }
 
-pub fn run_session_excerpt(id: &str, start: usize, end: usize, offset: usize) -> Result<()> {
-    use crate::message::{ContentBlock, Role, legacy_display_role, redact_preview_secrets};
+fn local_context_session(id: &str) -> Result<session::Session> {
     anyhow::ensure!(
         id.starts_with("session_")
             && id
@@ -1582,8 +1582,15 @@ pub fn run_session_excerpt(id: &str, start: usize, end: usize, offset: usize) ->
         "Expected a local session ID"
     );
     let session = session::Session::load(id)?;
+    anyhow::ensure!(session.id == id, "Session unavailable");
+    Ok(session)
+}
+
+pub fn run_session_excerpt(id: &str, start: usize, end: usize, offset: usize) -> Result<()> {
+    use crate::message::{ContentBlock, Role, legacy_display_role, redact_preview_secrets};
+    let session = local_context_session(id)?;
     anyhow::ensure!(
-        session.id == id && start < end && end <= session.messages.len(),
+        start < end && end <= session.messages.len(),
         "Source range unavailable"
     );
     // Read on explicit request only. Keep tool output, reminders and reasoning out of the panel.

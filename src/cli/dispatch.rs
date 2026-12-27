@@ -926,6 +926,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             commands::run_memory_command(map_memory_subcommand(subcmd)).await?;
         }
         Some(Command::Session(subcmd)) => match subcmd {
+            SessionCommand::ContextEntry { session, source, label, index, offset, range } => {
+                commands::context_entry::run(&session, &source, &label, index, offset, range.as_deref())?;
+            }
             SessionCommand::Excerpt {
                 session,
                 start,

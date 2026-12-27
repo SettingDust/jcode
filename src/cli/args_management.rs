@@ -20,6 +20,19 @@ pub(crate) enum ModelCommand {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SessionCommand {
+    /// Read one visible entry in a saved context block, newest first
+    ContextEntry {
+        session: String,
+        source: String,
+        label: String,
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Pin the message range while navigating a growing session
+        #[arg(long)]
+        range: Option<String>,
+    },
     /// Read visible conversation text for a zero-based, end-exclusive message range as JSON
     Excerpt {
         session: String,
