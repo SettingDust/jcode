@@ -6,6 +6,13 @@
 
 Launch `jcode` in an App terminal. Jcode reports status through OSC 7501 so the Agents list can show it and unnamed tabs can follow the terminal title. Manually named tabs keep their names. Check `hc ls` for the agent and status and `hc get <address>` for the title. Set `JCODE_HERDR_TITLE=0` to omit the title. The TUI sidebar layout and worker launcher below apply only to Herdr TUI.
 
+From the repository root, run `python scripts/herdr-app/install.py` to copy the `main` layout to `jcode`. Select `jcode` to use the panels. Switch back to `main` to restore the original layout.
+
+- The single-column floating panel is visible by default. Toggle it with the top-right button. It shows only subagents. Use `/workers on` to open the subagent list and `/workers off` to collapse it.
+- The `Timeline` and `Context` tabs sit alongside `Files` and `Changes`. `Alt+X` toggles Timeline and `Alt+M` toggles the right panel by default. The + menu starts Jcode, and session labels show the animal icon, session name and task.
+
+The panels support only the default local `JCODE_HOME`. Client snapshots contain task names, models, context, and member activity and stay on this machine. Delete `~/.jcode/herdr-panels/enabled` to disable client snapshots.
+
 ## Herdr TUI (`herdr`)
 
 Run `jcode` inside Herdr and check the Agents sidebar. No custom layout is required. Typing keeps the current transcript position by default. Press `Alt+S` in Jcode to toggle this behavior. Jcode reports `idle`, `working`, or `blocked` and uses `title` and `display_agent` to show the session title without renaming the tab.

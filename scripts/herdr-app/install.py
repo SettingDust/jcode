@@ -1,0 +1,156 @@
+"""Install Jcode's personal layout on Herdr App 0.1.21. Run with the app open."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+src = Path(__file__).resolve().parent
+home = Path(os.getenv('HERDR_APP_HOME', Path.home() / '.config/herdr-app'))
+mods = home / 'mods'
+layout = home / 'layouts/jcode.json'
+
+
+def call(*args):
+    return subprocess.check_output(['herdr-app', *args], encoding='utf8')
+
+
+def action(command, **args):
+    call('do', command, json.dumps(args))
+
+
+def write(path, text):
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(text, encoding='utf8')
+    tmp.replace(path)
+
+
+def save(path, value):
+    write(path, json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+
+
+def patch(text, old, new):
+    if text.count(old) != 1:
+        raise RuntimeError('Unsupported Herdr App version, missing unique marker: ' + old)
+    return text.replace(old, new)
+
+
+def customize_tabs(text):
+    text = "import { current, readable } from './data.js';\n" + text
+    text = patch(text, 'const live = clean(lead.title);',
+                 'const live = lead.app === "jcode" ? readable(lead.title) : clean(lead.title);')
+    text = patch(text, 'mod: "new-menu"', 'mod: "jcode-menu"')
+    text = patch(text, 'const windows = w?.platform', '''const showWorkers = Boolean(current());
+    const workersOn = shared("jcode.workers") !== false;
+    const windows = w?.platform''')
+    start = text.index('    const panelWidths = ')
+    end = text.index('    const narrowTab', start)
+    text = text[:start] + """    const iconWidths = (2 + enabled.filter(id => id === 'files' || id === 'changes').length) * 32;
+    const room = tabRoom - (showWorkers ? 28 : 0);
+    const panelIcons = room >= 110 + iconWidths;
+    const tabWidth = room - (panelIcons ? iconWidths : 0);
+""" + text[end:]
+    text = patch(text, '.when(!panelLabels, el => el.tooltip(label))', '.tooltip(label)')
+    text = patch(text, '.when(panelLabels, el => el.child(label))', '')
+    text = patch(text, 'this.syncPanel(space, panel, body, enabled, cx);',
+                 'this.syncPanel(space, panel, body, [...enabled, "timeline", "context"], cx);')
+    text = patch(text, '.when(w?.buttons, el => el.child(h_flex()', '''.when(panelIcons, el => el.child(panelButton("timeline", "Timeline", "mods/workspace-chrome/clock.svg"))
+          .child(panelButton("context", "Context", "mods/workspace-chrome/layers.svg")))
+        .when(showWorkers, el => el.child(button("jcode-workers", svg("mods/jcode-tabs/workers.svg").size(16),
+          workersOn ? "隐藏子智能体" : "显示子智能体", () => setShared("jcode.workers", !workersOn))
+          .when(workersOn, btn => btn.bg(t.selected).text_color(t.foreground))))
+        .when(w?.buttons, el => el.child(h_flex()''')
+    return text.replace('Boolean(program?.icon)', 'Boolean(program?.icon) && lead?.app !== "jcode"')
+
+
+def customize_side(text):
+    text = "import { readable } from './data.js';\n" + text
+    text = patch(text, 'const live = clean(lead?.title);',
+                 'const live = a.app === "jcode" ? readable(lead?.title ?? a.title ?? "") : clean(lead?.title);')
+    text = patch(text, 'const pic = appIcon(a.program, 15, t);', 'const pic = a.app === "jcode" ? null : appIcon(a.program, 15, t);')
+    return patch(text, 'const full = byPriority || a.pinned;',
+                 'const full = a.app !== "jcode" && (byPriority || a.pinned);')
+
+
+def customize_menu(text):
+    # Retain the machine-specific list, including keyboard shortcuts. Only pin locally.
+    text = patch(text, 'const installed = this.agents.filter(a => a.installed);', '''const choicesHere = space?.machine ? this.agents : [
+      { key: "jcode", name: "Jcode", installed: true, tint: true,
+        icon: "mods/jcode-menu/jcode-mark.svg", run: ["jcode"] },
+      ...this.agents.filter(a => a.key !== "jcode")
+    ];
+    const installed = choicesHere.filter(a => a.installed);''')
+    return patch(text, '...this.agents.filter(a => !a.installed)', '...choicesHere.filter(a => !a.installed)')
+
+
+def node(tree, name):
+    if tree.get('id') == name:
+        return tree
+    for child in tree.get('children', []):
+        found = node(child, name)
+        if found:
+            return found
+
+
+def install_data(folder):
+    # Reuse Jcode's own glyphs to render legacy Windows process titles.
+    source = (src.parents[1] / 'crates/jcode-core/src/id.rs').read_text(encoding='utf8')
+    names = source.split('const SESSION_NAMES:', 1)[1].split('];', 1)[0]
+    icons = dict(re.findall(r'\("(\w+)", "([^"]+)"\)', names))
+    write(folder / 'icons.js', 'export const icons = ' + json.dumps(icons, ensure_ascii=False) + ';\n')
+    shutil.copyfile(src / 'data.js', folder / 'data.js')
+
+
+def install():
+    original = json.loads(call('status'))['layout']
+    if original != 'main' or layout.exists():
+        raise SystemExit('Start from main with an unused jcode layout name.')
+    if not shutil.which('jcode'):
+        raise SystemExit('Install the jcode command first.')
+    sources = [('sheet-tabs', 'jcode-tabs', 'main.js', customize_tabs),
+               ('sheet-side', 'jcode-side', 'agents.js', customize_side),
+               ('new-menu', 'jcode-menu', 'main.js', customize_menu)]
+    names = [entry[1] for entry in sources] + ['jcode-panel', 'jcode-float']
+    for name in names:
+        if (mods / name).exists():
+            raise SystemExit('Refusing to replace an existing mod: ' + name)
+    for base, _, file, customize in sources:
+        customize((mods / base / file).read_text(encoding='utf8'))
+    for base, name, file, customize in sources:
+        action('mod.clone', name=base, **{'as': name})
+        js = mods / name / file
+        write(js, customize(js.read_text(encoding='utf8')))
+    shutil.copyfile(src.parents[1] / 'assets/brand/jcode-mark.svg', mods / 'jcode-menu/jcode-mark.svg')
+    write(mods / 'jcode-tabs/workers.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="black" stroke-linecap="round" stroke-width="1.5" d="M3 4h10M6 8h7M3 12h10"/></svg>')
+    for name, source in [('jcode-panel','panel.js'), ('jcode-float','float.js')]:
+        folder = mods / name
+        folder.mkdir()
+        save(folder / 'mod.json', {'place': 'none'})
+        shutil.copyfile(src / source, folder / 'main.js')
+    for name in names:
+        if name != 'jcode-menu':
+            install_data(mods / name)
+        print(name, call('check', str(mods / name)).strip()[:180])
+    action('layout.clone', name='main', **{'as':'jcode'})
+    try:
+        tree = json.loads(layout.read_text(encoding='utf8'))
+        node(tree, 'tabs')['content']['mod'] = 'jcode-tabs'
+        node(tree, 'agents')['content']['mod'] = 'jcode-side'
+        node(tree, 'main').setdefault('floating', []).append({
+            'id':'jcode-workers', 'edge':'right', 'align':'start', 'content':{'mod':'jcode-float'}})
+        body = node(tree, 'panel-body')
+        for page in ('Timeline', 'Context'):
+            body['children'].append({'id':page.lower(), 'type':'block',
+                'content':{'mod':'jcode-panel','props':{'page':page}}})
+        save(layout, tree)
+        directory = Path.home() / '.jcode/herdr-panels'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'enabled').touch()
+    except Exception:
+        action('layout.switch', name=original)
+        raise
+
+
+if __name__ == '__main__':
+    install()

@@ -4,6 +4,14 @@
 
 在桌面端的终端中启动 `jcode`。Jcode 通过 OSC 7501 上报状态，Agents 列表据此识别会话。默认标签页跟随终端标题，手动命名的标签页保留原名。设置 `JCODE_HERDR_TITLE=0` 可关闭标题同步。用 `hc ls` 查看 Agent 和状态，用 `hc get <地址>` 查看 `title`。下文的侧栏 TOML 和 Worker 新建标签页功能仅适用于 Herdr TUI。
 
+在仓库根目录运行 `python scripts/herdr-app/install.py`，将 `main` 布局复制为 `jcode`。切换到 `jcode` 使用面板，切回 `main` 恢复原布局。
+
+- 单列浮窗默认可见，点击右上角按钮可显示或隐藏。浮窗只显示子智能体，点击展开或收起列表。用 `/workers on` 打开子智能体列表，用 `/workers off` 收起。
+- `Timeline` 和 `Context` 标签与 `Files`、`Changes` 并列。默认按 `Alt+X` 切换 Timeline，按 `Alt+M` 切换右栏。
+- 点击加号可选择 Jcode。会话标签显示动物图标、会话名及任务名。
+
+面板仅支持本机默认的 `JCODE_HOME`。客户端快照包含任务名、模型、上下文和成员活动，仅保存在本机。要停用客户端快照，请删除 `~/.jcode/herdr-panels/enabled`。
+
 ## 终端版 Herdr TUI（`herdr`）
 
 在 Herdr 的终端中运行 `jcode` 即可，无需配置侧栏。在 Herdr 侧栏的 Agents 列表查看会话。Jcode 默认在编辑时保持聊天阅读位置，按 `Alt+S` 可切换输入滚动锁。Jcode 会上报空闲（`idle`）、工作中（`working`）或等待授权（`blocked`）等状态。
