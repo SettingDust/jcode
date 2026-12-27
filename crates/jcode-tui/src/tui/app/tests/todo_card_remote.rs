@@ -371,6 +371,8 @@ fn gateway_lane_status_updates_agents_only_and_clears_on_disconnect() {
         &mut app,
         "/timeline live"
     ));
+    // Pending tasks show their owner in expanded mode.
+    assert!(super::commands::handle_session_command(&mut app, "/timeline expand"));
     for (status, task_status, label) in [
         ("", "pending", ""),
         ("running", "pending", "Running"),
