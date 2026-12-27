@@ -145,11 +145,46 @@ pub fn recoverable_tool_tags(messages: &[Message]) -> Vec<(String, usize)> {
 }
 
 pub(super) fn plan(messages: &[Message], _offset: usize, requested: &[String]) -> Vec<String> {
+    select(messages, requested, |_| true)
+}
+
+pub(super) fn distant(messages: &[Message], window: usize) -> Vec<String> {
+    use jcode_compaction_core::{CHARS_PER_TOKEN, content_char_count, hierarchical_ranges};
+
+    let turn_cut = hierarchical_ranges(messages, usize::MAX, 3)
+        .last()
+        .map_or(0, |range| range.end);
+    // The block crossing the threshold counts only for earlier receipts.
+    // Repeated result IDs are already excluded as ambiguous by receipts().
+    let mut token_cut = (0, 0);
+    if window > 0 {
+        let mut newer = 0usize;
+        'suffix: for (i, message) in messages.iter().enumerate().rev() {
+            for (j, block) in message.content.iter().enumerate().rev() {
+                newer = newer.saturating_add(content_char_count(std::slice::from_ref(block)));
+                if newer / CHARS_PER_TOKEN >= window.div_ceil(4) {
+                    token_cut = (i, j);
+                    break 'suffix;
+                }
+            }
+        }
+    }
+    select(messages, &[], |r| {
+        r.result.0 < turn_cut || r.result < token_cut
+    })
+}
+
+fn select(
+    messages: &[Message],
+    requested: &[String],
+    eligible: impl Fn(&Receipt) -> bool,
+) -> Vec<String> {
     let requested: HashSet<_> = requested.iter().collect();
     receipts(messages)
         .into_iter()
         .filter(|r| {
-            r.saving > 0
+            eligible(r)
+                && r.saving > 0
                 && if requested.is_empty() {
                     r.automatic && r.chars >= AUTO_CHARS
                 } else {
@@ -219,6 +254,41 @@ mod tests {
             Message::tool_result("a", body, false),
             Message::user("next"),
         ]
+    }
+
+    #[test]
+    fn distance_counts_authored_turns_and_preserves_auto_rules() {
+        let mut source = history(&"x".repeat(AUTO_CHARS));
+        source.push(Message::user("<system-reminder>notice</system-reminder>"));
+        source.push(Message::user("second"));
+        assert!(distant(&source, 0).is_empty());
+        source.push(Message::user("third"));
+        let tags = plan(&source, 0, &[]);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(distant(&source, 0), tags);
+        assert_eq!(distant(&source, usize::MAX), tags);
+        source[2] = Message::tool_result("a", &"small".repeat(500), false);
+        assert!(distant(&source, 4).is_empty());
+    }
+
+    #[test]
+    fn distance_uses_only_blocks_after_each_receipt() {
+        let body = "x".repeat(AUTO_CHARS);
+        let mut source = history(&body);
+        let tags = plan(&source, 0, &[]);
+        // The only newer text is "next", exactly one estimated token.
+        assert_eq!(distant(&source, 4), tags);
+        assert!(distant(&source, 5).is_empty());
+        source[1].content = vec![call("a"), call("b")].into();
+        let second = Message::tool_result("b", &body, false);
+        source[2].content = vec![source[2].content[0].clone(), second.content[0].clone()].into();
+        assert_eq!(distant(&source, 4096), tags);
+        assert!(distant(&source[..3], 4).is_empty());
+        source[1].content = vec![call("a"), call("b"), call("pending")].into();
+        assert!(distant(&source, 4).is_empty());
+        source[1].content = vec![call("a")].into();
+        source[2] = Message::tool_result("a", &body, true);
+        assert!(distant(&source, 4).is_empty());
     }
 
     #[test]
