@@ -8,7 +8,7 @@ Launch `jcode` in an App terminal. Jcode reports status through OSC 7501 so the 
 
 From the repository root, run `python scripts/herdr-app/install.py` to copy the `main` layout to `jcode`. Select `jcode` to use the panels. Switch back to `main` to restore the original layout.
 
-- The single-column floating panel is visible by default. Toggle it with the top-right button. It shows only subagents. Use `/workers on` to open the subagent list and `/workers off` to collapse it.
+- The single-column floating panel is visible by default. Toggle it with the top-right button. It shows only subagents and expands on entry when the session has members. Use `/workers on` to open the subagent list and `/workers off` to collapse it.
 - The `Timeline` and `Context` tabs sit alongside `Files` and `Changes`. `Alt+X` toggles Timeline and `Alt+M` toggles the right panel by default. The + menu starts Jcode, and session labels show the animal icon, session name and task.
 
 The panels support only the default local `JCODE_HOME`. Client snapshots contain task names, models, context, and member activity and stay on this machine. Delete `~/.jcode/herdr-panels/enabled` to disable client snapshots.

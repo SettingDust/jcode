@@ -6,7 +6,7 @@
 
 在仓库根目录运行 `python scripts/herdr-app/install.py`，将 `main` 布局复制为 `jcode`。切换到 `jcode` 使用面板，切回 `main` 恢复原布局。
 
-- 单列浮窗默认可见，点击右上角按钮可显示或隐藏。浮窗只显示子智能体，点击展开或收起列表。用 `/workers on` 打开子智能体列表，用 `/workers off` 收起。
+- 单列浮窗默认可见，点击右上角按钮可显示或隐藏。浮窗只显示子智能体。进入有成员的会话时默认展开，点击标题可切换展开和收起。用 `/workers on` 打开子智能体列表，用 `/workers off` 收起。
 - `Timeline` 和 `Context` 标签与 `Files`、`Changes` 并列。默认按 `Alt+X` 切换 Timeline，按 `Alt+M` 切换右栏。
 - 点击加号可选择 Jcode。会话标签显示动物图标、会话名及任务名。
 

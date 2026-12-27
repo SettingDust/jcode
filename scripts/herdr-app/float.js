@@ -37,10 +37,8 @@ export default class Workers extends View {
           run('layout.show', {id:'panel'});
         }
       }
-      if (changed) {
-        this.expanded = false;
-        this.scroll = ScrollHandle.new();
-      }
+      if (changed) this.scroll = ScrollHandle.new();
+      if (changed || !this.data) this.expanded = !!data?.agents?.length;
       if (data?.workers && (changed || data.workers !== this.data?.workers)) {
         setShared(toggleKey, true);
         this.expanded = true;
