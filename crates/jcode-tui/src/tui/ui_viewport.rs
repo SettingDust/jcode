@@ -917,7 +917,8 @@ pub(super) fn draw_messages(
             let image_end = region.end_line;
             let is_fit = region.render == jcode_tui_messages::ImageRegionRender::Fit;
             // Framed attachments share the same two-cell gutter as their label.
-            let content_area = if is_fit && prepared.wrapped_copy_offset(abs_idx) == Some(2) {
+            let framed_image = is_fit && prepared.wrapped_copy_offset(abs_idx) == Some(2);
+            let content_area = if framed_image {
                 Rect { x: content_area.x + 2, width: content_area.width.saturating_sub(6), ..content_area }
             } else {
                 content_area
@@ -981,6 +982,9 @@ pub(super) fn draw_messages(
                     // rows this frame. A repaint is nudged on completion.
                     continue;
                 }
+                // Prewarming includes the image widget’s two border cells. Reuse
+                // the same pixel dimensions when the enclosing frame replaces them.
+                let fit_cols = if framed_image { fit_cols.saturating_sub(2).max(1) } else { fit_cols };
                 let marker_visible = abs_idx >= scroll && abs_idx < visible_end;
 
                 if marker_visible {
@@ -1009,7 +1013,7 @@ pub(super) fn draw_messages(
                                 total_height,
                                 0,
                                 centered,
-                                true,
+                                !framed_image,
                             ) {
                                 image_area.height
                             } else {
@@ -1018,7 +1022,7 @@ pub(super) fn draw_messages(
                                     image_area,
                                     frame.buffer_mut(),
                                     centered,
-                                    true,
+                                    !framed_image,
                                 )
                             }
                         } else {
@@ -1066,14 +1070,14 @@ pub(super) fn draw_messages(
                                 total_height,
                                 skip_rows,
                                 centered,
-                                true,
+                                !framed_image,
                             ) {
                                 crate::tui::mermaid::render_image_widget_fit(
                                     hash,
                                     image_area,
                                     frame.buffer_mut(),
                                     centered,
-                                    true,
+                                    !framed_image,
                                 );
                             }
                         } else {
