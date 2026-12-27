@@ -16,10 +16,14 @@ export async function snapshot(id) {
 
 // Older Windows clients sometimes leave their process label as the title.
 import { icons } from './icons.js';
-export function readable(title) {
+export function readable(title = '') {
   const text = title.trim().replace(/ \[self-dev\]$/, '');
+  const session = text.match(/^(\S+) ([\w-]+)(?: · (.+))?$/u);
+  if (session && icons[session[2].toLowerCase()] === session[1]) {
+    return `${session[1]} ${session[3] || '新会话'}`;
+  }
   const match = text.match(/^(?:\p{Emoji_Presentation}\s+)?(?:jcode:[cd]:(?:[^/]+\/)?|jcode(?:\/\S+)?\s+)([\w-]+)$/iu);
   if (!match) return text;
   const name = match[1];
-  return `${icons[name.toLowerCase()] ?? '💫'} ${name[0].toUpperCase()}${name.slice(1)}`;
+  return `${icons[name.toLowerCase()] ?? '💫'} 新会话`;
 }

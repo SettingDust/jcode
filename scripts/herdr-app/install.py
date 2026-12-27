@@ -38,6 +38,8 @@ def patch(text, old, new):
 
 def customize_tabs(text):
     text = "import { current, readable } from './data.js';\n" + text
+    text = patch(text, '.max_w(170).truncate().child(name)',
+                 '.max_w(lead?.app === "jcode" ? 280 : 170).truncate().child(name)')
     text = patch(text, 'const live = clean(lead.title);',
                  'const live = lead.app === "jcode" ? readable(lead.title) : clean(lead.title);')
     text = patch(text, 'mod: "new-menu"', 'mod: "jcode-menu"')
@@ -66,6 +68,8 @@ def customize_tabs(text):
 
 def customize_side(text):
     text = "import { readable } from './data.js';\n" + text
+    text = patch(text, '.max_w(full && detail ? 112 : 200)',
+                 '.when(a.app !== "jcode", el => el.max_w(full && detail ? 112 : 200))')
     text = patch(text, 'const live = clean(lead?.title);',
                  'const live = a.app === "jcode" ? readable(lead?.title ?? a.title ?? "") : clean(lead?.title);')
     text = patch(text, 'const pic = appIcon(a.program, 15, t);', 'const pic = a.app === "jcode" ? null : appIcon(a.program, 15, t);')
