@@ -437,6 +437,47 @@ struct SummaryNode {
     end: usize,
     children: Vec<String>,
     layers: [String; 4],
+    meta: Option<SummaryMeta>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SummaryMeta {
+    importance: u8,
+    facts: Vec<SummaryFact>,
+    constraints: Vec<String>,
+    decisions: Vec<String>,
+    events: Vec<String>,
+    open_tasks: Vec<String>,
+    user_observations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SummaryFact {
+    category: String,
+    content: String,
+}
+
+impl SummaryMeta {
+    fn render(&self) -> String {
+        let mut lines = vec![format!("Importance: {}", self.importance)];
+        if !self.facts.is_empty() {
+            lines.push("Key facts:".into());
+            for fact in &self.facts {
+                lines.push(format!("- [{}] {}", fact.category, fact.content));
+            }
+        }
+        for (label, entries) in [
+            ("Constraint", &self.constraints),
+            ("Decision", &self.decisions),
+            ("Event", &self.events),
+            ("Open task", &self.open_tasks),
+            ("User observation", &self.user_observations),
+        ] {
+            lines.extend(entries.iter().map(|entry| format!("{label}: {entry}")));
+        }
+        crate::message::redact_preview_secrets(&lines.join("\n"))
+    }
 }
 
 fn summary_tree(session: &Session) -> Option<SummaryTree> {
@@ -470,13 +511,16 @@ impl SummaryTree {
         let mut hits = 0;
         if query.trim().is_empty() { return out; }
         for (id, node) in &self.nodes {
-            for (index, layer) in node.layers.iter().enumerate() {
-                let safe = crate::message::redact_preview_secrets(layer);
+            let layers = node.layers.iter().enumerate().map(|(index, layer)| {
+                (format!("P{}", index + 1), crate::message::redact_preview_secrets(layer))
+            });
+            let metadata = node.meta.iter().map(|meta| (String::from("meta"), meta.render()));
+            for (source, safe) in layers.chain(metadata) {
                 let lower = safe.to_lowercase();
                 if lower.contains(&query) {
                     if hits == 0 { out.push_str(SUMMARY_HEADER); }
                     let snippet = snippet_from_lower(&safe, &lower, &query);
-                    out.push_str(&format!("{} P{}: {snippet}\n", node.label(id), index + 1));
+                    out.push_str(&format!("{} {source}: {snippet}\n", node.label(id)));
                     hits += 1;
                     break;
                 }
@@ -499,6 +543,10 @@ fn expand_node(tree: Option<&SummaryTree>, id: &str, tier: u8, budget: usize) ->
     };
     let safe = crate::message::redact_preview_secrets(&node.layers[usize::from(tier - 1)]);
     let mut out = format!("{SUMMARY_HEADER}{} P{tier}\n{safe}", node.label(id));
+    if let Some(meta) = &node.meta {
+        out.push('\n');
+        out.push_str(&meta.render());
+    }
     if out.len() > budget {
         const CUT: &str = "\n[truncated]";
         out.truncate(out.floor_char_boundary(budget - CUT.len()));
@@ -699,6 +747,26 @@ mod tests {
         assert!(expand_node(Some(&tree), "missing", 1, 128).contains("unavailable"));
         raw["version"] = json!(1);
         assert!(SummaryTree::parse(&raw.to_string()).is_none());
+    }
+
+    #[test]
+    fn summary_metadata_is_searchable_redacted_and_bounded() {
+        let raw = json!({"version":2,"tree":{"roots":["n"],"nodes":{"n":{
+            "level":1,"start":0,"end":3,"children":[],"layers":["brief","two","three","four"],
+            "meta":{"importance":87,"facts":[{"category":"storage","content":"SQLite"}],
+                "constraints":["offline"],"decisions":["retain"],"events":["migrated"],
+                "openTasks":["backup"],"userObservations":["DB_PASSWORD=private_tail nearby", "细节".repeat(200)]}
+        }}}});
+        let tree = SummaryTree::parse(&raw.to_string()).unwrap();
+        for query in ["87", "storage", "sqlite", "offline", "retain", "migrated", "backup", "nearby"] {
+            let hit = tree.search(query);
+            assert!(hit.contains("meta:") && !hit.contains("private_tail"), "{query}");
+        }
+        assert!(tree.search("private_tail").is_empty());
+        let out = expand_node(Some(&tree), "n", 1, 512);
+        assert!(out.contains("brief") && out.contains("[storage] SQLite"));
+        assert!(!out.contains("private_tail"));
+        assert!(out.len() <= 512 && out.ends_with("[truncated]"));
     }
 
     #[test]
