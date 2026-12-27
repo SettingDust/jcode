@@ -98,6 +98,11 @@ function loadEntry(cx,ctx,state,source,item,index=0,range=null,offset=0,previous
   });
 }
 
+function arrow(t,icon,hint,id,action) {
+  const el=text(icon,action?t.muted:t.border,17).px(5).rounded(4);
+  return action?button(el.hover(e=>e.bg(t.hover)),id,action).tooltip(hint):el;
+}
+
 function blockDetails(t,ctx,state,source,item,step) {
   const color=palette[source.id][1];
   const name=itemName(item);
@@ -107,8 +112,7 @@ function blockDetails(t,ctx,state,source,item,step) {
     .child(text(`≈ ${amount(item.tokens)} token`,t.muted,11));
   if(source.items.length>1) {
     for(const [delta,icon,hint] of [[-1,'‹','上一块'],[1,'›','下一块']]) {
-      title.child(button(text(icon,t.muted,17).px(5).rounded(4).hover(e=>e.bg(t.hover)),
-        `step-${delta}`,cx=>step(cx,delta)).tooltip(hint));
+      title.child(arrow(t,icon,hint,`step-${delta}`,cx=>step(cx,delta)));
     }
   }
   const box=v_flex().gap(8).pt(10).pb(12).flex_none().child(title);
@@ -125,9 +129,10 @@ function blockDetails(t,ctx,state,source,item,step) {
   const {index,count,range,previous,next}=entry;
   const nav=h_flex().items_center().gap(10)
     .child(text(`消息 ${entry.message} · ${index+1}/${count}`,t.muted,11).flex_1().truncate());
-  if(index>0)nav.child(link('较新','newer',cx=>loadEntry(cx,ctx,state,source,item,index-1,range)));
-  if(index+1<count)nav.child(link('较早','older',cx=>loadEntry(cx,ctx,state,source,item,index+1,range)));
   nav.child(link('刷新','refresh',refresh));
+  if(count>1)nav.child(h_flex().items_center().gap(7)
+    .child(arrow(t,'‹','较新','newer',index>0 && (cx=>loadEntry(cx,ctx,state,source,item,index-1,range))))
+    .child(arrow(t,'›','较早','older',index+1<count && (cx=>loadEntry(cx,ctx,state,source,item,index+1,range)))));
   box.child(nav).child(rule(t));
   if(next || previous.length) {
     const pages=h_flex().items_center().gap(12).child(text(`第 ${previous.length+1} 段`,t.muted,11).flex_1());
