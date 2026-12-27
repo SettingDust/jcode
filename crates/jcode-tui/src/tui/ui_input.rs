@@ -1100,12 +1100,33 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         Some(label) => serverless_badge::render(frame, &label, area, facts.route_width()),
         None => area,
     };
-    let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
+    let spans = overscroll_live_spans(&facts, area.width as usize, data.is_compacting);
     if spans.is_empty() {
         return;
     }
     let line = Line::from(spans).alignment(alignment);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn overscroll_live_spans(
+    facts: &OverscrollFacts,
+    width: usize,
+    compacting: bool,
+) -> Vec<Span<'static>> {
+    if !compacting {
+        return overscroll_fit_facts(facts, width).0;
+    }
+    let badge = Span::styled(
+        overscroll_truncate_label("Compacting", width),
+        Style::default().fg(Color::Yellow),
+    );
+    let available = width.saturating_sub(badge.width() + 1);
+    let mut spans = vec![badge];
+    if available > 0 {
+        spans.push(Span::raw(" "));
+        spans.extend(overscroll_fit_facts(facts, available).0);
+    }
+    spans
 }
 
 /// Render only the supplied session facts. Unlike the live adapter this never

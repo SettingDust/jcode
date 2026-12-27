@@ -61,6 +61,12 @@ pub(crate) trait DisplayMessageRoleExt {
 
 impl DisplayMessageRoleExt for DisplayMessage {
     fn effective_role(&self) -> &str {
+        // Elapsed reviews are system prompts, not lifecycle status cards.
+        if matches!(self.role.as_str(), "user" | "system" | "background_task")
+            && self.content.trim_start().starts_with("**Background task elapsed review** `")
+        {
+            return "system";
+        }
         if matches!(self.role.as_str(), "user" | "system")
             && crate::message::is_background_task_notification_content(&self.content)
         {
@@ -75,6 +81,18 @@ impl DisplayMessageRoleExt for DisplayMessage {
 mod tests {
     use super::*;
     use jcode_tui_messages::DisplayMessage;
+
+    #[test]
+    fn elapsed_reviews_use_system_frame_for_live_and_restored_roles() {
+        let content = "  **Background task elapsed review** `14862425p5` · `记录此次 Jcode 主程序` (`bash`) · running 300s total";
+        for role in ["user", "system", "background_task"] {
+            let mut msg = DisplayMessage::user(content);
+            msg.role = role.into();
+            assert_eq!(msg.effective_role(), "system", "source role: {role}");
+            assert_eq!(msg.content, content);
+        }
+        assert_eq!(DisplayMessage::assistant(content).effective_role(), "assistant");
+    }
 
     #[test]
     fn swarm_await_wake_reports_use_notification_role_without_changing_content() {

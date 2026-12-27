@@ -91,11 +91,11 @@ fn content_prefers_display_as_logical_lines(content: &str) -> bool {
 }
 
 fn user_prompt_accent_style() -> Style {
-    Style::default().fg(user_color()).bg(user_bg())
+    Style::default().fg(user_color())
 }
 
 fn user_prompt_text_style() -> Style {
-    Style::default().fg(user_text()).bg(user_bg())
+    Style::default().fg(user_text())
 }
 
 fn default_message_alignment(role: &str, centered: bool) -> ratatui::layout::Alignment {
@@ -328,6 +328,19 @@ fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u6
         member.runtime.auth_method.hash(&mut hasher);
     }
     hasher.finish()
+}
+
+fn push_spawned_member(ctx: &BodyRenderCtx<'_>, acc: &mut BodyAcc, msg: &DisplayMessage, padding: usize) {
+    if let Some(member) = spawned_member_for_tool(msg, &ctx.swarm_members) {
+        let indent = " ".repeat(padding);
+        for mut line in crate::tui::info_widget::swarm_gallery::render_swarm_chat_card_lines(
+            std::slice::from_ref(member),
+            (ctx.width as usize).saturating_sub(1 + indent.len()),
+        ) {
+            line.spans.insert(0, Span::raw(indent.clone()));
+            acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
+        }
+    }
 }
 
 fn spawned_member_for_tool<'a>(
@@ -1168,7 +1181,7 @@ pub(super) fn build_body_from_base(
     // A new or changed result can change the preceding group's header/count.
     let mut k = k;
     if app.tool_folds().is_some() {
-        k = tool_fold::rewind(messages, k);
+        k = tool_fold::rewind(messages, k, prev_count);
     }
     // Prepend (suffix) reuse: when older compacted history is loaded in, the
     // new transcript is `new head + unchanged old messages`, so the prefix
@@ -1345,6 +1358,7 @@ mod viewport_preview_tests;
 struct BodyAcc {
     // Exclusive end and expansion state of the current contiguous tool run.
     tool_run: (usize, bool),
+    last_tool: std::cell::OnceCell<Option<usize>>,
     fold_rows: Vec<(usize, bool, Option<usize>)>,
     frames: Vec<(std::ops::Range<usize>, Style, &'static str)>,
     lines: Vec<Line<'static>>,
@@ -2468,7 +2482,7 @@ fn wrap_framed_lines(
                     } else {
                         ("╰", "╯")
                     };
-                    // Batch summaries are already width-budgeted, styled tool rows.
+                    // Tool summaries are already width-budgeted, styled tool rows.
                     // Keep their raw text and map only the leading border as a gutter.
                     if orig_idx == range.start && label.is_empty() && row.width() > 0 {
                         let fill = user_width.saturating_sub(row.width() + 5);

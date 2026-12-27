@@ -35,3 +35,7 @@ rustc-wrapper = "scripts/rustc-parallel-frontend"
 # memory-safe on a ~15 GiB machine while staying parallel. The adaptive
 # dev_cargo.sh path uses more cores when memory allows.
 jobs = 4
+
+# Use the LLVM linker bundled with the Windows Rust toolchain.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

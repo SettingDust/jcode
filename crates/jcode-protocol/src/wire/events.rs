@@ -539,6 +539,9 @@ pub enum ServerEvent {
     #[serde(rename = "memory_activity")]
     MemoryActivity { activity: MemoryActivitySnapshot },
 
+    /// Session-scoped background work, independent of turn completion.
+    #[serde(rename = "compaction_activity")]
+    CompactionActivity { session_id: String, active: bool },
     /// Context compaction occurred (background summary or emergency drop)
     #[serde(rename = "compaction")]
     Compaction {

@@ -21,6 +21,33 @@ fn completed_response_test_app() -> App {
     app
 }
 
+#[test]
+fn remote_compaction_activity_is_session_scoped() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_session_id = Some("current".into());
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        for (session, active, expected) in [
+            ("other", true, false),
+            ("current", true, true),
+            ("other", false, true),
+            ("current", false, false),
+        ] {
+            app.handle_server_event(
+                crate::protocol::ServerEvent::CompactionActivity {
+                    session_id: session.into(),
+                    active,
+                },
+                &mut remote,
+            );
+            assert_eq!(app.remote_compacting, expected);
+        }
+    });
+}
+
 fn response_test_compaction() -> crate::protocol::ServerEvent {
     crate::protocol::ServerEvent::Compaction {
         trigger: "automatic".into(),

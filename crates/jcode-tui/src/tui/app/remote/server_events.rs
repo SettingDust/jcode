@@ -1694,6 +1694,7 @@ fn handle_server_event_inner(
             let prev_session_id = app.remote_session_id.clone();
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.remote_compacting = false;
                 app.hosted_failover_source = None;
                 app.serving_route = None;
             }
@@ -3382,6 +3383,12 @@ fn handle_server_event_inner(
             ));
             app.set_status_notice(crate::message::input_shell_status_notice(&result));
             false
+        }
+        ServerEvent::CompactionActivity { session_id, active } => {
+            if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
+                return false;
+            }
+            return std::mem::replace(&mut app.remote_compacting, active) != active;
         }
         ServerEvent::Compaction {
             trigger,

@@ -15,7 +15,7 @@ pub(crate) fn prompt_preview_lines(
         usize,
         u16,
         ratatui::layout::Alignment,
-        [Color; 4],
+        [Color; 3],
     );
     thread_local! {
         static MEMO: std::cell::RefCell<Option<(Key, Vec<Line<'static>>)>> =
@@ -33,7 +33,7 @@ pub(crate) fn prompt_preview_lines(
         text.len(),
         width,
         align,
-        [user_bg(), dim_color(), user_color(), user_text()],
+        [dim_color(), user_color(), user_text()],
     );
     if let Some(hit) = MEMO.with(|m| {
         m.borrow()
@@ -60,7 +60,7 @@ fn prompt_preview_lines_uncached(
     }
     let prefix = UnicodeWidthStr::width(crate::tui::ui::prepare::USER_MARKER);
     let content_width = usize::from(width).saturating_sub(prefix + 2);
-    let style = Style::default().dim().bg(user_bg());
+    let style = Style::default().dim();
     let mut lines = Vec::with_capacity(2);
     let long = UnicodeWidthStr::width(text.as_str()) > content_width;
     let (head, tail) = if long {

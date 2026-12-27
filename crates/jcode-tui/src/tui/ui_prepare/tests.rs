@@ -542,6 +542,7 @@ fn user_prompt_frame_preserves_wrapped_source_and_copy_offsets() {
         .push((0..acc.lines.len(), Style::default(), " User"));
     let prepared = acc.wrap(20);
     assert!(prepared.wrapped_lines.len() > 4);
+    assert!(prepared.wrapped_lines.iter().flat_map(|line| &line.spans).all(|span| span.style.bg.is_none()));
     assert!(prepared.wrapped_lines.iter().all(|row| row.width() == 18));
     assert_eq!(prepared.wrapped_copy_offsets[1], 4);
     assert_eq!(

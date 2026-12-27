@@ -491,6 +491,7 @@ pub enum BusEvent {
     VoiceInputWake,
     /// Background compaction task finished (check_and_apply should be called)
     CompactionFinished,
+    CompactionActivityChanged(String),
     /// Provider's available models list may have changed
     ModelsUpdated,
     /// A single route's usage changed. Carries its snapshot so busy agents do

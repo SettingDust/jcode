@@ -40,12 +40,14 @@ enum Pin {
     Children,
 }
 
+fn is_spawn(tc: &crate::message::ToolCall) -> bool {
+    tools_ui::canonical_tool_name(&tc.name) == "swarm" && tc.input["action"] == "spawn"
+}
+
 fn native_receipt(msg: &DisplayMessage, tc: &crate::message::ToolCall) -> bool {
     match tools_ui::canonical_tool_name(&tc.name) {
-        "swarm" => matches!(
-            tc.input["action"].as_str(),
-            Some("spawn" | "message" | "stop" | "resume" | "retry")
-        ) || msg.content.contains("Spawned new agent: "),
+        "swarm" => matches!(tc.input["action"].as_str(), Some("message" | "stop" | "resume" | "retry"))
+            && msg.content.lines().count() <= 1,
         "schedule" => true,
         _ => false,
     }
@@ -119,7 +121,18 @@ fn run_len_inner(messages: &[DisplayMessage], first_checked: bool) -> usize {
     n
 }
 
-pub(super) fn rewind(messages: &[DisplayMessage], mut at: usize) -> usize {
+// Appending or removing a tool can change which group is open, even across
+// intervening replies, status messages and background notices.
+pub(super) fn rewind(messages: &[DisplayMessage], at: usize, previous_len: usize) -> usize {
+    let at = if at < previous_len || last_tool(&messages[at..]).is_some() {
+        last_tool(&messages[..at]).unwrap_or(at)
+    } else {
+        at
+    };
+    run_start(messages, at)
+}
+
+fn run_start(messages: &[DisplayMessage], mut at: usize) -> usize {
     while at > 0
         && (candidate(&messages[at - 1]) || messages::is_kv_cache_footer(&messages[at - 1]))
         && !ends_run(&messages[at - 1])
@@ -136,12 +149,15 @@ pub(crate) fn closes_paused_group(
     owner: usize,
     next: &DisplayMessage,
 ) -> bool {
-    if !ends_run(next) && (candidate(next) || messages::is_kv_cache_footer(next)) {
+    if next.effective_role() != "tool" {
         return false;
     }
-    let start = rewind(history, history.len());
-    let run = &history[start..];
-    start <= owner && owner < history.len() && !single_tool(run)
+    let Some(last) = last_tool(history) else { return false };
+    if !candidate(&history[last]) { return false; }
+    let start = run_start(history, last);
+    let run = &history[start..start + run_len(&history[start..])];
+    start <= owner && owner < start + run.len() && !single_tool(run)
+        && (start + run.len() < history.len() || run.last().is_some_and(ends_run) || !candidate(next))
 }
 
 fn single_tool(run: &[DisplayMessage]) -> bool {
@@ -159,10 +175,13 @@ pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String
     Some(fold_key(msg, i, group))
 }
 
-// A reply closes the current activity. Keep its manual collapse separate
-// from explicit expansions of historical groups.
-pub(crate) fn active_group(tail: &[DisplayMessage], count: usize) -> bool {
-    count == tail.len() && tail.last().is_some_and(|msg| !ends_run(msg))
+// Status rows and replies do not displace the most recent tool.
+pub(crate) fn last_tool(messages: &[DisplayMessage]) -> Option<usize> {
+    messages.iter().rposition(|msg| msg.effective_role() == "tool")
+}
+
+pub(crate) fn active_group(start: usize, count: usize, last: Option<usize>) -> bool {
+    last.is_some_and(|i| (start..start + count).contains(&i))
 }
 
 pub(crate) fn group_toggle(msg: &DisplayMessage, i: usize, active: bool) -> (String, bool) {
@@ -211,6 +230,14 @@ fn row(acc: &mut BodyAcc, width: u16, text: String) {
     ));
 }
 
+fn header_width(width: u16, tc: &crate::message::ToolCall) -> u16 {
+    if width >= 20 && (tools_ui::is_edit_tool_name(&tc.name) || tools_ui::canonical_tool_name(&tc.name) == "batch") {
+        width - 6
+    } else {
+        width
+    }
+}
+
 fn tool_row(
     acc: &mut BodyAcc,
     width: u16,
@@ -244,7 +271,11 @@ fn tool_row(
     }
     let budget = (width as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>() + 3);
     if budget > 3 {
-        let summary = tools_ui::get_tool_summary_with_budget(tc, budget, Some(budget));
+        let summary = if is_spawn(tc) {
+            "spawn".to_owned()
+        } else {
+            tools_ui::get_tool_summary_with_budget(tc, budget, Some(budget))
+        };
         if !summary.trim().is_empty() && summary.trim() != intent {
             spans.push(Span::styled(
                 format!("  {}", summary.trim().replace(char::is_control, " ")),
@@ -449,7 +480,8 @@ pub(super) fn render(
         let run = &ctx.messages[i..i + count];
         let single = single_tool(run);
         grouped = !single;
-        let active = active_group(&ctx.messages[i..], count);
+        let last = *acc.last_tool.get_or_init(|| last_tool(ctx.messages));
+        let active = active_group(i, count, last);
         let expanded = single || (active != open.contains(&group_toggle(msg, i, active)));
         acc.tool_run = (i + count, expanded);
         let arrow = if expanded {
@@ -476,7 +508,7 @@ pub(super) fn render(
                 "{prefix}{} {}{more}  {}",
                 icon(&tc.name),
                 tc.name,
-                tools_ui::get_tool_activity_detail(tc)
+                if is_spawn(tc) { tc.intent.clone().unwrap_or_else(|| "spawn".into()) } else { tools_ui::get_tool_activity_detail(tc) }
             )
         } else if thought {
             " Thinking".into()
@@ -553,7 +585,7 @@ pub(super) fn render(
     if !single {
         tool_row(
             acc,
-            ctx.width,
+            if details && !batch { header_width(ctx.width, tc) } else { ctx.width },
             tc,
             if keep_open { String::new() } else { format!("{indent}{arrow} ") },
             tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
@@ -564,6 +596,16 @@ pub(super) fn render(
                 msg.duration_secs,
             ),
         );
+    }
+    if details && is_spawn(tc) && !tools_ui::ToolStatus::new(Some(tc), &msg.content).failed() {
+        push_spawned_member(ctx, acc, msg, indent.len() + 4);
+        let tasks = tc.input["tasks"].as_array().into_iter().flatten().filter_map(|v| v.as_str());
+        for text in tc.input["prompt"].as_str().into_iter().chain(tasks).chain([msg.content.as_str()]) {
+            for line in text.lines() {
+                acc.push_auto(Line::from(format!("{indent}    │ {}", line.replace(char::is_control, " "))));
+            }
+        }
+        return true;
     }
     if details || single || fixed {
         let content: &str = if let Some((body, mut calls)) = calls {
@@ -647,7 +689,7 @@ pub(super) fn render(
                     };
                     tool_row(
                         acc,
-                        ctx.width,
+                        if single && expanded { header_width(ctx.width, &sub) } else { ctx.width },
                         &sub,
                         format!("{prefix}{background}"),
                         failed,

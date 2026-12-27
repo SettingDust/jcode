@@ -205,14 +205,6 @@ pub fn prompt_entry_color(base: Color, t: f32) -> Color {
     blend_color(base, peak, phase.clamp(0.0, 1.0) * 0.7)
 }
 
-pub fn prompt_entry_bg_color(base: Color, t: f32) -> Color {
-    let spotlight = rgb(58, 66, 82);
-    let ease_in = 1.0 - (1.0 - t).powi(3);
-    let ease_out = (1.0 - t).powi(2);
-    let phase = (ease_in * ease_out * 1.65).clamp(0.0, 1.0);
-    blend_color(base, spotlight, phase * 0.85)
-}
-
 pub fn prompt_entry_shimmer_color(base: Color, pos: f32, t: f32) -> Color {
     let travel = (t * 1.15).clamp(0.0, 1.0);
     let width = 0.18;

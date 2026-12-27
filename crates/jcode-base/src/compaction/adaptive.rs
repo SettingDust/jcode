@@ -469,7 +469,9 @@ impl CompactionManager {
         if covered == base + end {
             index.snapshot = work::snapshot(&all[..covered]);
         }
+        let activity = self.schedule.scope.as_deref().map(activity::Running::start);
         self.pending_task = crate::runtime_activity::spawn(async move {
+            let _activity = activity;
             let start = Instant::now();
             let work = async {
                 let model = route::resolve(

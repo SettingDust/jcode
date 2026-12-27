@@ -279,16 +279,10 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                     .cloned()
                     .unwrap_or(serde_json::Value::Null),
             ),
-            (
-                "prompt",
-                input
-                    .get("prompt")
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        serde_json::Value::String(crate::util::truncate_str(s, 160).to_string())
-                    })
-                    .unwrap_or(serde_json::Value::Null),
-            ),
+            // Expanded spawn rows show the original assignment.
+            ("prompt", input["prompt"].clone()),
+            ("tasks", input["tasks"].clone()),
+            ("label", input["label"].clone()),
             (
                 "message",
                 input

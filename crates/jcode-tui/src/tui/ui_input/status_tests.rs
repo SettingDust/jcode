@@ -262,6 +262,14 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
     };
     let (wide, _) = overscroll_fit_facts(&facts, 80);
     assert_eq!(text(&wide), "☁ jcode-cloud:~/jcode Opus");
+    assert_eq!(text(&overscroll_live_spans(&facts, 80, false)), text(&wide));
+    for width in 1..=80 {
+        let line = Line::from(overscroll_live_spans(&facts, width, true));
+        assert!(line.width() <= width);
+        if width >= 10 {
+            assert!(line.to_string().starts_with("Compacting"));
+        }
+    }
     let (narrow, fit) = overscroll_fit_facts(&facts, 14);
     assert!(fit);
     assert_eq!(text(&narrow), "☁ ~/jcode Opus");

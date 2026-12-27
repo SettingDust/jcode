@@ -1671,7 +1671,7 @@ impl App {
             use crate::tui::ui::prepare::tool_fold;
             let tail = &self.display_messages[index..];
             let count = if group { tool_fold::run_len(tail) } else { 0 };
-            let active = group && tool_fold::active_group(tail, count);
+            let active = group && tool_fold::active_group(index, count, tool_fold::last_tool(&self.display_messages));
             let key = if active { tool_fold::group_toggle(msg, index, true) } else { key };
             let was_toggled = self.expanded_tools.remove(&key);
             if !was_toggled {

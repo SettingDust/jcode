@@ -58,7 +58,7 @@ pub(super) fn refresh(
         }
     }
     if app.tool_folds().is_some() && (keep < base.msg_count || keep < messages.len()) {
-        keep = tool_fold::rewind(messages, keep);
+        keep = tool_fold::rewind(messages, keep, base.msg_count);
     }
     if keep < base.msg_count {
         truncate_prepared_to_boundary(Arc::make_mut(&mut body), keep);

@@ -18,6 +18,7 @@ pub(super) fn render_message_into(
     let role = msg.effective_role();
     // Keep routine await notices and pinned todo tool messages in
     // display_messages for history fidelity, but omit their transcript cards.
+    let message_start = acc.lines.len();
     let mut native = None;
     let folded = tool_fold::render(ctx, acc, msg_global_idx, &mut native);
     let answer = folded.then(|| tool_fold::answer(msg)).flatten();
@@ -217,46 +218,27 @@ pub(super) fn render_message_into(
             let framed = width >= 20
                 && (batch || msg.tool_data.as_ref().is_some_and(|tc| tools_ui::is_edit_tool_name(&tc.name)))
                 && msg.tool_data.as_ref().is_none_or(|tc| !ctx.anchored_images.by_tool.contains_key(&tc.id));
-            let start = acc.lines.len();
-            if framed && !batch {
-                acc.push_blank();
-            }
+            // The fold renderer may already have emitted a clickable title.
+            // Use it as the top border, or take the native header if it did not.
+            let has_title = acc.lines.len() > message_start;
+            let start = acc.lines.len() - usize::from(has_title);
             let width = if framed {
                 width.saturating_sub(6)
             } else {
                 width
             };
-            let tool_start_line = acc.lines.len();
             let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
                 messages::render_tool_message_with_status(msg, width, mode, &status)
             });
-            let skip = usize::from(
-                ctx.app.and_then(|app| app.tool_folds()).is_some()
-                    && msg.tool_data.as_ref().is_some_and(|tc| {
-                        !ctx.anchored_images.by_tool.contains_key(&tc.id)
-                            && ((!batch && failed)
-                                || tools_ui::is_edit_tool_name(&tc.name)
-                                || (batch && !framed && native.is_some()))
-                    })
-                    && cached.len() > 1,
-            );
-            if failed && let Some(target) = tool_message_copy_target(msg, cached.len() - skip) {
-                acc.copy_targets
-                    .push(offset_copy_target(target, tool_start_line));
-            }
+            let skip = usize::from(has_title && (framed || failed || batch || msg.tool_data.as_ref()
+                .is_some_and(|tc| tools_ui::is_edit_tool_name(&tc.name))));
             for line in cached.into_iter().skip(skip) {
                 acc.push_auto(align_if_unset(line, align));
             }
-            if let Some(member) = spawned_member_for_tool(msg, &ctx.swarm_members) {
-                let indent = "    ";
-                for mut line in crate::tui::info_widget::swarm_gallery::render_swarm_chat_card_lines(
-                    std::slice::from_ref(member),
-                    (width as usize).saturating_sub(1 + indent.len()),
-                ) {
-                    line.spans.insert(0, Span::raw(indent));
-                    acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
-                }
+            if failed && let Some(target) = tool_message_copy_target(msg, acc.lines.len() - start) {
+                acc.copy_targets.push(offset_copy_target(target, start));
             }
+            push_spawned_member(ctx, acc, msg, 4);
             if !failed {
                 for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
                     acc.push_auto(align_if_unset(line, align));
@@ -297,7 +279,7 @@ pub(super) fn render_message_into(
                     acc.edit_tool_line_ranges.push((
                         msg_global_idx,
                         file_path,
-                        tool_start_line,
+                        start,
                         acc.lines.len(),
                         expandable,
                     ));
@@ -319,7 +301,7 @@ pub(super) fn render_message_into(
                 acc.frames.push((
                     start..acc.lines.len(),
                     Style::default().fg(dim_color()),
-                    if batch { "" } else { " Edit" },
+                    "",
                 ));
             }
         }

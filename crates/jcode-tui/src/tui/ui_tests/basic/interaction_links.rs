@@ -62,18 +62,6 @@ fn test_prompt_entry_animation_expires_after_window() {
 }
 
 #[test]
-fn test_prompt_entry_bg_color_pulses_then_fades() {
-    let base = user_bg();
-    let early = prompt_entry_bg_color(base, 0.15);
-    let peak = prompt_entry_bg_color(base, 0.45);
-    let late = prompt_entry_bg_color(base, 0.95);
-
-    assert_ne!(early, base);
-    assert_ne!(peak, base);
-    assert_ne!(late, peak);
-}
-
-#[test]
 fn test_prompt_entry_shimmer_color_moves_across_positions() {
     // Hosted runners may otherwise quantize subtle shimmer steps to one color.
     crate::tui::color_support::pin_truecolor_for_tests();

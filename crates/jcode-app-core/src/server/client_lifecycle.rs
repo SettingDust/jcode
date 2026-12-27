@@ -547,6 +547,7 @@ pub(super) async fn handle_client(
     // subscribe. Under heavy swarm file-activity load, ignored bus frames can
     // otherwise monopolize the select loop before the initial subscribe/read.
     let mut client_subscribed = false;
+    let mut compaction_session: Option<String> = None;
     // Session and payload of the last todo snapshot sent on this connection.
     let mut last_pushed_todos: Option<(String, String)> = None;
     let mut provisional_session = true;
@@ -562,6 +563,13 @@ pub(super) async fn handle_client(
 
     let connection_result: Result<()> = async {
     loop {
+        if client_subscribed && compaction_session.as_ref() != Some(&client_session_id) {
+            compaction_session = Some(client_session_id.clone());
+            let _ = client_event_tx.send(ServerEvent::CompactionActivity {
+                session_id: client_session_id.clone(),
+                active: crate::compaction::background_compaction_active(&client_session_id),
+            });
+        }
         let is_initial_request = pending_request.is_some();
         let mut request = if let Some(request) = pending_request.take() {
             request
@@ -674,6 +682,7 @@ pub(super) async fn handle_client(
                     // Missed bus events may include a todo write. The client no
                     // longer polls, so resend the snapshot rather than guess.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        compaction_session = None;
                         // A catalog update may also have been lost.
                         model_catalog_retry.queue();
                         let event = super::client_writer::todos_snapshot_event(&client_session_id);
@@ -704,6 +713,9 @@ pub(super) async fn handle_client(
                                 snapshot: update.snapshot,
                             });
                         }
+                    }
+                    Ok(BusEvent::CompactionActivityChanged(id)) if id == client_session_id => {
+                        compaction_session = None;
                     }
                     Ok(BusEvent::CompactionFinished) => {
                         let agent = Arc::clone(&agent);

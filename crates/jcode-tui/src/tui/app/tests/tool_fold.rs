@@ -106,15 +106,21 @@ fn tool_fold_frame_opens_group_then_result() {
     );
     assert_eq!(app.display_messages.last().unwrap().content, "output-beta");
     app.push_display_message(DisplayMessage::assistant("separator"));
-    let history = render_and_snap(&app, &mut terminal);
-    assert!(!history.contains("beta.rs") && !history.contains("Plan search"), "{history}");
+    app.push_display_message(DisplayMessage::background_task("still running"));
+    let latest = render_and_snap(&app, &mut terminal);
+    assert!(latest.contains("beta.rs") && latest.contains("Plan search"), "{latest}");
+    click(&mut app, &terminal, "read +1");
+    assert!(!render_and_snap(&app, &mut terminal).contains("beta.rs"));
+    click(&mut app, &terminal, "read +1");
+    render_and_snap(&app, &mut terminal);
     long.tool_data.as_mut().unwrap().intent = Some("Long details".into());
     app.push_display_message(long);
     app.push_display_message(DisplayMessage::system("KV cache miss [low read] turn 2 call 3: 4.35K cached / 20K expected tokens: ~15.6K tokens resent (cause unconfirmed)."));
     render_and_snap(&app, &mut terminal);
     let single = render_and_snap(&app, &mut terminal);
     assert!(
-        !single.contains("KV cache miss") && single.contains("long.rs"),
+        !single.contains("KV cache miss") && single.contains("long.rs")
+            && !single.contains("beta.rs") && !single.contains("Plan search"),
         "{single}"
     );
     click(&mut app, &terminal, "Long details");
@@ -162,7 +168,8 @@ fn tool_fold_frame_opens_group_then_result() {
     let restored = render_and_snap(&app, &mut terminal);
     assert!(
         restored.contains("Reply visible")
-            && restored.contains("change source")
+            && restored.lines().any(|line| line.contains("╭─") && line.contains("change source") && line.contains("fold.txt"))
+            && restored.matches("change source").count() == 1
             && restored.contains("afterXYZ")
             && restored.contains("reconnected now"),
         "{restored}"
@@ -186,13 +193,18 @@ fn tool_fold_frame_opens_group_then_result() {
     let mut spawn = result("spawn");
     let tc = spawn.tool_data.as_mut().unwrap();
     tc.name = "swarm".into();
-    tc.input = serde_json::json!({"action":"spawn", "label":"worker"});
+    tc.input = serde_json::json!({"action":"spawn", "label":"worker", "prompt":"private assignment", "tasks":["run checks"]});
     spawn.content = "Spawned new agent: worker".into();
-    app.display_messages = vec![spawn];
-    app.bump_display_messages_version();
+    app.display_messages.clear();
+    app.push_display_message(spawn);
+    app.push_display_message(result("other"));
     let row = render_and_snap(&app, &mut terminal);
-    assert_eq!(row.matches("inspect code").count(), 1, "{row}");
-    assert!(crate::tui::ui::prepare::tool_fold::key(&app.display_messages[0], 0, false).is_none());
+    assert!(row.contains("swarm +1") && row.contains("other.rs") && !row.contains("private assignment") && !row.contains("Spawned new agent"), "{row}");
+    click(&mut app, &terminal, "spawn");
+    let details = render_and_snap(&app, &mut terminal);
+    assert!(details.contains("private assignment") && details.contains("run checks") && details.contains("Spawned new agent"), "{details}");
+    // Start the unrelated wide-character fixture on a fresh test backend.
+    terminal.clear().unwrap();
     let mut batch = result("batch");
     let tc = batch.tool_data.as_mut().unwrap();
     tc.name = "batch".into();

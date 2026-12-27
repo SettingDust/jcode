@@ -16,6 +16,8 @@
 //!   relevance scoring. Falls back to proactive if embeddings are unavailable.
 
 use crate::message::{ContentBlock, Message, Role};
+mod activity;
+pub use activity::background_compaction_active;
 use crate::provider::Provider;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,

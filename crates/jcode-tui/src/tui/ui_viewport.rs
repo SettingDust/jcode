@@ -541,7 +541,6 @@ pub(super) fn draw_messages(
                                 Some(c) => c,
                                 None => user_text(),
                             };
-                            let base_bg = span.style.bg.unwrap_or(user_bg());
                             let span_width = span.content.as_ref().width();
                             let span_center = if span_width == 0 {
                                 consumed as f32 / line_width
@@ -552,9 +551,8 @@ pub(super) fn draw_messages(
 
                             let pulsed_fg = prompt_entry_color(base_fg, t);
                             let shimmer_fg = prompt_entry_shimmer_color(pulsed_fg, span_center, t);
-                            let spotlight_bg = prompt_entry_bg_color(base_bg, t);
 
-                            span.style = span.style.fg(shimmer_fg).bg(spotlight_bg);
+                            span.style = span.style.fg(shimmer_fg);
                             consumed += span_width;
                         }
                     }
@@ -1172,14 +1170,14 @@ pub(super) fn draw_messages(
                     let mut line = Line::from(vec![
                         Span::styled(
                             crate::tui::ui::prepare::USER_MARKER,
-                            dim_style.fg(user_color()).bg(user_bg()),
+                            dim_style.fg(user_color()),
                         ),
-                        Span::styled(text, dim_style.fg(user_text()).bg(user_bg())),
+                        Span::styled(text, dim_style.fg(user_text())),
                     ]);
                     if line.width() > width {
                         truncate_line_in_place_to_width(&mut line, width.saturating_sub(1));
                         line.spans
-                            .push(Span::styled("…", dim_style.fg(dim_color()).bg(user_bg())));
+                            .push(Span::styled("…", dim_style.fg(dim_color())));
                     }
                     line
                 })

@@ -69,7 +69,9 @@ impl CompactionManager {
         let existing = self.active_summary.clone();
         self.pending_cutoff = count;
         self.pending_trigger = Some(trigger.into());
+        let activity = self.schedule.scope.as_deref().map(activity::Running::start);
         self.pending_task = crate::runtime_activity::spawn(async move {
+            let _activity = activity;
             let start = Instant::now();
             let result = generate_compaction_artifact(provider, source, existing).await;
             crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);

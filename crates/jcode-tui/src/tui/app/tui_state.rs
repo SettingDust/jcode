@@ -1828,16 +1828,12 @@ impl crate::tui::TuiState for App {
             ambient_info: gather_ambient_info(crate::config::config().ambient.enabled),
             observed_context_tokens: self.current_stream_context_tokens(),
             cache_hit_info,
-            compaction_info,
-            is_compacting: if !self.is_remote && self.provider.uses_jcode_compaction() {
-                let compaction = self.registry.compaction();
-                compaction
-                    .try_read()
-                    .map(|m| m.is_compacting())
-                    .unwrap_or(false)
+            is_compacting: if self.is_remote {
+                self.remote_compacting
             } else {
-                false
+                compaction_info.as_ref().is_some_and(|info| info.is_compacting)
             },
+            compaction_info,
             git_info: gather_git_info(),
             cloud_info: crate::tui::cloud_status::gather(self.current_session_id()),
             cloud_connection: self.remote_startup_phase.as_ref().map(|phase| match phase {
