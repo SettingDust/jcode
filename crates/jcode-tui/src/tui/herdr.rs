@@ -128,7 +128,8 @@ fn metadata_args(pane: &str, display: Option<&Display>, seq: u64) -> Vec<String>
         args.extend(["--clear-title".into(), "--clear-display-agent".into()]);
     } else {
         args.extend([
-            format!("--title={title}"),
+            "--title".into(),
+            title.clone(),
             "--display-agent".into(),
             clean(&format!("Jcode · {title}")),
         ]);
@@ -622,7 +623,7 @@ mod tests {
             args.windows(2)
                 .any(|a| a == ["--applies-to-source", SOURCE])
         );
-        assert!(args.iter().any(|a| a == "--title=--中文标题"));
+        assert!(args.windows(2).any(|a| a == ["--title", "--中文标题"]));
         assert!(args.iter().any(|a| a == "working=Editing"));
         let cleanup = metadata_args("w1:p1", None, 2);
         assert!(cleanup.iter().any(|a| a == "--clear-display-agent"));
