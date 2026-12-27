@@ -88,7 +88,7 @@ export default class Workers extends View {
     const commitList = v_flex().id('commit-list').gap(1).px(8).py(5).max_h(180).overflow_y_scrollbar().mode('hover');
     for (const commit of commits) commitList.child(h_flex().gap(7).items_center().h(25).flex_none().id(`commit-${commit.hash}`).tooltip(commit.subject)
       .child(div().w(8).h(8).flex_none().rounded(8).bg(t.ansi6))
-      .child(div().w(50).flex_none().text_size(11).text_color(t.dim).child(commit.hash))
+      .child(div().w(54).flex_none().truncate().text_size(11).text_color(t.dim).child(commit.hash.slice(0, 7)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(commit.subject))
       .child(div().text_size(11).text_color(t.dim).child(commit.age)));
     if (data?.unpushed != null) commitList.child(div().px(3).py(4).text_size(11).text_color(t.dim).child(`${data.unpushed} unpushed`));
