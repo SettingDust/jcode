@@ -131,22 +131,33 @@ pub fn tool_error_result(id: &str, error: &mut anyhow::Error) -> (String, Vec<Co
         ToolOutput::new(message)
     };
     let text = output.output.clone();
-    let mut blocks = tool_output_to_content_blocks(id.into(), output);
-    if let Some(ContentBlock::ToolResult { is_error, .. }) = blocks.first_mut() {
-        *is_error = Some(true);
-    }
+    let blocks = receipt_blocks(id.into(), output, Some(true));
     (text, blocks)
 }
 
 pub(super) fn tool_output_to_content_blocks(
     tool_use_id: String,
+    name: &str,
     output: ToolOutput,
+) -> Vec<ContentBlock> {
+    let is_error = if jcode_tool_types::requires_execution_receipt(name) {
+        output.execution_status(name).is_error()
+    } else {
+        None
+    };
+    receipt_blocks(tool_use_id, output, is_error)
+}
+
+fn receipt_blocks(
+    tool_use_id: String,
+    output: ToolOutput,
+    is_error: Option<bool>,
 ) -> Vec<ContentBlock> {
     let references = tool_output_references(&output);
     let mut blocks = vec![ContentBlock::ToolResult {
         tool_use_id: tool_use_id.clone(),
         content: output.output,
-        is_error: None,
+        is_error,
     }];
     for img in output.images {
         let attachment = ContentBlock::attachment(img.media_type, img.data);
@@ -215,6 +226,7 @@ mod tests {
             "Edited f\n\nFile diff:\n```diff\n--- f\n+++ f\n@@ -39,1 +39,1 @@\n-old\n+new\n```\n";
         let blocks = tool_output_to_content_blocks(
             "edit-call".into(),
+            "edit",
             cap_tool_output_for_history("edit", ToolOutput::new(text)),
         );
         let serialized = serde_json::to_string(&blocks).unwrap();
@@ -223,6 +235,47 @@ mod tests {
             matches!(&restored[0], ContentBlock::ToolResult { content, tool_use_id, .. }
             if content == text && tool_use_id == "edit-call")
         );
+    }
+
+    #[test]
+    fn execution_receipts_survive_history_and_control_reduction() {
+        use crate::message::Message;
+        use serde_json::json;
+        for (name, meta, expected) in [
+            ("functions.shell_exec", json!({"exit_code":0}), Some(false)),
+            ("bash", json!({"exit_code":7}), Some(true)),
+            ("bash", json!({"exit_code":null}), None),
+            ("bash", json!({"background":true}), None),
+            (
+                "bg",
+                json!({"tasks":[{"is_success":true},{"is_success":null}]}),
+                None,
+            ),
+            ("bg", json!({"task":{"is_success":false}}), Some(true)),
+        ] {
+            let mut call = Message::assistant_text("");
+            call.content = vec![ContentBlock::ToolUse {
+                id: "a".into(),
+                name: name.into(),
+                input: json!({}),
+                thought_signature: None,
+            }]
+            .into();
+            let mut result = Message::user("");
+            // A matching string in stdout cannot override the process receipt.
+            let out =
+                ToolOutput::new(format!("{}Exit code: 9", "x".repeat(5000))).with_metadata(meta);
+            result.content = tool_output_to_content_blocks("a".into(), name, out).into();
+            let stored =
+                serde_json::to_vec(&[Message::user("run"), call, result, Message::user("next")])
+                    .unwrap();
+            let history: Vec<Message> = serde_json::from_slice(&stored).unwrap();
+            assert!(
+                matches!(&history[2].content[0], ContentBlock::ToolResult {is_error, ..} if *is_error == expected)
+            );
+            let tags = crate::compaction::recoverable_tool_tags(&history);
+            assert_eq!(tags[0].1 > 0, expected == Some(false), "{name}");
+        }
     }
 
     #[test]
@@ -264,7 +317,7 @@ mod image_anchor_tests {
             tool_output_side_pane_images("call", "read", &serde_json::Value::Null, &output)
                 .is_empty()
         );
-        let blocks = tool_output_to_content_blocks("call".into(), output);
+        let blocks = tool_output_to_content_blocks("call".into(), "read", output);
         assert!(
             matches!(&blocks[..], [ContentBlock::ToolResult { .. }, ContentBlock::Video { data, .. }] if data == "bytes")
         );
@@ -282,7 +335,7 @@ mod image_anchor_tests {
         assert_eq!(media.len(), 5);
         assert!(media[..4].iter().all(|item| item.data == "GkXfow=="));
         assert_eq!(media[4].data, "photo");
-        let blocks = tool_output_to_content_blocks("call".into(), output);
+        let blocks = tool_output_to_content_blocks("call".into(), "batch", output);
         assert_eq!(
             blocks
                 .iter()

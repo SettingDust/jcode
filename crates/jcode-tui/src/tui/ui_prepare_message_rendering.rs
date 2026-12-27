@@ -248,10 +248,12 @@ pub(super) fn render_message_into(
                 acc.push_auto(align_if_unset(line, align));
             }
             if let Some(member) = spawned_member_for_tool(msg, &ctx.swarm_members) {
-                for line in crate::tui::info_widget::swarm_gallery::render_swarm_chat_card_lines(
+                let indent = "    ";
+                for mut line in crate::tui::info_widget::swarm_gallery::render_swarm_chat_card_lines(
                     std::slice::from_ref(member),
-                    width.saturating_sub(1) as usize,
+                    (width as usize).saturating_sub(1 + indent.len()),
                 ) {
+                    line.spans.insert(0, Span::raw(indent));
                     acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
                 }
             }
@@ -379,32 +381,15 @@ pub(super) fn render_message_into(
         }
         "swarm" => {
             let content_width = width.saturating_sub(6);
-            let cached = if super::super::messages::is_collapsed_agent_dm(msg) {
-                let previous_is_dm = msg_global_idx
-                    .checked_sub(1)
-                    .and_then(|idx| ctx.messages.get(idx))
-                    .is_some_and(super::super::messages::is_collapsed_agent_dm);
-                if previous_is_dm {
-                    Vec::new()
-                } else {
-                    let run_len = ctx.messages[msg_global_idx..]
-                        .iter()
-                        .take_while(|message| {
-                            super::super::messages::is_collapsed_agent_dm(message)
-                        })
-                        .count();
-                    vec![super::super::messages::render_agent_dm_run(
-                        &ctx.messages[msg_global_idx..msg_global_idx + run_len],
-                        content_width,
-                    )]
-                }
-            } else {
-                get_cached_message_lines(msg, content_width, diff_mode, render_swarm_message)
-            };
+            let cached =
+                get_cached_message_lines(msg, content_width, diff_mode, render_swarm_message);
             let start = acc.lines.len();
             let framed = width >= 16
                 && !cached.is_empty()
-                && !messages::is_collapsed_agent_dm(msg)
+                && !msg
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.starts_with("DM from "))
                 && !msg.content.contains("[image:");
             if framed {
                 acc.push_blank();

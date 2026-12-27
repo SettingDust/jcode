@@ -238,8 +238,14 @@ pub(super) fn compact(messages: &[Message]) -> Result<String> {
                 }
                 ContentBlock::ToolResult { tool_use_id, content, is_error } => {
                     let name = calls.remove(tool_use_id).unwrap_or("unknown");
-                    let failed = is_error.unwrap_or(false);
-                    let status = if failed { "error" } else { "returned" };
+                    use super::reduction::{Outcome, outcome};
+                    let state = outcome(name, content, *is_error);
+                    let failed = state == Outcome::Failed;
+                    let status = match state {
+                        Outcome::Failed => "error",
+                        Outcome::Unconfirmed => "unconfirmed",
+                        Outcome::Succeeded => "returned",
+                    };
                     format!("TC m{number} {} {} → {status} {}", scrub(tool_use_id, 128), scrub(name, 128), receipt(name, content, failed))
                 }
                 _ => continue,

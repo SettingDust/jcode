@@ -36,17 +36,33 @@ fn always_visible(name: &str) -> bool {
 enum Pin {
     None,
     Open,
+    Native,
     Children,
+}
+
+fn native_receipt(msg: &DisplayMessage, tc: &crate::message::ToolCall) -> bool {
+    match tools_ui::canonical_tool_name(&tc.name) {
+        "swarm" => matches!(
+            tc.input["action"].as_str(),
+            Some("spawn" | "message" | "stop" | "resume" | "retry")
+        ) || msg.content.contains("Spawned new agent: "),
+        "schedule" => true,
+        _ => false,
+    }
 }
 
 fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
     let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
         return (Pin::None, None);
     };
+    // The native row already carries the action, timing and member card.
+    if native_receipt(msg, tc) {
+        return (Pin::Native, None);
+    }
     let calls = nested_calls(msg, tc);
-    let pin = if always_visible(&tc.name)
-        || (tools_ui::canonical_tool_name(&tc.name) == "batch" && calls.is_none())
-    {
+    let pin = if tools_ui::canonical_tool_name(&tc.name) == "batch" && calls.is_none() {
+        Pin::Native
+    } else if always_visible(&tc.name) {
         Pin::Open
     } else if let Some((_, calls)) = &calls
         && calls.names.iter().any(|name| always_visible(name))
@@ -113,6 +129,27 @@ pub(super) fn rewind(messages: &[DisplayMessage], mut at: usize) -> usize {
     at
 }
 
+/// Resume following only when the row that paused scrolling is about to
+/// disappear inside a completed activity group.
+pub(crate) fn closes_paused_group(
+    history: &[DisplayMessage],
+    owner: usize,
+    next: &DisplayMessage,
+) -> bool {
+    if !ends_run(next) && (candidate(next) || messages::is_kv_cache_footer(next)) {
+        return false;
+    }
+    let start = rewind(history, history.len());
+    let run = &history[start..];
+    start <= owner && owner < history.len() && !single_tool(run)
+}
+
+fn single_tool(run: &[DisplayMessage]) -> bool {
+    (run.len() == 1 || (run.len() == 2 && messages::is_kv_cache_footer(&run[1])))
+        && run[0].effective_role() == "tool"
+        && run[0].tool_data.is_some()
+}
+
 pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String, bool)> {
     // A pinned child breaks the surrounding run, not the parent's toggle.
     let pin = classify(msg).0;
@@ -120,6 +157,20 @@ pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String
         return None;
     }
     Some(fold_key(msg, i, group))
+}
+
+// A reply closes the current activity. Keep its manual collapse separate
+// from explicit expansions of historical groups.
+pub(crate) fn active_group(tail: &[DisplayMessage], count: usize) -> bool {
+    count == tail.len() && tail.last().is_some_and(|msg| !ends_run(msg))
+}
+
+pub(crate) fn group_toggle(msg: &DisplayMessage, i: usize, active: bool) -> (String, bool) {
+    let mut key = fold_key(msg, i, true);
+    if active {
+        key.0.insert_str(0, "active:");
+    }
+    key
 }
 
 fn fold_key(msg: &DisplayMessage, i: usize, group: bool) -> (String, bool) {
@@ -269,8 +320,16 @@ fn nested_calls<'a>(
     let status = tools_ui::ToolStatus::new(Some(tc), &msg.content);
     let total = status.children.len();
     let counts = status.counts?;
-    if total == 0 || counts.total() != total || status.failure.is_some()
-        || counts.failed != status.children.iter().filter(|c| c.failure.is_some()).count()
+    if total == 0
+        || counts.unconfirmed > 0
+        || counts.total() != total
+        || status.failure.is_some()
+        || counts.failed
+            != status
+                .children
+                .iter()
+                .filter(|c| c.failure.is_some())
+                .count()
         || status.children.iter().any(|c| c.missing_status())
     {
         return None;
@@ -358,7 +417,7 @@ pub(super) fn render(
     if messages::is_kv_cache_footer(msg) && i > 0 {
         let prev = &ctx.messages[i - 1];
         if prev.effective_role() == "tool" && prev.tool_data.is_some() {
-            if classify(prev).0 == Pin::Open
+            if matches!(classify(prev).0, Pin::Open | Pin::Native)
                 || (acc.tool_run.1 && open.contains(&fold_key(prev, i - 1, false)))
             {
                 for mut line in
@@ -377,9 +436,7 @@ pub(super) fn render(
     if fixed {
         acc.tool_run = (i + 1, true);
         let tc = msg.tool_data.as_ref().unwrap();
-        if (calls.is_none() && tools_ui::canonical_tool_name(&tc.name) == "batch")
-            || ctx.anchored_images.by_tool.contains_key(&tc.id)
-        {
+        if pin == Pin::Native || ctx.anchored_images.by_tool.contains_key(&tc.id) {
             return false;
         }
     } else if !eligible(msg) {
@@ -390,11 +447,10 @@ pub(super) fn render(
             return false;
         }
         let run = &ctx.messages[i..i + count];
-        let single = (count == 1 || (count == 2 && messages::is_kv_cache_footer(&run[1])))
-            && msg.effective_role() == "tool"
-            && msg.tool_data.is_some();
+        let single = single_tool(run);
         grouped = !single;
-        let expanded = single || open.contains(&fold_key(msg, i, true));
+        let active = active_group(&ctx.messages[i..], count);
+        let expanded = single || (active != open.contains(&group_toggle(msg, i, active)));
         acc.tool_run = (i + count, expanded);
         let arrow = if expanded {
             ui::GROUP_OPEN

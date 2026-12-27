@@ -396,13 +396,18 @@ pub(super) fn handle_run_subagent(
                 let output_text = output.output.clone();
                 let _ = tx.send(ServerEvent::ToolDone {
                     id: tool_call_id.clone(),
-                    name: tool_name,
+                    name: tool_name.clone(),
                     output: output_text,
                     error: None,
                 });
                 let persist = {
                     let mut agent_guard = agent.lock().await;
-                    agent_guard.add_manual_tool_result(tool_call_id, output, duration_ms)
+                    agent_guard.add_manual_tool_result(
+                        tool_call_id,
+                        &tool_name,
+                        output,
+                        duration_ms,
+                    )
                 };
                 if let Err(error) = persist {
                     let _ = tx.send(ServerEvent::Error {

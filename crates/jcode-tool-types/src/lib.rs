@@ -18,7 +18,82 @@ pub struct ToolImage {
     pub label: Option<String>,
 }
 
+/// A returned tool invocation can still represent a failed or pending process.
+/// Aggregates keep the most conservative result, independent of completion order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExecutionStatus {
+    #[default]
+    Succeeded,
+    Unconfirmed,
+    Failed,
+}
+
+pub fn requires_execution_receipt(name: &str) -> bool {
+    matches!(
+        resolve_tool_name(name),
+        "bash" | "exec_command" | "batch" | "codemode" | "bg"
+    )
+}
+
+impl ExecutionStatus {
+    pub fn is_error(self) -> Option<bool> {
+        match self {
+            Self::Succeeded => Some(false),
+            Self::Failed => Some(true),
+            Self::Unconfirmed => None,
+        }
+    }
+}
+
 impl ToolOutput {
+    pub fn with_execution_status(mut self, status: ExecutionStatus) -> Self {
+        self.metadata.get_or_insert_with(|| serde_json::json!({}))["execution_status"] =
+            match status {
+                ExecutionStatus::Succeeded => "succeeded",
+                ExecutionStatus::Failed => "failed",
+                ExecutionStatus::Unconfirmed => "unconfirmed",
+            }
+            .into();
+        self
+    }
+
+    /// Use only the producing tool's receipt. Stdout can contain arbitrary exit messages.
+    pub fn execution_status(&self, name: &str) -> ExecutionStatus {
+        use ExecutionStatus::*;
+        let meta = self.metadata.as_ref().unwrap_or(&serde_json::Value::Null);
+        if meta["background"] == true
+            || meta["bash_outcome_unknown"] == true
+            || meta["timeout_promoted"] == true
+        {
+            return Unconfirmed;
+        }
+        match resolve_tool_name(name) {
+            "bash" | "exec_command" => match meta["exit_code"].as_i64() {
+                Some(0) => Succeeded,
+                Some(_) => Failed,
+                None if meta["timed_out"] == true => Failed,
+                None => Unconfirmed,
+            },
+            "batch" | "codemode" => match meta["execution_status"].as_str() {
+                Some("succeeded") => Succeeded,
+                Some("failed") => Failed,
+                _ => Unconfirmed,
+            },
+            "bg" => {
+                let status = |task: &serde_json::Value| match task["is_success"].as_bool() {
+                    Some(true) => Succeeded,
+                    Some(false) => Failed,
+                    None => Unconfirmed,
+                };
+                match meta["tasks"].as_array() {
+                    Some(tasks) => tasks.iter().map(status).max().unwrap_or(Unconfirmed),
+                    None => status(&meta["task"]),
+                }
+            }
+            _ => Succeeded,
+        }
+    }
+
     pub fn new(output: impl Into<String>) -> Self {
         Self {
             output: output.into(),

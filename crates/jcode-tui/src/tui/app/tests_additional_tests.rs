@@ -41,7 +41,7 @@ fn kv_cache_signature_prefix_match_allows_appended_messages() {
 
     assert!(App::kv_cache_signatures_prefix_match(&current, &baseline));
     assert_eq!(
-        App::kv_cache_common_prefix_messages(&current, &baseline),
+        App::kv_cache_message_prefix(&current, &baseline).0,
         baseline_messages.len()
     );
     assert_ne!(baseline.ephemeral_hash, current.ephemeral_hash);
@@ -63,5 +63,5 @@ fn kv_cache_signature_prefix_match_detects_prefix_mutation() {
     let current = App::kv_cache_request_signature(&current_messages, &[], "system", "");
 
     assert!(!App::kv_cache_signatures_prefix_match(&current, &baseline));
-    assert_eq!(App::kv_cache_common_prefix_messages(&current, &baseline), 0);
+    assert_eq!(App::kv_cache_message_prefix(&current, &baseline).0, 0);
 }

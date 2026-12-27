@@ -188,6 +188,14 @@ impl App {
         if self.try_coalesce_repeated_display_message(&message) {
             return;
         }
+        if let Some((owner, offset)) = self.tool_fold_pause
+            && self.scroll_offset == offset
+            && crate::tui::ui::prepare::tool_fold::closes_paused_group(
+                &self.display_messages, owner, &message,
+            )
+        {
+            self.follow_chat_bottom();
+        }
         let is_tool = message.role == "tool";
         // Track the trailing run of assistant messages so a provider
         // RetryRollback can remove exactly the current attempt's committed

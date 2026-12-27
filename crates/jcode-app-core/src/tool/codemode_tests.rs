@@ -660,6 +660,7 @@ async fn parallel_rejection_drains_siblings_and_preserves_real_receipt_loss() {
             assert!(error.is::<crate::tool::remote_exec::UnknownToolOutcome>());
         } else {
             let report = result.expect("ordinary rejection is not a lost receipt");
+            assert_eq!(report.execution_status("codemode"), ExecutionStatus::Failed);
             assert!(
                 report.output.contains("invalid workspace override"),
                 "{report:?}"
@@ -783,6 +784,7 @@ async fn script_composes_registry_tools() {
         )
         .await
         .expect("codemode runs");
+    assert_eq!(out.execution_status("codemode"), ExecutionStatus::Succeeded);
     assert!(out.output.contains("\"total\": 14"), "{}", out.output);
     assert!(out.output.contains("\"loud\": \"DONE\""), "{}", out.output);
     assert!(out.output.contains("console:\nrows 3"), "{}", out.output);

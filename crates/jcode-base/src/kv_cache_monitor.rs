@@ -177,6 +177,25 @@ pub struct RequestSignature {
     pub message_count: usize,
 }
 
+/// Matching fingerprint count and zero-based first difference (including removal).
+/// Exhausting partial fingerprints alone is insufficient evidence of a change.
+pub fn compare_message_prefix(
+    current: &[u64],
+    current_count: usize,
+    previous: &[u64],
+    previous_count: usize,
+) -> (usize, Option<usize>) {
+    let overlap = current_count.min(previous_count);
+    let compared = overlap.min(current.len()).min(previous.len());
+    let common = current[..compared]
+        .iter()
+        .zip(&previous[..compared])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let changed = common < compared || (current_count < previous_count && common == overlap);
+    (common, changed.then_some(common))
+}
+
 impl RequestSignature {
     /// Positive evidence requires complete per-message fingerprints, not an
     /// absent signature or an aggregate-hash fallback.
@@ -432,7 +451,7 @@ impl MissContext<'_> {
             )
         });
         match (idle, ttl) {
-            (Some(i), Some(t)) => format!("{i}, within {t}"),
+            (Some(i), Some(t)) => format!("{i} ({t})"),
             (Some(i), None) => i,
             (None, Some(t)) => t,
             (None, None) => String::new(),
@@ -480,9 +499,9 @@ pub fn describe_miss(reason: MissReason, ctx: &MissContext<'_>) -> String {
         MissReason::ToolsChanged => "tool set changed mid-session".to_string(),
         MissReason::PrefixChanged => match ctx.first_changed_message {
             Some(index) => {
-                format!("earlier message #{index} was modified, invalidating everything after it")
+                format!("prefix changed at message #{}", index.saturating_add(1))
             }
-            None => "an earlier message was modified".to_string(),
+            None => "message prefix could not be verified".to_string(),
         },
         MissReason::Compaction => "provider automatically compacted the context".to_string(),
         MissReason::ZeroRead | MissReason::LowRead => {
@@ -643,7 +662,10 @@ fn classify(
     if !tail.is_miss(&pending.route.provider, expected, read_tokens) {
         return None;
     }
-    let reason = reason(baseline, pending, read_tokens)?;
+    let idle = pending
+        .started_at
+        .saturating_duration_since(baseline.completed_at);
+    let reason = reason(baseline, pending, read_tokens, idle)?;
     let documented_cause = if reason == MissReason::Compaction {
         Some("provider_auto_compaction".to_string())
     } else if reason == MissReason::DailyRollover {
@@ -667,22 +689,22 @@ fn classify(
             new_account: new.account.as_deref(),
             old_upstream: old.upstream_provider.as_deref(),
             new_upstream: new.upstream_provider.as_deref(),
-            idle_secs: Some(
-                pending
-                    .started_at
-                    .saturating_duration_since(baseline.completed_at)
-                    .as_secs(),
-            ),
+            idle_secs: Some(idle.as_secs()),
             ttl_secs: old.cache_ttl_secs,
             ttl_is_estimate: old.ttl_is_estimate,
             expected_tokens: expected,
             read_tokens,
-            first_changed_message: pending
-                .signature
-                .message_hashes
-                .iter()
-                .zip(baseline.signature.message_hashes.iter())
-                .position(|(a, b)| a != b),
+            first_changed_message: if reason == MissReason::PrefixChanged {
+                compare_message_prefix(
+                    &pending.signature.message_hashes,
+                    pending.signature.message_count,
+                    &baseline.signature.message_hashes,
+                    baseline.signature.message_count,
+                )
+                .1
+            } else {
+                None
+            },
         },
     );
     let wire = pending.wire.diagnostics;
@@ -705,7 +727,7 @@ fn classify(
     })
 }
 
-fn reason(baseline: &Baseline, pending: &Pending, read: u64) -> Option<MissReason> {
+fn reason(baseline: &Baseline, pending: &Pending, read: u64, idle: Duration) -> Option<MissReason> {
     let (old, new) = (&baseline.route, &pending.route);
     if old.provider != new.provider {
         return Some(MissReason::ProviderSwitch);
@@ -724,7 +746,7 @@ fn reason(baseline: &Baseline, pending: &Pending, read: u64) -> Option<MissReaso
     }
     if let Some(ttl) = old.cache_ttl_secs
         && !old.ttl_is_estimate
-        && baseline.completed_at.elapsed() >= Duration::from_secs(ttl)
+        && idle >= Duration::from_secs(ttl)
     {
         return Some(MissReason::Expired);
     }

@@ -146,15 +146,15 @@ impl App {
         }
     }
 
-    pub(super) fn kv_cache_common_prefix_messages(
+    pub(super) fn kv_cache_message_prefix(
         current: &KvCacheRequestSignature,
         previous: &KvCacheRequestSignature,
-    ) -> usize {
-        current
-            .message_hashes
-            .iter()
-            .zip(previous.message_hashes.iter())
-            .take_while(|(current, previous)| current == previous)
-            .count()
+    ) -> (usize, Option<usize>) {
+        crate::kv_cache_monitor::compare_message_prefix(
+            &current.message_hashes,
+            current.message_count,
+            &previous.message_hashes,
+            previous.message_count,
+        )
     }
 }

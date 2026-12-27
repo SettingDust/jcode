@@ -12,6 +12,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use jcode_codemode::{Host, Limits, ToolInfo};
+use jcode_tool_types::ExecutionStatus;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -91,6 +92,7 @@ struct RegistryHost {
 
 #[derive(Default)]
 struct Dispatch {
+    status: ExecutionStatus,
     started: usize,
     names: Vec<String>,
     previews: Vec<Value>,
@@ -203,20 +205,23 @@ impl Host for RegistryHost {
             let started_at = Instant::now();
             let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
             let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
-            let promoted = dispatch
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_bash
-                .contains_key(&n);
-            if n <= 32 {
-                let status = if promoted {
-                    "background"
-                } else if result.is_err() {
-                    "error"
-                } else {
-                    "returned"
-                };
+            let promoted = {
                 let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+                let promoted = state.pending_bash.contains_key(&n);
+                let child = if promoted {
+                    ExecutionStatus::Unconfirmed
+                } else {
+                    result
+                        .as_ref()
+                        .map_or(ExecutionStatus::Failed, |out| out.execution_status(&name))
+                };
+                // Include every call even when only the first 32 have previews.
+                state.status = state.status.max(child);
+                let status = match child {
+                    ExecutionStatus::Unconfirmed => "background",
+                    ExecutionStatus::Failed => "error",
+                    ExecutionStatus::Succeeded => "returned",
+                };
                 if let Some(slot) = state.activity.get_mut(n - 1) {
                     *slot = Some((status, started_at.elapsed().as_millis() as u64));
                     let error;
@@ -230,7 +235,8 @@ impl Host for RegistryHost {
                     let end = text.floor_char_boundary(8192);
                     state.previews[n - 1] = json!({"input":preview_input,"output": &text[..end], "truncated": end < text.len()});
                 }
-            }
+                promoted
+            };
             let reply = match result {
                 Ok(_) if promoted => Err("Bash result pending. Do not rerun the command.".into()),
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
@@ -416,7 +422,7 @@ impl Tool for CodemodeTool {
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let (uncertain, pending, names, activity, previews, started) = {
+        let (uncertain, pending, names, activity, previews, started, status) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
@@ -427,6 +433,7 @@ impl Tool for CodemodeTool {
                 std::mem::take(&mut state.activity),
                 std::mem::take(&mut state.previews),
                 state.started,
+                state.status,
             )
         };
         save_store(&ctx.session_id, &out.store);
@@ -442,6 +449,7 @@ impl Tool for CodemodeTool {
         // JS can catch or filter its result. Deliver task IDs independently
         // without downgrading a genuine receipt loss in another subcall.
         // ToolDone and restored history both carry the output text.
+        let script_failed = out.error.is_some() && pending.is_empty();
         let with_calls = |mut report: ToolOutput| {
             if !names.is_empty() {
                 let calls = json!({"names": names, "total": started, "activity": activity});
@@ -460,7 +468,11 @@ impl Tool for CodemodeTool {
                     .output
                     .push_str(&format!("\n[codemode calls] {calls}"));
             }
-            report
+            report.with_execution_status(if script_failed {
+                ExecutionStatus::Failed
+            } else {
+                status
+            })
         };
         let handoff = (!pending.is_empty()).then(|| with_calls(handoff_report(pending)));
         if uncertain {

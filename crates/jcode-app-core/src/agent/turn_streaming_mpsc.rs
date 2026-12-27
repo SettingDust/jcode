@@ -146,13 +146,9 @@ impl Agent {
             // wait and response stream.
             self.session.release_provider_messages_cache();
 
-            let mut cache_signature_messages =
-                if crate::config::config().features.message_timestamps {
-                    Message::with_timestamps(&messages)
-                } else {
-                    messages.iter().cloned().collect()
-                };
-            let mut ephemeral_signature_messages = Vec::new();
+            // Only persisted messages belong to the reusable prefix. Sign the
+            // final request so timing tags and emergency trims match what is sent.
+            let mut prefix_len = messages.len();
 
             // Inject memory as a user message at the end (preserves cache prefix)
             let mut messages_with_memory: Vec<Message> = messages.iter().cloned().collect();
@@ -173,10 +169,8 @@ impl Agent {
                     computed_age_ms,
                 });
                 let (memory_msg, persisted) = self.prepare_memory_injection_message(memory);
-                if !persisted {
-                    ephemeral_signature_messages.push(memory_msg.clone());
-                } else {
-                    cache_signature_messages.push(memory_msg.clone());
+                if persisted {
+                    prefix_len += 1;
                 }
                 messages_with_memory.push(memory_msg);
             }
@@ -188,7 +182,6 @@ impl Agent {
             {
                 crate::subscription_notice::show_upgrade_card(&notice, &self.session.id);
                 let reminder = Message::user(&Self::plan_limit_reminder(&notice));
-                ephemeral_signature_messages.push(reminder.clone());
                 messages_with_memory.push(reminder);
             }
 
@@ -253,22 +246,14 @@ impl Agent {
                     split_prompt.static_part, split_prompt.dynamic_part
                 ))
             };
-            let kv_request = kv_cache_request_event(
-                &cache_signature_messages,
-                &tools,
-                &system_signature_text,
-                &ephemeral_signature_messages,
-            );
+            let (prefix, ephemeral) = send_messages.split_at(prefix_len);
+            let kv_request =
+                kv_cache_request_event(prefix, &tools, &system_signature_text, ephemeral);
             drop(system_signature_text);
             self.begin_kv_cache_monitor_request(&kv_request, &model_at_request_start);
             if let Err(error) = event_tx.send(kv_request) {
                 logging::debug(&format!("KV request event receiver disconnected: {error}"));
             }
-            // These vectors are only needed to build the cache telemetry event.
-            // Explicitly release their deeply cloned transcript strings before
-            // waiting for the provider stream.
-            drop(cache_signature_messages);
-            drop(ephemeral_signature_messages);
             let mut usage = AttemptUsage::for_agent(self);
             let mut keepalive = stream_keepalive_ticker();
             let hosted = crate::serverless_client::continuity::Tracking::new(
@@ -1755,7 +1740,8 @@ impl Agent {
                                 });
                             }
 
-                            let blocks = tool_output_to_content_blocks(tc.id.clone(), output);
+                            let blocks =
+                                tool_output_to_content_blocks(tc.id.clone(), &tc.name, output);
                             self.add_message_with_duration(
                                 Role::User,
                                 blocks,
@@ -1815,7 +1801,7 @@ impl Agent {
                         vec![ContentBlock::ToolResult {
                             tool_use_id: tc.id.clone(),
                             content: interrupted_msg,
-                            is_error: Some(is_error),
+                            is_error: is_error.then_some(true),
                         }],
                         Some(tool_elapsed.as_millis() as u64),
                     );
@@ -1978,7 +1964,11 @@ pub fn take_relayed_round(
         } else {
             let mut output = crate::tool::ToolOutput::new(content);
             attach(tc, &mut output);
-            user.extend(tool_output_to_content_blocks(tc.id.clone(), output));
+            user.extend(tool_output_to_content_blocks(
+                tc.id.clone(),
+                &tc.name,
+                output,
+            ));
         }
     }
     Some((assistant, user))

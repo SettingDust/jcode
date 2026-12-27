@@ -152,7 +152,7 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
         "non-transmitted metadata changes on the boundary message must not break the cache prefix"
     );
     assert_eq!(
-        App::kv_cache_common_prefix_messages(&current, &baseline),
+        App::kv_cache_message_prefix(&current, &baseline).0,
         baseline_messages.len(),
         "the whole prior request should still count as a common prefix"
     );

@@ -24,16 +24,8 @@ fn tool_fold_frame_opens_group_then_result() {
     render_and_snap(&app, &mut terminal);
     app.push_display_message(DisplayMessage::system("KV cache miss: test"));
     app.push_display_message(result("beta"));
-    let closed = render_and_snap(&app, &mut terminal);
-    assert!(
-        closed.contains("Thinking")
-            && !closed.contains("Plan search")
-            && closed.contains("")
-            && closed.contains("read +1")
-            && closed.contains("inspect code")
-            && !closed.contains("output-beta"),
-        "{closed}"
-    );
+    let active = render_and_snap(&app, &mut terminal);
+    assert!(active.contains("Plan search") && active.contains("beta.rs"), "{active}");
     let click = |app: &mut App,
                  terminal: &ratatui::Terminal<ratatui::backend::TestBackend>,
                  needle: &str| {
@@ -61,6 +53,17 @@ fn tool_fold_frame_opens_group_then_result() {
         }
         panic!("missing {needle}");
     };
+    click(&mut app, &terminal, "read +1");
+    let closed = render_and_snap(&app, &mut terminal);
+    assert!(
+        closed.contains("Thinking")
+            && !closed.contains("Plan search")
+            && closed.contains("")
+            && closed.contains("read +1")
+            && closed.contains("inspect code")
+            && !closed.contains("output-beta"),
+        "{closed}"
+    );
     let (col, row) = {
         let buf = terminal.backend().buffer();
         (0..60)
@@ -101,10 +104,10 @@ fn tool_fold_frame_opens_group_then_result() {
         detail.contains("output-beta") && !detail.contains("output-alpha"),
         "{detail}"
     );
-    click(&mut app, &terminal, "read +1");
-    assert!(!render_and_snap(&app, &mut terminal).contains("output-beta"));
     assert_eq!(app.display_messages.last().unwrap().content, "output-beta");
     app.push_display_message(DisplayMessage::assistant("separator"));
+    let history = render_and_snap(&app, &mut terminal);
+    assert!(!history.contains("beta.rs") && !history.contains("Plan search"), "{history}");
     long.tool_data.as_mut().unwrap().intent = Some("Long details".into());
     app.push_display_message(long);
     app.push_display_message(DisplayMessage::system("KV cache miss [low read] turn 2 call 3: 4.35K cached / 20K expected tokens: ~15.6K tokens resent (cause unconfirmed)."));
@@ -180,6 +183,16 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "Thinking");
     let closed = render_and_snap(&app, &mut terminal);
     assert!(closed.contains("afterXYZ") && closed.contains("Reply visible"));
+    let mut spawn = result("spawn");
+    let tc = spawn.tool_data.as_mut().unwrap();
+    tc.name = "swarm".into();
+    tc.input = serde_json::json!({"action":"spawn", "label":"worker"});
+    spawn.content = "Spawned new agent: worker".into();
+    app.display_messages = vec![spawn];
+    app.bump_display_messages_version();
+    let row = render_and_snap(&app, &mut terminal);
+    assert_eq!(row.matches("inspect code").count(), 1, "{row}");
+    assert!(crate::tui::ui::prepare::tool_fold::key(&app.display_messages[0], 0, false).is_none());
     let mut batch = result("batch");
     let tc = batch.tool_data.as_mut().unwrap();
     tc.name = "batch".into();
@@ -270,8 +283,6 @@ fn tool_fold_frame_opens_group_then_result() {
     app.display_messages = vec![result("first"), nested];
     app.expanded_tools.clear();
     app.bump_display_messages_version();
-    render_and_snap(&app, &mut terminal);
-    click(&mut app, &terminal, "read +1");
     render_and_snap(&app, &mut terminal);
     click(&mut app, &terminal, "codemode");
     let tree = render_and_snap(&app, &mut terminal);

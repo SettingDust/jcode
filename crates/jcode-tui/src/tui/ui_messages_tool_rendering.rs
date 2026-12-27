@@ -243,6 +243,8 @@ pub(crate) fn render_tool_message_with_status(
             } else {
                 format!("{}/{} succeeded", counts.succeeded, counts.total())
             }
+        } else if counts.unconfirmed > 0 {
+            format!("{}/{} unconfirmed", counts.unconfirmed, counts.total())
         } else if counts.total() == 1 {
             "1 call".to_string()
         } else {

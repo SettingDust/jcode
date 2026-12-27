@@ -6,23 +6,18 @@ use std::collections::{HashMap, HashSet};
 const AUTO_BYTES: usize = 4096;
 const PREFIX: &str = "[Tool result reduced";
 
-#[derive(PartialEq, Eq)]
-pub(super) enum Outcome {
-    Ok,
-    Error,
-    Unconfirmed,
-}
+pub(super) use jcode_tool_types::ExecutionStatus as Outcome;
 
 pub(super) fn outcome(name: &str, content: &str, is_error: Option<bool>) -> Outcome {
     if is_error == Some(true) {
-        return Outcome::Error;
+        return Outcome::Failed;
     }
-    // ToolResult does not carry the process metadata. A nonzero footer is
-    // reason to preserve a failure, but arbitrary stdout cannot certify success.
-    if matches!(
-        name,
-        "bash" | "shell" | "exec_command" | "bg" | "batch" | "codemode"
-    ) {
+    // Legacy receipts have no confirmed success bit. Text can flag a possible
+    // failure, but cannot certify a successful process exit.
+    if jcode_tool_types::requires_execution_receipt(name) {
+        if is_error == Some(false) {
+            return Outcome::Succeeded;
+        }
         static EXIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r#"(?i)\b(?:exit[ _-]?(?:code|status)|exited with code)"?\s*[:=]?\s*"?(-?[0-9]+)\b"#).unwrap()
         });
@@ -30,7 +25,7 @@ pub(super) fn outcome(name: &str, content: &str, is_error: Option<bool>) -> Outc
             .captures_iter(content)
             .any(|m| m[1].parse::<i32>().is_ok_and(|code| code != 0))
         {
-            return Outcome::Error;
+            return Outcome::Failed;
         }
         return Outcome::Unconfirmed;
     }
@@ -42,7 +37,7 @@ pub(super) fn outcome(name: &str, content: &str, is_error: Option<bool>) -> Outc
     {
         return Outcome::Unconfirmed;
     }
-    Outcome::Ok
+    Outcome::Succeeded
 }
 
 struct Receipt {
@@ -121,6 +116,8 @@ fn receipts(messages: &[Message]) -> Vec<Receipt> {
                 || content.contains(TOOL_OUTPUT_MISSING_TEXT)
                 || content.contains(" chars truncated for context recovery]")
                 || content.contains("[truncated]")
+                || content.ends_with("... (output truncated)")
+                || content.contains("[Tool output truncated by jcode:")
             {
                 continue;
             }
@@ -131,7 +128,7 @@ fn receipts(messages: &[Message]) -> Vec<Receipt> {
             let bytes = content.len();
             let protected = i >= cutoff
                 || signed.contains(&call.0)
-                || outcome(name, content, *is_error) != Outcome::Ok
+                || outcome(name, content, *is_error) != Outcome::Succeeded
                 || matches!(
                     name.as_str(),
                     "ask_user"
@@ -146,17 +143,18 @@ fn receipts(messages: &[Message]) -> Vec<Receipt> {
             } else {
                 bytes.saturating_sub(placeholder(&tag).len())
             };
-            let automatic = matches!(
-                name.as_str(),
-                "read"
-                    | "agentgrep"
-                    | "grep"
-                    | "edit"
-                    | "write"
-                    | "apply_patch"
-                    | "webfetch"
-                    | "websearch"
-            );
+            let automatic = jcode_tool_types::requires_execution_receipt(name)
+                || matches!(
+                    jcode_tool_types::resolve_tool_name(name),
+                    "read"
+                        | "agentgrep"
+                        | "grep"
+                        | "edit"
+                        | "write"
+                        | "apply_patch"
+                        | "webfetch"
+                        | "websearch"
+                );
             entries.push(Receipt {
                 call,
                 result: (i, j),

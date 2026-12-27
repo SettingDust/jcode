@@ -89,12 +89,11 @@ impl App {
         let message_prefix_changed = request
             .baseline_messages_prefix_matches
             .map(|matches| !matches);
-        let common_prefix_messages = current_signature
+        let comparison = current_signature
             .zip(baseline_signature)
-            .map(|(current, baseline)| Self::kv_cache_common_prefix_messages(current, baseline));
-        let first_changed_message_index = common_prefix_messages
-            .zip(baseline_signature.map(|signature| signature.message_count))
-            .and_then(|(common, baseline_count)| (common < baseline_count).then_some(common));
+            .map(|(current, baseline)| Self::kv_cache_message_prefix(current, baseline));
+        let common_prefix_messages = comparison.map(|(common, _)| common);
+        let first_changed_message_index = comparison.and_then(|(_, changed)| changed);
         let dynamic_hash_changed = current_signature
             .zip(baseline_signature)
             .map(|(current, baseline)| current.ephemeral_hash != baseline.ephemeral_hash);

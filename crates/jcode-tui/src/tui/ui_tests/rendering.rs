@@ -92,7 +92,7 @@ fn test_render_direct_message_as_compact_agent_row() {
 
     assert_eq!(rendered.len(), 1);
     assert!(rendered[0].starts_with("DM · 🦊 fox → "));
-    assert!(rendered[0].contains("tok"));
+    assert!(!rendered[0].contains("tok"));
     assert!(rendered[0].contains("parser tests"));
     assert!(
         rendered

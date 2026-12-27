@@ -23,7 +23,7 @@ pub(super) fn refresh(
     }
 
     // On a pure live update the version already proves the message content
-    // unchanged. Otherwise use the normal hash and collapsed-DM checks. Never
+    // unchanged. Otherwise use the normal hash checks. Never
     // splice a stale suffix containing a second, unchecked live card.
     let mut keep =
         if base.key.messages_version == key.messages_version && base.msg_count == messages.len() {

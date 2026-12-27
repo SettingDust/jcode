@@ -24,8 +24,33 @@ impl Tool for EchoTool {
                 .with_partial(ToolOutput::new("Task ID: device-only"))
                 .into());
         }
-        Ok(ToolOutput::new(input["text"].as_str().unwrap_or_default()))
+        Ok(ToolOutput::new(input["text"].as_str().unwrap_or_default()).with_metadata(input))
     }
+}
+
+#[tokio::test]
+async fn batch_counts_process_receipts_instead_of_successful_dispatches() {
+    let registry = registry_with_batch_and_echo().await;
+    registry.register("bash".into(), Arc::new(EchoTool)).await;
+    let result = registry
+        .execute(
+            "batch",
+            json!({"tool_calls":[
+                {"tool":"bash","parameters":{"exit_code":0}},
+                {"tool":"bash","parameters":{"exit_code":7,"text":"partial output"}},
+                {"tool":"bash","parameters":{"background":true}}
+            ]}),
+            test_context(),
+        )
+        .await
+        .unwrap();
+    assert!(result.output.contains("partial output"));
+    assert!(
+        result
+            .output
+            .ends_with("Completed: 1 succeeded, 1 failed, 1 unconfirmed")
+    );
+    assert_eq!(result.execution_status("batch").is_error(), Some(true));
 }
 
 #[tokio::test]

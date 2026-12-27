@@ -2472,10 +2472,7 @@ impl App {
         let first_changed_message = baseline
             .and_then(|baseline| baseline.signature.as_ref())
             .zip(request.signature.as_ref())
-            .and_then(|(previous, current)| {
-                let common = Self::kv_cache_common_prefix_messages(current, previous);
-                (common < previous.message_count).then_some(common)
-            });
+            .and_then(|(previous, current)| Self::kv_cache_message_prefix(current, previous).1);
         let ttl_is_estimate = baseline
             .is_some_and(|baseline| crate::provider::cache_ttl_is_estimate(&baseline.provider));
         crate::kv_cache_monitor::describe_miss(

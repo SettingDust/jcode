@@ -1,68 +1,7 @@
 use super::*;
 
 #[test]
-fn dm_group_only_total_tokens_use_severity_color() {
-    markdown::set_center_code_blocks(false);
-    for (each, expected_color) in [
-        (1_999usize, rgb(118, 118, 118)),
-        (2_000, rgb(214, 184, 92)),
-        (5_999, rgb(214, 184, 92)),
-        (6_000, rgb(224, 118, 118)),
-    ] {
-        let messages = [
-            DisplayMessage::swarm("DM from fox", "a".repeat(each * 4)),
-            DisplayMessage::swarm("DM from sheep", "b".repeat(each * 4)),
-        ];
-        let row = render_agent_dm_run(&messages, 100);
-        let text = row.to_string();
-        assert!(text.starts_with("DMs · 🐑 sheep 🦊 fox → b"), "{text}");
-        assert_eq!(text.matches(" tok").count(), 1, "{text}");
-        assert_eq!(text.matches(SWARM_EXPAND_BADGE).count(), 1, "{text}");
-        assert!(text.contains(&crate::util::format_approx_token_count(each * 2)));
-        for span in &row.spans {
-            assert_eq!(
-                span.style.fg,
-                Some(if span.content.contains("tok") {
-                    expected_color
-                } else {
-                    dim_color()
-                }),
-                "{span:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn dm_total_ignores_collapsible_summary_and_stays_stable_after_toggle() {
-    markdown::set_center_code_blocks(false);
-    let body = "Message body with private details";
-    let encoded =
-        jcode_tui_messages::encode_collapsible_swarm_content("Summary adds no real tokens", body);
-    assert_eq!(
-        swarm_notification_token_count(&encoded),
-        crate::util::estimate_tokens(body)
-    );
-    let toggled = jcode_tui_messages::toggle_collapsible_swarm_content(&encoded).unwrap();
-    assert_eq!(
-        swarm_notification_token_count(&toggled),
-        swarm_notification_token_count(body)
-    );
-}
-
-#[test]
-fn dm_group_reserves_total_and_badge_when_emoji_cluster_is_truncated() {
-    markdown::set_center_code_blocks(false);
-    let messages = vec![DisplayMessage::swarm("DM from fox", "a".repeat(400)); 20];
-    let row = render_agent_dm_run(&messages, 30);
-    assert!(row.width() <= 30);
-    let text = row.to_string();
-    assert!(text.contains("2k tok"), "{text}");
-    assert!(text.ends_with(SWARM_EXPAND_BADGE), "{text}");
-}
-
-#[test]
-fn collapsed_completion_lanes_match_pinned_todo_style() {
+fn completion_reports_match_pinned_todo_style() {
     markdown::set_center_code_blocks(false);
     for done in [0, 1] {
         let body = format!(
@@ -75,13 +14,19 @@ fn collapsed_completion_lanes_match_pinned_todo_style() {
         let message = DisplayMessage::swarm("Swarm · tulip", content);
         for width in [1, 4, 16, 40, 100] {
             let rows = render_swarm_message(&message, width, crate::config::DiffDisplayMode::Off);
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].width() <= usize::from(width));
+            assert!(!rows.is_empty());
             if width == 100 {
                 let text = rows[0].to_string();
-                assert!(text.contains(&format!("restart-acceptance {done}/1")), "{text}");
+                assert!(
+                    text.contains(&format!("restart-acceptance {done}/1")),
+                    "{text}"
+                );
                 assert!(!text.contains(""), "{text}");
-                assert!(text.contains("Result retained."), "{text}");
+                assert!(
+                    rows.iter()
+                        .any(|line| line.to_string().contains("Result retained."))
+                );
+                assert!(!text.contains(['', '']));
                 assert!(
                     rows[0]
                         .spans
@@ -203,7 +148,7 @@ fn swarm_agent_collapsed_and_expanded_reports_share_identity_foreground() {
 }
 
 #[test]
-fn swarm_agent_expansion_preserves_markdown_modifiers_and_semantic_code_colors() {
+fn swarm_agent_report_preserves_markdown_modifiers_and_semantic_code_colors() {
     markdown::set_center_code_blocks(false);
     let body = "**Strong identity prose**\n\n*Italic identity prose*\n\n`inline_code`\n\n```rust\nlet answer = 42;\n```";
     let content = jcode_tui_messages::encode_collapsible_swarm_content("Validation report", body);
@@ -235,21 +180,4 @@ fn swarm_agent_expansion_preserves_markdown_modifiers_and_semantic_code_colors()
             .iter()
             .any(|span| span.content.contains("42") && span.style.fg != Some(accent))
     );
-}
-
-#[test]
-fn swarm_agent_collapsed_rows_remain_single_line_and_cell_width_safe() {
-    markdown::set_center_code_blocks(false);
-    let content = jcode_tui_messages::encode_collapsible_swarm_content(
-        "界界界 release candidate needs validation",
-        "Full report from daisy\n\nMore report text.",
-    );
-    let message = DisplayMessage::swarm("Swarm · daisy", content);
-    for width in [0, 1, 2, 3, 8, 16, 24, 40, 80] {
-        let rows = render_swarm_message(&message, width, crate::config::DiffDisplayMode::Off);
-        assert_eq!(rows.len(), usize::from(width > 0));
-        for row in rows {
-            assert!(row.width() <= width as usize, "{width}: {row:?}");
-        }
-    }
 }

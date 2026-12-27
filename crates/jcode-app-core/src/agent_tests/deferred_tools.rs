@@ -138,7 +138,7 @@ fn tool_reference_metadata_becomes_reference_blocks() {
     let output = ToolOutput::new("found").with_metadata(serde_json::json!({
         "tool_references": ["mcp__a__x", "mcp__b__y"],
     }));
-    let blocks = tool_output_to_content_blocks("call_9".to_string(), output);
+    let blocks = tool_output_to_content_blocks("call_9".to_string(), "tool_search", output);
     assert!(matches!(blocks[0], ContentBlock::ToolResult { .. }));
     let refs: Vec<(&str, &str)> = blocks
         .iter()

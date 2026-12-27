@@ -87,7 +87,7 @@ mod memory_ui;
 #[path = "ui_messages.rs"]
 mod messages;
 pub(crate) use messages::{
-    OAUTH_LOGIN_DETAILS_MARKER, is_collapsed_agent_dm, is_oauth_login_progress_card,
+    OAUTH_LOGIN_DETAILS_MARKER, is_oauth_login_progress_card, is_swarm_file_activity,
     parse_oauth_sign_in_link, strip_todo_tool_output_headers,
 };
 #[path = "ui_onboarding.rs"]

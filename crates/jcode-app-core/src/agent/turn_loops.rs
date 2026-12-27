@@ -1210,7 +1210,7 @@ impl Agent {
                             println!("{}", preview.lines().next().unwrap_or("(done)"));
                         }
 
-                        let blocks = tool_output_to_content_blocks(tc.id, output);
+                        let blocks = tool_output_to_content_blocks(tc.id, &tc.name, output);
                         self.add_message_with_duration(
                             Role::User,
                             blocks,

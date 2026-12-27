@@ -3347,8 +3347,7 @@ fn swarm_notification_style(title: Option<&str>) -> (&'static str, Color, Color)
     }
 }
 
-/// Trailing badge text appended to a collapsed swarm tldr line. Kept as
-/// constants so click hit-testing and rendering stay in sync.
+/// Login details and file diffs retain their own disclosure controls.
 pub(crate) const SWARM_EXPAND_BADGE: &str = "";
 pub(crate) const SWARM_COLLAPSE_BADGE: &str = "";
 pub(crate) const SWARM_DIFF_EXPAND_BADGE: &str = "▸ diff";
@@ -3571,23 +3570,14 @@ fn compact_swarm_notification(title: &str) -> Option<CompactSwarmNotification<'_
     })
 }
 
+const AGENT_PROGRESS: [&str; 3] = ["", "", ""];
+
 /// Interpret only the structured completion envelope, leaving agent-authored
 /// markdown (including code blocks and report prose) on the normal path.
 fn render_completion_lane_body(
     body: &str,
     width: usize,
     prose_color: Color,
-) -> Option<Vec<Line<'static>>> {
-    render_completion_lanes(body, width, prose_color, false)
-}
-
-const AGENT_PROGRESS: [&str; 3] = ["", "", ""];
-
-fn render_completion_lanes(
-    body: &str,
-    width: usize,
-    prose_color: Color,
-    first_lane_only: bool,
 ) -> Option<Vec<Line<'static>>> {
     let (intro, rest) = body.split_once("\n\nLane plan:\n")?;
     let (plan, report) = rest.split_once("\n\nFinal response:\n")?;
@@ -3640,9 +3630,6 @@ fn render_completion_lanes(
                 &Line::from(spans),
                 width,
             ));
-            if first_lane_only {
-                return Some(lines);
-            }
         } else if let Some(task) = raw
             .strip_prefix("- [")
             .and_then(|line| line.split_once("] "))
@@ -3688,113 +3675,61 @@ fn render_completion_lanes(
     Some(lines)
 }
 
-pub(crate) fn is_collapsed_agent_dm(msg: &DisplayMessage) -> bool {
-    msg.effective_role() == "swarm"
-        && msg
+pub(crate) fn is_swarm_file_activity(message: &DisplayMessage) -> bool {
+    message.effective_role() == "swarm"
+        && message
             .title
             .as_deref()
-            .is_some_and(|title| title.starts_with("DM from "))
-        && !jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)
-            .is_some_and(|parsed| parsed.expanded)
+            .map(str::trim)
+            .and_then(compact_swarm_notification)
+            .is_some_and(|notice| notice.file_activity)
 }
 
-pub(crate) fn render_agent_dm_run(messages: &[DisplayMessage], width: u16) -> Line<'static> {
-    let chrome = Style::default().fg(dim_color());
-    let mut senders = Vec::new();
-    let mut preview = String::new();
-    let mut total_tokens = 0usize;
-    for msg in messages.iter().rev() {
-        let Some(sender) = msg
-            .title
-            .as_deref()
-            .and_then(|title| title.strip_prefix("DM from "))
-        else {
-            crate::logging::warn("Skipping malformed agent DM in compact message group");
-            continue;
-        };
-        let sender = crate::id::extract_session_name(sender).unwrap_or(sender);
-        if senders.is_empty() {
-            let summary = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)
-                .map(|parsed| parsed.tldr)
-                .unwrap_or(&msg.content);
-            preview = jcode_tui_messages::swarm_preview_line(summary, 48);
-        }
-        if senders.len() < 3 {
-            senders.push(format!("{} {sender}", crate::id::session_icon(sender)));
-        }
-        total_tokens = total_tokens.saturating_add(swarm_notification_token_count(&msg.content));
+fn swarm_message_body(content: &str) -> &str {
+    match jcode_tui_messages::parse_collapsible_swarm_content(content) {
+        Some(parsed) if parsed.body.trim().is_empty() => parsed.tldr.trim(),
+        Some(parsed) => parsed.body.trim(),
+        None => content.trim(),
     }
-    let label = if messages.len() == 1 { "DM" } else { "DMs" };
-    if messages.len() > senders.len() {
-        senders.push(format!("+{}", messages.len() - senders.len()));
-    }
-    let prefix = Line::from(Span::styled(
-        format!("{label} · {} → {preview}", senders.join(" ")),
-        chrome,
-    ));
-    let badge = token_badge_for_count(total_tokens);
-    let suffix = vec![
-        Span::styled(" · ", chrome),
-        Span::styled(badge.label, Style::default().fg(badge.color)),
-        Span::styled(format!(" {SWARM_EXPAND_BADGE}"), chrome),
-    ];
-    let max_width = centered_wrap_width(width, markdown::center_code_blocks(), 96);
-    let suffix_width = suffix
-        .iter()
-        .map(|span| span.content.width())
-        .sum::<usize>();
-    let mut line = if prefix.width() + suffix_width <= max_width {
-        prefix
-    } else {
-        super::truncate_line_with_ellipsis_to_width(&prefix, max_width.saturating_sub(suffix_width))
-    };
-    line.spans.extend(suffix);
-    let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
-        &line, max_width,
-    )];
-    if markdown::center_code_blocks() {
-        left_pad_lines_for_centered_mode(&mut lines, width);
-    }
-    lines.remove(0)
 }
 
 fn render_compact_agent_notification(
     title: &str,
     content: &str,
-    since_last_secs: Option<f32>,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     let notification = compact_swarm_notification(title)?;
     if width == 0 {
         return Some(Vec::new());
     }
+    let max_width = centered_wrap_width(width, markdown::center_code_blocks(), 96);
     let icon = if notification.sender.is_empty() {
         String::new()
     } else {
         format!("{} ", crate::id::session_icon(notification.sender))
     };
-    // Plain (legacy or unencoded) long content renders as a collapsed preview
-    // too, so nothing agent-authored is ever dumped inline by default.
-    let normalized = jcode_tui_messages::collapse_long_swarm_content(content);
-    let collapsible = jcode_tui_messages::parse_collapsible_swarm_content(&normalized);
-    let (body, badge) = match collapsible {
-        Some(parsed) if parsed.expanded => (
-            format!("{}\n{}", parsed.tldr, parsed.body.trim()),
-            Some(if notification.file_activity {
-                SWARM_DIFF_COLLAPSE_BADGE
-            } else {
-                SWARM_COLLAPSE_BADGE
-            }),
-        ),
-        Some(parsed) => (
-            parsed.tldr.to_string(),
-            Some(if notification.file_activity {
-                SWARM_DIFF_EXPAND_BADGE
-            } else {
-                SWARM_EXPAND_BADGE
-            }),
-        ),
-        None => (content.trim().to_string(), None),
+    let icon = if title.starts_with("DM from ") {
+        let label = format!("DM · {icon}{} → ", notification.sender);
+        if label.width() < max_width {
+            label
+        } else {
+            icon
+        }
+    } else {
+        icon
+    };
+    let (body, badge) = if notification.file_activity {
+        let normalized = jcode_tui_messages::collapse_long_swarm_content(content);
+        match jcode_tui_messages::parse_collapsible_swarm_content(&normalized) {
+            Some(parsed) if parsed.expanded => (
+                format!("{}\n{}", parsed.tldr, parsed.body.trim()),
+                Some(SWARM_DIFF_COLLAPSE_BADGE),
+            ),
+            Some(parsed) => (parsed.tldr.to_string(), Some(SWARM_DIFF_EXPAND_BADGE)),
+            None => (content.trim().to_string(), None),
+        }
+    } else {
+        (swarm_message_body(content).to_string(), None)
     };
     let body = if title.starts_with("Shared context · ") {
         body.replace(" = ", " · ")
@@ -3804,16 +3739,8 @@ fn render_compact_agent_notification(
     let text_color = notification.text_color;
     let icon_style = Style::default().fg(text_color);
     let body_style = Style::default().fg(text_color);
-    let max_width = centered_wrap_width(width, markdown::center_code_blocks(), 96);
 
-    // Collapsed (or plain) content is always exactly one row: the preview is
-    // truncated with an ellipsis so the badge stays the trailing token.
-    let expanded = collapsible.is_some_and(|parsed| parsed.expanded);
-    if title.starts_with("DM from ") && !expanded {
-        let msg = DisplayMessage::swarm(title, content);
-        return Some(vec![render_agent_dm_run(&[msg], width)]);
-    }
-    if !expanded {
+    if notification.file_activity && badge != Some(SWARM_DIFF_COLLAPSE_BADGE) {
         let preview = jcode_tui_messages::swarm_preview_line(&body, usize::MAX);
         let mut prefix = if notification.marker_before_icon {
             vec![Span::styled(
@@ -3827,49 +3754,18 @@ fn render_compact_agent_notification(
             }
             spans
         };
-        // Keep the full click target only when it fits. At very narrow widths
-        // the preview wins rather than letting a badge force a second row.
-        // Short plain notes stay clean: usage only appears on collapsible
-        // messages or when the time since this agent's last message is known.
-        let usage_text = (!notification.file_activity
-            && (badge.is_some() || since_last_secs.is_some()))
-        .then(|| swarm_notification_usage_label(content, since_last_secs))
-        .flatten()
-        .map(|usage| format!("  {usage}"))
-        .filter(|usage| usage.width() + 8 < max_width);
-        let usage_width = usage_text
-            .as_deref()
-            .map(UnicodeWidthStr::width)
-            .unwrap_or(0);
         let badge_text = badge
             .map(|badge| format!("  {badge}"))
-            .filter(|badge| badge.width() + usage_width < max_width);
+            .filter(|badge| badge.width() < max_width);
         let badge_width = badge_text
             .as_deref()
             .map(UnicodeWidthStr::width)
             .unwrap_or(0);
-        let completion_lane = collapsible
-            .filter(|_| !notification.file_activity)
-            .and_then(|parsed| {
-                render_completion_lanes(parsed.body.trim(), max_width, text_color, true)
-            })
-            .and_then(|rows| rows.into_iter().next());
-        if let Some(lane) = completion_lane {
-            prefix.extend(lane.spans);
-            if let Some((_, detail)) = preview.split_once(" · ") {
-                prefix.push(Span::styled(format!(" · {detail}"), body_style));
-            }
-        } else {
-            prefix.push(Span::styled(preview, body_style));
-        }
+        prefix.push(Span::styled(preview, body_style));
         let mut line = super::truncate_line_with_ellipsis_to_width(
             &Line::from(prefix),
-            max_width.saturating_sub(badge_width + usage_width).max(1),
+            max_width.saturating_sub(badge_width).max(1),
         );
-        if let Some(usage_text) = usage_text {
-            line.spans
-                .push(Span::styled(usage_text, Style::default().fg(dim_color())));
-        }
         if let Some(badge_text) = badge_text {
             line.spans.push(Span::styled(
                 badge_text,
@@ -3888,7 +3784,13 @@ fn render_compact_agent_notification(
         return Some(lines);
     }
 
-    let body_width = max_width.saturating_sub(3).max(1);
+    let prefix_width = icon.width() + notification.marker.width();
+    let show_prefix = prefix_width < max_width;
+    let body_width = if show_prefix {
+        max_width - prefix_width
+    } else {
+        max_width
+    };
     let mut rendered_body = if body.is_empty() {
         vec![Line::from(Span::styled(String::new(), body_style))]
     } else if notification.file_activity {
@@ -3913,12 +3815,16 @@ fn render_compact_agent_notification(
                 span.style.fg = Some(text_color);
             }
         }
+        if !show_prefix {
+            lines.push(line);
+            continue;
+        }
         let mut spans = vec![if index == 0 && notification.marker_before_icon {
             Span::styled(format!("{}{}", notification.marker, icon), body_style)
         } else if index == 0 {
             Span::styled(icon.clone(), icon_style)
         } else {
-            Span::raw("   ")
+            Span::raw(" ".repeat(prefix_width))
         }];
         if index == 0 && !notification.marker.is_empty() && !notification.marker_before_icon {
             spans.push(Span::styled(notification.marker.clone(), body_style));
@@ -3939,32 +3845,6 @@ fn render_compact_agent_notification(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     Some(lines)
-}
-
-/// "time since this agent's previous message, approx tokens" for a swarm
-/// notification. Time is omitted when unknown (first message, replay).
-fn swarm_notification_usage_label(content: &str, since_last_secs: Option<f32>) -> Option<String> {
-    let tokens = swarm_notification_token_count(content);
-    if tokens == 0 {
-        return None;
-    }
-    let tokens = crate::util::format_approx_token_count(tokens);
-    Some(
-        match since_last_secs.filter(|secs| secs.is_finite() && *secs >= 0.0) {
-            Some(secs) => format!(
-                "{}, {tokens}",
-                crate::message::Message::format_duration((secs as f64 * 1000.0).round() as u64)
-            ),
-            None => tokens,
-        },
-    )
-}
-
-fn swarm_notification_token_count(content: &str) -> usize {
-    let body = jcode_tui_messages::parse_collapsible_swarm_content(content)
-        .map(|parsed| parsed.body)
-        .unwrap_or(content);
-    crate::util::estimate_tokens(body.trim())
 }
 
 fn style_swarm_await_token(token: &str) -> Style {
@@ -4106,9 +3986,7 @@ pub(crate) fn render_swarm_message(
 
     let centered = markdown::center_code_blocks();
     let title = msg.title.as_deref().unwrap_or("Swarm").trim();
-    if let Some(lines) =
-        render_compact_agent_notification(title, &msg.content, msg.duration_secs, width)
-    {
+    if let Some(lines) = render_compact_agent_notification(title, &msg.content, width) {
         return lines;
     }
     if title == "🐝 Swarm await" {
@@ -4120,16 +3998,7 @@ pub(crate) fn render_swarm_message(
     if let Some(lines) = render_compact_plan_update(title, &msg.content, width) {
         return lines;
     }
-    let collapsible = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content);
-    let (content, tldr_line): (String, Option<(String, bool)>) = match collapsible {
-        Some(parsed) if !parsed.expanded => (String::new(), Some((parsed.tldr.to_string(), false))),
-        Some(parsed) => (
-            parsed.body.trim().to_string(),
-            Some((parsed.tldr.to_string(), true)),
-        ),
-        None => (msg.content.trim().to_string(), None),
-    };
-    let content = content.as_str();
+    let content = swarm_message_body(&msg.content);
     let (icon, rail_color, text_color) = swarm_notification_style(msg.title.as_deref());
     let header_style = Style::default().fg(rail_color).bold();
     let body_style = Style::default().fg(text_color);
@@ -4153,40 +4022,8 @@ pub(crate) fn render_swarm_message(
         header_style,
     )));
 
-    // Collapsed/expanded tldr line with its toggle badge. The badge is a
-    // click target (see `swarm_expand_target_from_screen`) and must stay the
-    // trailing token of this line.
-    if let Some((tldr, expanded)) = &tldr_line {
-        let badge = if *expanded {
-            SWARM_COLLAPSE_BADGE
-        } else {
-            SWARM_EXPAND_BADGE
-        };
-        let badge_text = format!("  {}", badge);
-        let badge_width = UnicodeWidthStr::width(badge_text.as_str());
-        let mut line = super::truncate_line_with_ellipsis_to_width(
-            &Line::from(vec![
-                Span::raw("  "),
-                Span::styled(
-                    jcode_tui_messages::swarm_preview_line(tldr, usize::MAX),
-                    body_style,
-                ),
-            ]),
-            (width.max(1) as usize).saturating_sub(badge_width).max(1),
-        );
-        line.spans.push(Span::styled(
-            badge_text,
-            Style::default().fg(rail_color).dim(),
-        ));
-        lines.push(line);
-    }
-
     let mut body_lines = if content.is_empty() {
-        if tldr_line.is_some() {
-            Vec::new()
-        } else {
-            vec![Line::from(Span::styled(String::new(), body_style))]
-        }
+        vec![Line::from(Span::styled(String::new(), body_style))]
     } else {
         markdown::render_markdown_with_width(content, Some(content_width))
     };

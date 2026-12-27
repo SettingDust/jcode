@@ -308,10 +308,22 @@ impl Tool for BatchTool {
 
         let mut results: Vec<(usize, String, Result<ToolOutput>)> = Vec::with_capacity(num_tools);
         let mut failures: HashMap<usize, bool> = HashMap::new();
+        use jcode_tool_types::ExecutionStatus;
+        let mut status = ExecutionStatus::Succeeded;
+        let mut unconfirmed = 0usize;
+        let mut failed_tools = Vec::new();
         let mut completed_count = 0usize;
         while let Some((i, tool_name, result)) = stream.next().await {
             completed_count += 1;
-            let failed = result.is_err();
+            let child = result.as_ref().map_or(ExecutionStatus::Failed, |out| {
+                out.execution_status(&tool_name)
+            });
+            status = status.max(child);
+            unconfirmed += usize::from(child == ExecutionStatus::Unconfirmed);
+            let failed = child == ExecutionStatus::Failed;
+            if failed {
+                failed_tools.push(tool_name.clone());
+            }
             running.remove(&i);
             failures.insert(i, failed);
             crate::bus::Bus::global().publish(crate::bus::BusEvent::BatchProgress(
@@ -333,16 +345,14 @@ impl Tool for BatchTool {
         // Format results
         let mut output = String::new();
         let mut images = Vec::new();
-        let mut success_count = 0;
-        let mut error_count = 0;
-        let mut failed_tools = Vec::new();
+        let error_count = failed_tools.len();
+        let success_count = num_tools - error_count - unconfirmed;
         let mut uncertain = Vec::new();
 
         for (i, tool_name, result) in results {
             output.push_str(&format!("--- [{}] {} ---\n", i + 1, tool_name));
             match result {
                 Ok(out) => {
-                    success_count += 1;
                     // Preserve attachments in subcall order, just like the text.
                     // The agent emits them against the visible parent batch call
                     // and persists them with its aggregate tool result.
@@ -356,7 +366,6 @@ impl Tool for BatchTool {
                     }
                 }
                 Err(mut e) => {
-                    error_count += 1;
                     output.push_str(&format!("Error: {e}"));
                     if let Some(lost) = e.downcast_mut::<super::remote_exec::UnknownToolOutcome>() {
                         uncertain.push(format!("{} ({tool_name})", i + 1));
@@ -370,7 +379,6 @@ impl Tool for BatchTool {
                             output.push_str(&report.output);
                         }
                     }
-                    failed_tools.push(tool_name);
                 }
             }
             output.push_str("\n\n");
@@ -388,11 +396,13 @@ impl Tool for BatchTool {
         }
 
         output.push_str(&format!(
-            "Completed: {} succeeded, {} failed",
-            success_count, error_count
+            "Completed: {success_count} succeeded, {error_count} failed"
         ));
+        if unconfirmed > 0 {
+            output.push_str(&format!(", {unconfirmed} unconfirmed"));
+        }
 
-        let mut result = ToolOutput::new(output);
+        let mut result = ToolOutput::new(output).with_execution_status(status);
         result.images = images;
         if !uncertain.is_empty() {
             return Err(super::remote_exec::UnknownToolOutcome::new(format!(

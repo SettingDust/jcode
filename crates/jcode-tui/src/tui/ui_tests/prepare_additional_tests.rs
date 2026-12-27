@@ -80,7 +80,7 @@ fn test_prepare_messages_places_live_swarm_card_beneath_matching_spawn_tool_call
     // todos, or tool progress (those live on the dedicated swarm page), so
     // old chat rows do not move while the user is reading them.
     assert!(
-        rendered[card_row].contains("🐄  API reviewer · Working"),
+        rendered[card_row].starts_with("    🐄  API reviewer · Working"),
         "stable card line missing: {all}"
     );
     assert!(

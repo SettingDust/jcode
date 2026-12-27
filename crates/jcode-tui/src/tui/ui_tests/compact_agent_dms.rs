@@ -1,8 +1,5 @@
 use super::*;
-use unicode_width::UnicodeWidthStr;
 
-/// Exercise the cache dispatcher, not just a hand-selected incremental offset:
-/// appending/editing a DM must rewind to the start of its shared row.
 fn assert_dm_rebuild_matches_full(
     before: Vec<DisplayMessage>,
     after: Vec<DisplayMessage>,
@@ -61,14 +58,6 @@ fn assert_dm_rebuild_matches_full(
 
 fn dm(sender: &str, body: &str) -> DisplayMessage {
     DisplayMessage::swarm(format!("DM from {sender}"), body)
-}
-
-fn token_rows(body: &PreparedMessages) -> Vec<String> {
-    body.wrapped_lines
-        .iter()
-        .map(line_plain_text)
-        .filter(|line| line.contains(" tok"))
-        .collect()
 }
 
 #[test]
@@ -155,212 +144,23 @@ fn compact_dm_routine_await_is_hidden_but_failures_stay_visible() {
 }
 
 #[test]
-fn compact_dm_single_and_group_have_only_one_total_and_badge() {
+fn consecutive_dms_keep_each_body_on_append_and_edit() {
     let _guard = viewport_snapshot_test_lock();
-    for messages in [
-        vec![dm("fox", "a".repeat(44).as_str())],
-        vec![
-            dm("fox", "a".repeat(44).as_str()),
-            dm("sheep", "b".repeat(48).as_str()),
-        ],
-    ] {
-        let total = messages
-            .iter()
-            .map(|message| crate::util::estimate_tokens(message.content.trim()))
-            .sum();
-        let prefix = if messages.len() == 1 {
-            format!("DM · 🦊 fox → {}", "a".repeat(44))
-        } else {
-            format!("DMs · 🐑 sheep 🦊 fox → {}", "b".repeat(48))
-        };
-        let state = TestState {
-            display_messages: messages,
-            ..Default::default()
-        };
-        let body = prepare::prepare_body(&state, 100, false);
-        let rows = token_rows(&body);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].trim(),
-            format!(
-                "{prefix} · {} ",
-                crate::util::format_approx_token_count(total)
-            )
-        );
-    }
-}
-
-#[test]
-fn compact_dm_group_chrome_stays_neutral_for_large_total() {
-    let _guard = viewport_snapshot_test_lock();
-    let messages = vec![dm("fox", &"a".repeat(52_000)), dm("sheep", "short")];
-    let line = messages::render_agent_dm_run(&messages, 100);
-    let neutral = Some(dim_color());
-    let mut token_spans = 0;
-    for span in &line.spans {
-        if span.content.contains(" tok") {
-            token_spans += 1;
-            assert_ne!(span.style.fg, neutral, "large total must carry severity");
-        } else if !span.content.trim().is_empty() {
-            assert_eq!(span.style.fg, neutral, "chrome must stay neutral: {span:?}");
-        }
-    }
-    assert_eq!(token_spans, 1, "only the aggregate total carries severity");
-}
-
-#[test]
-fn compact_dm_prepend_merges_with_existing_first_dm() {
-    let _guard = viewport_snapshot_test_lock();
-    let before = vec![
-        dm("sheep", "existing private message"),
-        dm("owl", "another existing private message"),
-        DisplayMessage::assistant("Visible tail"),
-    ];
-    let mut after = vec![dm("fox", "older private message")];
-    after.extend(before.clone());
-    let body = assert_dm_rebuild_matches_full(before, after, 100);
-    let rows = token_rows(&body);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].matches(" tok").count(), 1);
-    assert_eq!(rows[0].matches('').count(), 1);
-    assert!(rows[0].contains("DMs ·"));
-    assert!(rows[0].contains(crate::id::session_icon("fox")));
-    assert!(rows[0].contains(crate::id::session_icon("sheep")));
-    assert!(rows[0].contains(crate::id::session_icon("owl")));
-    assert!(rows[0].contains("→ another existing private message"));
-}
-
-#[test]
-fn compact_dm_consecutive_append_matches_full_prepare() {
-    let _guard = viewport_snapshot_test_lock();
-    let mut messages = vec![
-        DisplayMessage::user("Keep the prompt"),
-        dm("fox", "private alpha"),
-    ];
-    for sender in ["cow", "owl"] {
-        let before = messages.clone();
-        messages.push(dm(sender, "private beta"));
-        let body = assert_dm_rebuild_matches_full(before, messages.clone(), 100);
-        let rows = token_rows(&body);
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].matches(" tok").count(), 1);
-        assert_eq!(rows[0].matches('').count(), 1);
-        assert!(rows[0].contains("DMs ·"));
-        assert!(rows[0].contains(crate::id::session_icon(sender)));
-        assert!(rows[0].contains("→ private beta"));
-        assert_eq!(body.message_boundaries.len(), messages.len());
-        let first_dm = &body.message_boundaries[1];
-        for boundary in &body.message_boundaries[2..] {
-            assert_eq!(boundary.wrapped_len, first_dm.wrapped_len);
-            assert_eq!(boundary.raw_len, first_dm.raw_len);
-        }
-    }
-}
-
-#[test]
-fn compact_dm_body_edit_matches_full_prepare() {
-    let _guard = viewport_snapshot_test_lock();
-    let before = vec![
-        DisplayMessage::user("Preserved"),
-        dm("fox", "short"),
-        dm("cow", "old"),
-    ];
+    let before = vec![DisplayMessage::user("review"), dm("fox", "first note")];
     let mut after = before.clone();
-    after[2].content = "edited secret body ".repeat(80);
-    let body = assert_dm_rebuild_matches_full(before.clone(), after.clone(), 100);
-    let old_state = TestState {
-        display_messages: before,
-        ..Default::default()
-    };
-    let old = prepare::prepare_body(&old_state, 100, false);
-    assert_ne!(
-        token_rows(&body),
-        token_rows(&old),
-        "token estimate must update after body edit"
-    );
-    let expected = crate::util::format_approx_token_count(
-        after[1..]
-            .iter()
-            .map(|message| crate::util::estimate_tokens(message.content.trim()))
-            .sum(),
-    );
-    assert!(token_rows(&body)[0].contains(&expected));
-    assert!(token_rows(&body)[0].contains("→ edited secret body"));
-}
-
-#[test]
-fn compact_dm_assistant_breaks_group_matches_full_prepare() {
-    let _guard = viewport_snapshot_test_lock();
-    let before = vec![dm("fox", "hidden first"), dm("cow", "hidden second")];
-    let mut after = before.clone();
-    after.push(DisplayMessage::assistant("Visible assistant separator"));
-    after.push(dm("owl", "hidden third"));
-    let body = assert_dm_rebuild_matches_full(before, after, 100);
-    let rows = token_rows(&body);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0].matches(" tok").count(), 1);
-    assert!(rows[0].contains("DMs ·"));
-    assert!(rows[1].contains("DM ·"));
-    assert_eq!(rows[1].matches(" tok").count(), 1);
+    after.push(dm("cow", "second note"));
+    let body = assert_dm_rebuild_matches_full(before, after.clone(), 100);
     let text = wrapped_row_texts(&body).join("\n");
-    assert!(text.find(&rows[0]).unwrap() < text.find("Visible assistant separator").unwrap());
-    assert!(text.find("Visible assistant separator").unwrap() < text.rfind(&rows[1]).unwrap());
-}
-
-#[test]
-fn compact_dm_expanded_message_excluded_from_group_matches_full_prepare() {
-    let _guard = viewport_snapshot_test_lock();
-    let collapsed = jcode_tui_messages::encode_collapsible_swarm_content(
-        "expanded summary",
-        "Visible expanded DM body",
+    assert!(
+        text.contains("first note") && text.contains("second note"),
+        "{text}"
     );
-    let expanded = jcode_tui_messages::toggle_collapsible_swarm_content(&collapsed).unwrap();
-    let before = vec![
-        dm("fox", "hidden left"),
-        dm("cow", &collapsed),
-        dm("owl", "hidden right"),
-    ];
-    let mut after = before.clone();
-    after[1].content = expanded;
+    let before = after.clone();
+    after[2] = dm("cow", "updated note");
     let body = assert_dm_rebuild_matches_full(before, after, 100);
     let text = wrapped_row_texts(&body).join("\n");
-    assert!(text.contains("Visible expanded DM body"), "{text}");
-    assert!(text.contains("hidden left"));
-    assert!(text.contains("hidden right"));
-    let rows = token_rows(&body);
     assert!(
-        rows.len() >= 2,
-        "collapsed neighbors must not share a row across expanded DM: {text}"
+        text.contains("updated note") && !text.contains("second note"),
+        "{text}"
     );
-    assert!(
-        rows.iter().all(|row| row.matches(" tok").count() <= 1),
-        "{rows:?}"
-    );
-}
-
-#[test]
-fn compact_dm_narrow_unicode_rows_match_full_prepare_without_wrapping() {
-    let _guard = viewport_snapshot_test_lock();
-    for width in [5, 6, 8, 12, 18, 24, 34] {
-        let before = vec![dm("fox", "秘密 🦊 e\u{301}")];
-        let mut after = before.clone();
-        after.push(dm("cow", "追加の本文 🐄"));
-        after.push(dm("owl", "more hidden Unicode 🦉"));
-        let body = assert_dm_rebuild_matches_full(before, after, width);
-        let rows: Vec<_> = wrapped_row_texts(&body)
-            .into_iter()
-            .filter(|line| !line.trim().is_empty())
-            .collect();
-        assert_eq!(
-            rows.len(),
-            1,
-            "DM chrome must remain one row at width {width}: {rows:?}"
-        );
-        assert!(
-            UnicodeWidthStr::width(rows[0].as_str()) <= width as usize,
-            "Unicode cells overflow at width {width}: {rows:?}"
-        );
-        assert!(!rows[0].contains("秘密"));
-        assert!(!rows[0].contains("追加"));
-    }
 }

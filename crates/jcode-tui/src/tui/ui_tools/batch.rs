@@ -70,12 +70,12 @@ impl<'a> ToolStatus<'a> {
         for section in sections.into_values() {
             children.push(ChildStatus::new(&serde_json::Value::Null, Some(section)));
         }
-        // The runner counts successful invocations, including nonzero shell
+        // Older runners counted successful invocations, including nonzero shell
         // exits. Don't subtract a diagnosed failure twice or erase an omitted one.
         let diagnosed = children.iter().filter(|c| c.failure.is_some()).count();
         if let Some(tally) = &mut counts {
             if diagnosed > tally.failed {
-                tally.succeeded = tally.total().saturating_sub(diagnosed);
+                tally.succeeded = tally.succeeded.saturating_sub(diagnosed - tally.failed);
                 tally.failed = diagnosed;
             } else if diagnosed < tally.failed
                 && failure.is_none()
@@ -133,14 +133,24 @@ impl<'a> ChildStatus<'a> {
 pub(crate) struct BatchCompletionCounts {
     pub succeeded: usize,
     pub failed: usize,
+    pub unconfirmed: usize,
 }
 
 impl BatchCompletionCounts {
     pub(crate) fn total(self) -> usize {
-        self.succeeded.saturating_add(self.failed)
+        self.succeeded
+            .saturating_add(self.failed)
+            .saturating_add(self.unconfirmed)
     }
 
     fn parse(line: &str) -> Option<Self> {
+        let (line, unconfirmed) = match line.strip_suffix(" unconfirmed") {
+            Some(prefix) => {
+                let (line, count) = prefix.rsplit_once(", ")?;
+                (line, count.parse().ok()?)
+            }
+            None => (line, 0),
+        };
         let (ok, failed) = line
             .strip_prefix("Completed: ")?
             .strip_suffix(" failed")?
@@ -148,7 +158,11 @@ impl BatchCompletionCounts {
         let (Ok(succeeded), Ok(failed)) = (ok.parse(), failed.parse()) else {
             return None;
         };
-        Some(Self { succeeded, failed })
+        Some(Self {
+            succeeded,
+            failed,
+            unconfirmed,
+        })
     }
 }
 
@@ -311,7 +325,8 @@ mod tests {
 
     #[test]
     fn parses_first_batch_section_with_tool_timing_prefix() {
-        let content = "[tool timing: start=2026-05-14T14:10:08.525Z finish=2026-05-14T14:10:08.598Z duration=73ms] --- [1] bash ---\nfirst output\n\n--- [2] bash ---\nsecond output\n\nCompleted: 2 succeeded, 0 failed";
+        let content = "[tool timing: start=2026-05-14T14:10:08.525Z finish=2026-05-14T14:10:08.598Z duration=73ms] --- [1] bash ---\nfirst output\n\n--- [2] bash ---\nsecond output\n\nCompleted: 1 succeeded, 0 failed, 1 unconfirmed";
+        assert_eq!(parse_batch_receipt(content).counts.unwrap().unconfirmed, 1);
 
         let parsed = parse_batch_sub_outputs(content);
 

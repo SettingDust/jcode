@@ -3063,60 +3063,28 @@ fn render_swarm_message_centered_mode_caps_wrap_width_for_long_notifications() {
 }
 
 #[test]
-fn render_swarm_message_collapsed_shows_tldr_and_expand_badge_only() {
-    let saved = crate::tui::markdown::center_code_blocks();
-    crate::tui::markdown::set_center_code_blocks(false);
-    let content = jcode_tui_messages::encode_collapsible_swarm_content(
-        "fixed the flaky test",
-        "The flaky test was caused by a race in the setup helper.\n\nI rewrote it to use a barrier.",
-    );
-    let msg = DisplayMessage::swarm("DM from sheep", content);
-
-    let lines = render_swarm_message(&msg, 100, crate::config::DiffDisplayMode::Off);
-    let plain = lines
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(plain.contains("fixed the flaky test"), "{plain}");
-    assert!(plain.contains("tok"), "{plain}");
-    let preview = lines
-        .iter()
-        .flat_map(|line| &line.spans)
-        .find(|span| span.content.contains("tok"))
-        .expect("DM token count span");
-    assert_eq!(preview.style.fg, Some(rgb(118, 118, 118)));
-    assert!(
-        !plain.contains("race in the setup helper"),
-        "collapsed card must hide the full body: {plain}"
-    );
-    crate::tui::markdown::set_center_code_blocks(saved);
-}
-
-#[test]
-fn render_swarm_message_expanded_shows_body_and_collapse_badge() {
-    let saved = crate::tui::markdown::center_code_blocks();
-    crate::tui::markdown::set_center_code_blocks(false);
+fn render_swarm_message_shows_body_for_both_legacy_states() {
     let collapsed = jcode_tui_messages::encode_collapsible_swarm_content(
-        "fixed the flaky test",
-        "The flaky test was caused by a race in the setup helper.",
+        "Short preview",
+        "First paragraph.\n\nLast paragraph.",
     );
-    let expanded =
-        jcode_tui_messages::toggle_collapsible_swarm_content(&collapsed).expect("toggle");
-    let msg = DisplayMessage::swarm("DM from sheep", expanded);
-
-    let lines = render_swarm_message(&msg, 100, crate::config::DiffDisplayMode::Off);
-    let plain = lines
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(plain.contains("fixed the flaky test"), "{plain}");
-    assert!(plain.contains(super::SWARM_COLLAPSE_BADGE), "{plain}");
-    assert!(plain.contains("race in the setup helper"), "{plain}");
-    crate::tui::markdown::set_center_code_blocks(saved);
+    let expanded = jcode_tui_messages::toggle_collapsible_swarm_content(&collapsed).unwrap();
+    for title in ["DM from sheep", "Swarm · sheep", "Report"] {
+        for content in [&collapsed, &expanded] {
+            let msg = DisplayMessage::swarm(title, content);
+            let lines = render_swarm_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+            let text = lines
+                .iter()
+                .map(extract_line_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                text.contains("First paragraph.") && text.contains("Last paragraph."),
+                "{text}"
+            );
+            assert!(!text.contains(['', '']), "{text}");
+        }
+    }
 }
 
 #[test]

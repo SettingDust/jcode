@@ -231,66 +231,23 @@ impl App {
         true
     }
 
-    /// Toggle a notification or DM group only on a click on its expand or
-    /// collapse badge. Returns `false` when the click was elsewhere.
+    /// Only file diffs and login details have disclosure controls.
     pub(super) fn try_toggle_swarm_expand_at(&mut self, column: u16, row: u16) -> bool {
         let Some(msg_idx) = super::super::ui::swarm_expand_target_from_screen(column, row) else {
             return false;
         };
-        let is_dm = |message: &DisplayMessage| {
-            message.effective_role() == "swarm"
-                && message
-                    .title
-                    .as_deref()
-                    .is_some_and(|title| title.starts_with("DM from "))
-        };
-        if self.display_messages.get(msg_idx).is_some_and(is_dm) {
-            let collapsed =
-                super::super::ui::is_collapsed_agent_dm(&self.display_messages[msg_idx]);
-            let same_state = |message: &DisplayMessage| {
-                is_dm(message) && super::super::ui::is_collapsed_agent_dm(message) == collapsed
-            };
-            let mut start = msg_idx;
-            while start > 0 && same_state(&self.display_messages[start - 1]) {
-                start -= 1;
-            }
-            let mut end = msg_idx + 1;
-            while end < self.display_messages.len() && same_state(&self.display_messages[end]) {
-                end += 1;
-            }
-            let mut toggled = false;
-            for index in start..end {
-                toggled |= self.toggle_swarm_message_expand(index);
-            }
-            toggled
-        } else {
-            self.toggle_swarm_message_expand(msg_idx)
-        }
+        self.toggle_swarm_message_expand(msg_idx)
     }
 
-    /// Toggle the collapsed/expanded state of the swarm notification at
-    /// transcript index `msg_idx`. Returns `true` when the message was a
-    /// collapsible swarm card and its state changed.
     pub(super) fn toggle_swarm_message_expand(&mut self, msg_idx: usize) -> bool {
         let Some(message) = self.display_messages.get(msg_idx) else {
             return false;
         };
         let oauth = crate::tui::ui::is_oauth_login_progress_card(message);
-        if message.role != "swarm" && !oauth {
+        if !oauth && !crate::tui::ui::is_swarm_file_activity(message) {
             return false;
         }
-        let mut normalized = jcode_tui_messages::collapse_long_swarm_content(&message.content);
-        if message
-            .title
-            .as_deref()
-            .is_some_and(|title| title.starts_with("DM from "))
-            && jcode_tui_messages::parse_collapsible_swarm_content(&normalized).is_none()
-        {
-            normalized = jcode_tui_messages::encode_collapsible_swarm_content(
-                "Direct message",
-                &message.content,
-            );
-        }
+        let normalized = jcode_tui_messages::collapse_long_swarm_content(&message.content);
         let Some(toggled) = jcode_tui_messages::toggle_collapsible_swarm_content(&normalized)
         else {
             return false;
@@ -1711,7 +1668,16 @@ impl App {
                     .map(|key| (key, child))
             }
         {
-            if self.expanded_tools.remove(&key) {
+            use crate::tui::ui::prepare::tool_fold;
+            let tail = &self.display_messages[index..];
+            let count = if group { tool_fold::run_len(tail) } else { 0 };
+            let active = group && tool_fold::active_group(tail, count);
+            let key = if active { tool_fold::group_toggle(msg, index, true) } else { key };
+            let was_toggled = self.expanded_tools.remove(&key);
+            if !was_toggled {
+                self.expanded_tools.insert(key);
+            }
+            if active != was_toggled {
                 if let Some((owner, offset)) = self.tool_fold_pause
                     && child.is_none()
                     && (owner == index || group)
@@ -1725,8 +1691,6 @@ impl App {
                 let long = if child.is_some() {
                     false
                 } else if group {
-                    let tail = &self.display_messages[index..];
-                    let count = crate::tui::ui::prepare::tool_fold::run_len(tail);
                     tail[..count]
                         .iter()
                         .map(|item| {
@@ -1746,7 +1710,6 @@ impl App {
                     self.tool_fold_pause = Some((index, self.scroll_offset));
                     self.auto_scroll_paused = true;
                 }
-                self.expanded_tools.insert(key);
             }
             self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
             self.hovered_tool_fold = None;

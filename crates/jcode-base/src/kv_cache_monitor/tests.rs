@@ -195,6 +195,19 @@ fn zero_read_detail_reports_observations_without_claiming_eviction() {
 }
 
 #[test]
+fn slow_response_does_not_age_the_request_prefix() {
+    let mut monitor = KvCacheMonitor::new();
+    warm(&mut monitor);
+    let start = monitor.baseline.as_ref().unwrap().completed_at;
+    monitor.begin_request(route(), sig(&[10, 11, 12]));
+    // The request started one second before expiry and ended after it.
+    monitor.baseline.as_mut().unwrap().completed_at = start - Duration::from_secs(301);
+    monitor.pending.as_mut().unwrap().started_at = start - Duration::from_secs(2);
+    let miss = monitor.finish_request(52_000, Some(0)).unwrap();
+    assert_eq!(miss.reason, MissReason::ZeroRead);
+}
+
+#[test]
 fn healthy_append_is_not_a_miss() {
     let mut monitor = KvCacheMonitor::new();
     warm(&mut monitor);
@@ -451,6 +464,25 @@ fn modified_prefix_is_a_harness_miss() {
     assert!(miss.reason.harness_caused());
     assert_eq!(miss.missed_tokens, 46_000);
     assert!(miss.message().contains("~46K tokens resent"));
+    assert!(miss.message().contains("message #2"));
+}
+
+#[test]
+fn prefix_position_requires_evidence_and_includes_removed_messages() {
+    let compare = |current: &[u64], count| compare_message_prefix(current, count, &[10, 11], 2);
+    assert_eq!(compare(&[10, 11, 12], 3), (2, None));
+    assert_eq!(compare(&[10], 2), (1, None));
+    assert_eq!(compare(&[], 1), (0, None));
+    assert_eq!(compare(&[], 0), (0, Some(0)));
+    assert_eq!(compare(&[99], 1), (0, Some(0)));
+    assert_eq!(compare(&[10], 1), (1, Some(1)));
+
+    let mut monitor = KvCacheMonitor::new();
+    warm(&mut monitor);
+    monitor.begin_request(route(), sig(&[10]));
+    let miss = monitor.finish_request(50_000, Some(0)).expect("miss");
+    assert_eq!(miss.reason, MissReason::PrefixChanged);
+    assert!(miss.message().contains("message #2"));
 }
 
 #[test]

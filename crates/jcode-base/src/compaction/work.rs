@@ -51,8 +51,8 @@ pub(super) fn snapshot(messages: &[Message]) -> String {
                         .remove(id)
                         .map(|(body, error)| outcome(name, body, error))
                     {
-                        Some(Outcome::Ok) => "ok",
-                        Some(Outcome::Error) => "error",
+                        Some(Outcome::Succeeded) => "ok",
+                        Some(Outcome::Failed) => "error",
                         Some(Outcome::Unconfirmed) | None => "unconfirmed",
                     };
                     if tools.len() < 5 {
