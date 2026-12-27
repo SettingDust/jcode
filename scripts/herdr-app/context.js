@@ -75,18 +75,25 @@ function portions(items, floor=0) {
   });
 }
 
-function compare(t, source, selected, sources) {
-  const color=palette[source.id][1];
-  const value=sum(selected), compareChat=source.id!=='chat';
-  const other=sources.find(s=>s.id===(compareChat?'chat':'results'));
-  const box=v_flex().pt(12).gap(11).flex_none();
-  const max=Math.max(value,other?.tokens || 0);
-  const bar=(title,n,c)=>h_flex().items_center().gap(5).h(18).child(text(title,t.muted,11.5).w(61).truncate())
-    .child(div().flex_1().child(div().h(7).rounded(2).w(pct(n/max,4)).bg(c)))
-    .child(text(amount(n),t.foreground,12).w(39).text_right());
-  box.child(bar(source.id==='results'?'所选工具':'所选项',value,color));
-  if(other)box.child(bar(compareChat?'全部对话':'工具结果',other.tokens,palette[other.id][1]));
-  return box.pb(27);
+function blockDetails(t,source,item,total,step) {
+  const [label,color]=palette[source.id];
+  const name=itemName(item), share=item.tokens/source.tokens;
+  const title=h_flex().items_center().gap(7).h(24)
+    .child(div().h(16).w(3).rounded(1).bg(color))
+    .child(text(name,t.foreground,14).font_semibold().min_w(0).flex_1().truncate().id('ctx-name').tooltip(name))
+    .child(text(`≈ ${item.tokens} token`,color,12).font_medium());
+  if(source.items.length>1) {
+    for(const [delta,icon,hint] of [[-1,'‹','上一块'],[1,'›','下一块']]) {
+      title.child(button(text(icon,t.muted,17).px(5).rounded(4).hover(e=>e.bg(t.hover)),
+        `step-${delta}`,()=>step(delta)).tooltip(hint));
+    }
+  }
+  const box=v_flex().gap(8).pt(10).pb(12).flex_none().child(title);
+  if(item.count>0)box.child(pair(text(`${item.count} 条结果`,t.muted),
+    text(`平均每次 ≈ ${Math.round(item.tokens/item.count)} token`,t.foreground)));
+  box.child(pair(text(`占${label} ${pct(share)}`,t.muted,11),text(`占全部来源 ${pct(item.tokens/total)}`,t.muted,11)))
+    .child(div().h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(pct(share,4)).bg(color)));
+  return box;
 }
 
 function summary(t, item, ctx, state) {
@@ -181,7 +188,7 @@ function tile(t,rect,color,on,history,height) {
     .child(paint(whole,Background.pattern_slash('#FFFFFF26',1,6))));
   if(width>=56 && size>=58){
     cell.px(width<80?5:9).py(size<68?4:7)
-      .child(pair(text(title,fg,12).font_semibold(),on?text('✓',ink):div()))
+      .child(text(title,fg,12).font_semibold().truncate())
       .child(text(value,number,big?(history?24:26):16).font_semibold().truncate());
     if(history && big)cell.child(div().flex_1()).child(text(note,on?'#443558':t.muted,11).truncate());
   }else if(width>=88 && size>=28){
@@ -194,7 +201,7 @@ function tile(t,rect,color,on,history,height) {
     .tooltip(`${title.slice(0,80)} · ${item.tokens} token${note?' · '+note:''}`);
 }
 
-function detail(t,ctx,state,source,sources,total) {
+function detail(t,ctx,state,source,total) {
   const [label,color]=palette[source.id], history=source.id==='summary';
   const items=source.items.filter(i=>i.tokens>0);
   const unit=history?'块':source.id==='results'?'种':'项';
@@ -205,21 +212,20 @@ function detail(t,ctx,state,source,sources,total) {
     .tooltip('点击切换按时间查看 · 面积按最近可见摘要计算'):heading);
   if(!items.length)return box.child(text('暂无可展开的明细',t.muted));
   const ordered=[...items].sort((a,b)=>b.tokens-a.tokens);
-  const chosen=state.selected==null ? (history?ordered.slice(0,1):ordered.slice(0,source.id==='results'?2:1))
-    : ordered.filter(i=>state.selected.includes(key(i)));
-  function toggle(item) {
+  const chosen=ordered.find(item=>key(item)===state.selected) || ordered[0];
+  function focusItem(item) {
     state.page=null; state.full=false;
-    state.selected=(history?[item]:chosen.includes(item)?chosen.filter(i=>i!==item):[...chosen,item]).map(key);
+    state.selected=key(item);
     state.expanded=true;
   }
   if(history && state.chronological) {
     box.child(button(pair(text('最近消息在前',t.muted),text('返回树图',color)).h(30),'back-map',()=>{state.chronological=false;}));
     for(const [i,item] of items.reverse().entries()) {
-      const on=chosen.includes(item);
+      const on=item===chosen;
       const row=v_flex().p(7).rounded(5).gap(4).hover(e=>e.bg(t.hover)).when(on,e=>e.bg(`${color}18`))
         .child(text(itemName(item),on?color:t.foreground).truncate())
         .child(pair(text(`消息 ${item.label}`,t.muted,11),text(`${item.tokens} token`,t.muted,11)));
-      box.child(button(row,`history-${i}`,()=>{if(on)state.expanded=!state.expanded;else toggle(item);}));
+      box.child(button(row,`history-${i}`,()=>{if(on)state.expanded=!state.expanded;else focusItem(item);}));
       if (on && state.expanded) box.child(summary(t,item,ctx,state).pb(12));
       box.child(rule(t));
     }
@@ -228,18 +234,14 @@ function detail(t,ctx,state,source,sources,total) {
   const height=history?224:274;
   const map=div().relative().w_full().h(height).flex_none();
   for(const [i,rect] of layout(ordered).entries()) {
-    map.child(button(tile(t,rect,color,chosen.includes(rect.item),history,height),`tile-${i}`,()=>toggle(rect.item)));
+    map.child(button(tile(t,rect,color,rect.item===chosen,history,height),`tile-${i}`,()=>focusItem(rect.item)));
   }
-  box.child(map);
-  if(history) {
-    box.child(div().h(16)).child(rule(t));
-    if(chosen.length)box.child(summary(t,chosen[0],ctx,state).pb(18));
-    return box;
-  }
-  box.child(pair(text(`已选 ${chosen.length} 项`,t.muted,11),button(text(chosen.length?'清除选择':'选择全部',color,11).py(6),
-    'selection',()=>{state.selected=chosen.length?[]:ordered.map(key);})).h(36)).child(rule(t));
-  if(!chosen.length)return box.child(text('点击色块查看详情',t.muted).py(12));
-  return box.child(compare(t,source,chosen,sources));
+  box.child(map).child(div().h(12)).child(rule(t));
+  if(history)return box.child(summary(t,chosen,ctx,state).pb(18));
+  return box.child(blockDetails(t,source,chosen,total,delta=>{
+    const next=(ordered.indexOf(chosen)+delta+ordered.length)%ordered.length;
+    focusItem(ordered[next]);
+  }));
 }
 
 function usage(t,data,state) {
@@ -274,7 +276,7 @@ function usage(t,data,state) {
   if(sources.length%2)row.child(div().flex_1());
   return box.child(row).child(div().h(10)).child(strip)
     .child(fan(source.start,source.end,palette[source.id][1],49))
-    .child(detail(t,ctx,state,source,sources,total));
+    .child(detail(t,ctx,state,source,total));
 }
 
 const green='#6DD9B4';
