@@ -23,6 +23,7 @@ impl Projection {
             "session": session, "estimated": true,
             "cache": ratio(usage.last_cache_read_tokens, usage.last_cache_prompt_tokens),
             "sources": [],
+            "events": [],
         });
         Self {
             version: (
@@ -84,6 +85,7 @@ impl Composition {
             self.version = projection.version;
             self.checked = Some(Instant::now());
         }
+        context["events"] = json!(crate::compaction::recent_automatic_compactions(session));
         context["sources"] = self.sources.clone();
     }
 }
@@ -97,6 +99,7 @@ fn compose(
     let mut prefix = vec![0usize];
     let mut names = HashMap::new();
     let mut results = HashMap::<&str, usize>::new();
+    let mut counts = HashMap::<&str, usize>::new();
     info.user_messages_chars = 0;
     info.assistant_messages_chars = 0;
     info.tool_calls_chars = 0;
@@ -119,6 +122,7 @@ fn compose(
                 ContentBlock::ToolResult { tool_use_id, .. } => {
                     let name = names.get(tool_use_id.as_str()).copied().unwrap_or("Other");
                     *results.entry(name).or_default() += size;
+                    *counts.entry(name).or_default() += 1;
                 }
                 ContentBlock::ProviderNative { .. } => *results.entry("Other").or_default() += size,
                 ContentBlock::Text { text, .. }
@@ -137,6 +141,15 @@ fn compose(
     let mut grouped: Vec<_> = results.into_iter().collect();
     grouped.sort_unstable_by_key(|&(name, size)| (std::cmp::Reverse(size), name));
     let mut rows = sources(&info, &grouped);
+    if let Some(items) = rows.iter_mut().find(|row| row["id"] == "results")
+        .and_then(|row| row["items"].as_array_mut())
+    {
+        for item in items {
+            if let Some(count) = item["label"].as_str().and_then(|name| counts.get(name)) {
+                item["count"] = json!(count);
+            }
+        }
+    }
     if let Some(source) = state.and_then(|s| summary(s, &prefix)) {
         rows.push(source);
     }
@@ -354,6 +367,7 @@ mod tests {
         assert_eq!(items[0]["label"], "bash");
         assert_eq!(items[1]["label"], "batch");
         assert_eq!(items[0]["tokens"], 17);
+        assert_eq!(items[0]["count"], 2);
         let digest = &rows.last().unwrap()["items"][0];
         assert_eq!(digest["body"], "legacy digest");
         assert_eq!(digest["originalTokens"], 22);

@@ -131,6 +131,7 @@ impl Agent {
         mut manager: tokio::sync::RwLockWriteGuard<'_, crate::compaction::CompactionManager>,
         reason: LocalCompactionReason,
     ) -> (String, bool) {
+        manager.set_preview_session(&self.session.id);
         let dropped = match manager.compact_locally_with(self.session.provider_messages(), reason) {
             Ok(count) => count,
             Err(reason) => return (format!("Cannot compact: {reason}"), false),
@@ -247,6 +248,7 @@ impl Agent {
 
         let (dropped, usage_pct) = match compaction.try_write() {
             Ok(mut manager) => {
+                manager.set_preview_session(&self.session.id);
                 let (dropped, usage_pct) = {
                     let all_messages = self.session.provider_messages();
                     let usage_pct = manager.context_usage_with(all_messages) * 100.0;
