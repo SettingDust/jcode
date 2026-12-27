@@ -30,7 +30,8 @@ const PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE: &str = "[automated todo asses
 
 /// Mid-turn nudge for sessions that keep working without ever opening a todo
 /// plan. Some models (notably Claude) rarely reach for the todo tool unprompted.
-pub const TODO_ADOPTION_NUDGE_MESSAGE: &str = "[auto] This session has no todo plan yet. Use the todo tool now to record the user's intent and a plan, then keep it current as you continue the work. Do not reply or wait for the user.";
+const LEGACY_ADOPTION_PREFIX: &str = "[auto] This session has no todo plan yet. Use the todo tool now";
+pub const TODO_ADOPTION_NUDGE_MESSAGE: &str = "[auto] This session has no todo plan yet. Use the timeline tool now to record the user's intent and a plan, then keep it current as you continue the work. Do not reply or wait for the user.";
 
 /// A prompt to reassess the remaining work, not an instruction to spawn.
 pub const SWARM_PARALLELISM_NUDGE_MESSAGE: &str = "[auto] Can any remaining work run in parallel? If it would save time, balance independent tasks between yourself and swarm workers. Avoid duplicating work and keep dependent steps sequential.";
@@ -51,7 +52,7 @@ pub fn todo_adoption_nudge_due<'a>(
     }
     let mut count = 0usize;
     for name in tool_call_names {
-        if name == "todo" {
+        if matches!(name, "timeline" | "todo") {
             return false;
         }
         count += 1;
@@ -636,7 +637,7 @@ pub fn build_gate_digest(
         message.push_str(&format!("\n- {}{}", detail, repeats));
     }
     message.push_str(
-        "\nAddress the points above, then update the todo tool with the assessments that reflect what you verified.",
+        "\nAddress the points above, then update the timeline tool with the assessments that reflect what you verified.",
     );
     Some(message)
 }
@@ -988,7 +989,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
         || trimmed.starts_with(TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE)
-        || trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE)
+        || (trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE) || trimmed.starts_with(LEGACY_ADOPTION_PREFIX))
         || trimmed.starts_with(SWARM_PARALLELISM_NUDGE_MESSAGE)
 }
 
@@ -1042,7 +1043,7 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
     {
         return Some("🔍 Rechecking the plan and assessments after extended work...");
     }
-    if trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE) {
+    if trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE) || trimmed.starts_with(LEGACY_ADOPTION_PREFIX) {
         return Some("📝 Todo reminder: asked the agent to start a plan");
     }
     if trimmed.starts_with(SWARM_PARALLELISM_NUDGE_MESSAGE) {

@@ -48,7 +48,7 @@ fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
     let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
         return (Pin::None, None);
     };
-    if tools_ui::canonical_tool_name(&tc.name) == "schedule" {
+    if matches!(tools_ui::canonical_tool_name(&tc.name), "schedule" | "todo") {
         return (Pin::Native, None);
     }
     let calls = nested_calls(msg, tc);

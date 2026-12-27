@@ -16,23 +16,26 @@ pub(super) fn render_message_into(
     let centered = ctx.centered;
     let diff_mode = ctx.diff_mode;
     let role = msg.effective_role();
-    // Keep routine await notices and pinned todo tool messages in
-    // display_messages for history fidelity, but omit their transcript cards.
+    // Timeline owns progress. Keep successful updates in history for replay,
+    // but do not paint another card in chat, even when the sidebar is hidden.
+    let progress = !ctx.app.is_some_and(|app| app.is_replay()) && match role {
+        "todos" => true,
+        "system" => msg.title.as_deref() == Some("Todo completion"),
+        "tool" => msg.tool_data.as_ref().map_or_else(
+            || messages::is_unpaired_todo_result(&msg.content),
+            |tc| tools_ui::canonical_tool_name(&tc.name) == "todo"
+                && !tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
+        ),
+        _ => false,
+    };
     let message_start = acc.lines.len();
     let mut native = None;
-    let folded = tool_fold::render(ctx, acc, msg_global_idx, &mut native);
+    let folded = !progress && tool_fold::render(ctx, acc, msg_global_idx, &mut native);
     let answer = folded.then(|| tool_fold::answer(msg)).flatten();
-    if (folded && answer.is_none())
+    if progress || (folded && answer.is_none())
         || (!acc.tool_run.1
             && (super::super::messages::is_swarm_await_started(msg)
-                || super::super::messages::is_routine_swarm_await_result(msg)
-                || (role == "tool"
-                    && (crate::config::config().display.pin_todos
-                        || ctx.app.is_some_and(|app| app.timeline_header().is_some()))
-                    && msg
-                        .tool_data
-                        .as_ref()
-                        .is_some_and(|tool| tools_ui::canonical_tool_name(&tool.name) == "todo"))))
+                || super::super::messages::is_routine_swarm_await_result(msg)))
     {
         // Hidden messages still occupy a position in the transcript cache.
         // Without this zero-length boundary, incremental updates compare later

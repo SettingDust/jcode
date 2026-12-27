@@ -32,7 +32,7 @@ pub(super) use pinned_card::project_pinned_todo_card;
 mod todo_payload_cache_tests;
 #[path = "ui_todo_stages.rs"]
 mod todo_stages;
-pub(crate) use todo_stages::TodoCardAgent;
+pub(crate) use todo_stages::{TodoCardAgent, assign_gateway_icons};
 pub(crate) use todo_stages::animate_lane_spinners;
 use todo_stages::{agent_roster_spans, render_todo_item_line};
 
@@ -1018,6 +1018,10 @@ struct ParsedTodoToolOutput {
     goals: Vec<crate::todo::TodoGoal>,
     plan_update: Option<crate::todo::TodoPlanChange>,
     goal_updates: Vec<crate::todo::TodoGoalChange>,
+}
+
+pub(super) fn is_unpaired_todo_result(content: &str) -> bool {
+    content.trim_start().starts_with('[') && parse_todo_tool_output(content).is_some()
 }
 
 fn parse_todo_tool_output(content: &str) -> Option<ParsedTodoToolOutput> {

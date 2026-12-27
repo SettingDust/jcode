@@ -11,7 +11,6 @@ fn preview() -> LoadedSessionPreview {
         search: None,
         extras: PreviewExtras {
             hidden_prompts: 7,
-            todos_payload: Some("selected todos".into()),
             info_data: Some(InfoWidgetData {
                 working_dir: Some("/selected/workspace".into()),
                 ..Default::default()
@@ -36,10 +35,6 @@ fn transcript_arrives_while_workspace_probe_is_still_blocked() {
     // delivered before the test allows any filesystem/SSH work to complete.
     let loaded = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
     assert_eq!(loaded.extras.hidden_prompts, 7);
-    assert_eq!(
-        loaded.extras.todos_payload.as_deref(),
-        Some("selected todos")
-    );
     assert_eq!(
         loaded
             .extras

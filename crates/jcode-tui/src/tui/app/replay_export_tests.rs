@@ -227,7 +227,7 @@ fn historical_frames_use_production_draw_and_never_current_todo_files() {
         .remove(0);
     let mut app = App::new_for_replay_silent(session.clone());
     app.restore_replay_todos_json(&snapshot.to_string());
-    assert!(!app.refresh_pinned_todos_if_needed());
+    assert!(app.pinned_todos_payload_ref().unwrap().contains("DIRECT_PARITY"));
     let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
     let direct = terminal
         .draw(|frame| crate::tui::render_frame(frame, &app))

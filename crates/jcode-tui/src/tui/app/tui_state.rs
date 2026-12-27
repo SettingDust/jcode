@@ -605,7 +605,7 @@ impl crate::tui::TuiState for App {
                 == self
                     .active_client_session_id()
                     .or(self.resume_session_id.as_deref())
-                && (self.pinned_todos_payload.is_some() || self.latest_todo_card_index().is_some())
+                && (self.pinned_todos_payload_ref().is_some() || self.timeline_visible())
         })
     }
 
@@ -615,10 +615,6 @@ impl crate::tui::TuiState for App {
 
     fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
         self.justrust_status.row()
-    }
-
-    fn plan_balance_row(&self) -> Option<&str> {
-        self.pinned_plan_balance_row.as_deref()
     }
 
     fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
@@ -2113,13 +2109,16 @@ impl crate::tui::TuiState for App {
     fn diff_pane_focus(&self) -> bool {
         self.diff_pane_focus
     }
-    fn timeline_header(&self) -> Option<(&str, Option<u8>, bool, bool)> {
-        self.timeline_visible().then_some((
-            &self.timeline.title,
-            self.timeline.progress,
-            self.timeline.expanded,
-            self.diff_pane_auto_scroll,
-        ))
+    fn timeline_header(&self) -> Option<crate::tui::TimelineHeader<'_>> {
+        self.timeline_visible().then_some(crate::tui::TimelineHeader {
+            title: &self.timeline.title,
+            session: &self.timeline.label,
+            progress: self.timeline.progress,
+            segments: self.timeline.segments,
+            view: self.timeline.view,
+            expanded: self.timeline.expanded,
+            follow: self.diff_pane_auto_scroll,
+        })
     }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot {
         &self.side_panel

@@ -201,7 +201,8 @@ fn collect(messages: &[DisplayMessage], processing: bool) -> Rows {
                 let mut tools = run
                     .iter()
                     .filter(|m| m.role == "tool")
-                    .filter_map(|m| m.tool_data.as_ref());
+                    .filter_map(|m| m.tool_data.as_ref())
+                    .filter(|t| tools_ui::canonical_tool_name(&t.name) != "todo");
                 let first = tools.next()?;
                 let more = tools.count();
                 let suffix = if more == 0 {

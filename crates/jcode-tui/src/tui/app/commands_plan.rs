@@ -40,7 +40,7 @@ When the plan is ready, present it directly in your reply inside a fenced code b
 \n\
 Keep it tight and high-signal. Avoid speculative rewrites and busywork. After presenting the plan card, stop and wait for the user. Do not start implementing.\n\
 \n\
-Only once the user approves, use the `todo` tool to turn the plan into an executable todo list and then begin the work.",
+Only once the user approves, use the `timeline` tool to turn the plan into a phased execution plan and then begin the work.",
         goal_line,
     )
 }
@@ -114,7 +114,7 @@ mod tests {
         assert!(prompt.contains("Goal: ship feature x"));
         assert!(prompt.contains("Do NOT implement anything yet"));
         assert!(prompt.contains("```plan"));
-        assert!(prompt.contains("`todo`"));
+        assert!(prompt.contains("`timeline`"));
 
         let bare = build_plan_prompt(None);
         assert!(bare.contains("currently in focus in this session"));

@@ -535,6 +535,14 @@ impl App {
         let page_amount = self.side_pane_page_scroll_amount();
 
         match code {
+            KeyCode::Char(n @ '1'..='3') if self.timeline_visible() => {
+                let command = match n {
+                    '1' => "/timeline live",
+                    '2' => "/timeline reports",
+                    _ => "/timeline agents",
+                };
+                super::todos_view::handle_todos_view_command(self, command);
+            }
             KeyCode::Enter if self.timeline_visible() => {
                 self.timeline.expanded = !self.timeline.expanded;
                 self.refresh_todos_view_now();

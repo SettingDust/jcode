@@ -152,10 +152,10 @@ mod terminal_setup_command;
 mod terminal_title;
 mod todo_completion;
 mod timeline;
+mod timeline_agents;
 mod timeline_history;
 mod todos_view;
 mod wake_stats;
-pub(crate) use todos_view::pinned_todos_payload_for_session;
 pub(super) mod client_observation;
 mod experience;
 mod tui_lifecycle;
@@ -1606,26 +1606,10 @@ pub struct App {
     remote_todos_pushed: bool,
     /// Session with an active hosted lane. Keep redraw scheduling O(1).
     live_todo_worker_session: Option<String>,
-    /// Hash of the todo payload rendered into the inline chat todo card, used
-    /// to keep the card live-updating while it stays in the transcript.
-    todo_card_rendered_hash: u64,
     /// Tracks the display-only full report for the current completed todo cycle.
     todo_completion_report: todo_completion::TodoCompletionReportState,
-    /// JSON payload for the pinned todo band (display.pin_todos). `None` when
-    /// the feature is off or the session has no todos. Refreshed on tick.
-    /// The renderer wiring for these three fields is landing separately, so
-    /// they are allowed to be unread until it does.
-    #[allow(dead_code)]
+    /// Historical todo snapshot for replay and export.
     pinned_todos_payload: Option<String>,
-    /// Lane bottleneck summary for the top of the pinned todo band.
-    pinned_plan_balance_row: Option<String>,
-    /// Hash of the todo payload behind `pinned_todos_payload`, used to skip
-    /// re-serializing when nothing changed between ticks.
-    #[allow(dead_code)]
-    pinned_todos_rendered_hash: u64,
-    /// Last time the pinned todo band re-read todos from disk (1s throttle).
-    #[allow(dead_code)]
-    pinned_todos_checked_at: Option<Instant>,
     /// User-expanded state for the pinned todo band's `+N more` row.
     pinned_todos_expanded: bool,
     /// Running and terminal background tasks shown beneath the pinned todo band.

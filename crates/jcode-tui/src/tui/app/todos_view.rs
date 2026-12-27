@@ -1,16 +1,15 @@
-use super::App;
+use super::{App, timeline_agents};
 use crate::side_panel::{
     SidePanelPage, SidePanelPageFormat, SidePanelPageSource, SidePanelSnapshot,
 };
 use crate::todo::TodoItem;
+use crate::tui::TimelineView;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 pub(super) const TODOS_VIEW_PAGE_ID: &str = "session_todos";
 const TODOS_VIEW_TITLE: &str = "Timeline";
-/// Display-message role used by the inline chat todo card.
-const TODO_CARD_ROLE: &str = "todos";
 
 #[path = "todos_remote_cache.rs"]
 pub(super) mod remote_cache;
@@ -46,8 +45,6 @@ impl App {
         if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
             || !(self.todos_view_enabled
                 || (!self.timeline.disabled && !self.side_panel_explicit_hidden)
-                || self.latest_todo_card_index().is_some()
-                || crate::config::config().display.pin_todos
                 || crate::tui::herdr::active())
             || self
                 .remote_todos_requested_at
@@ -130,9 +127,7 @@ impl App {
                     })
             })
             .then_some(session_id);
-        self.refresh_todo_card_if_needed();
         self.refresh_todos_view_now();
-        self.refresh_pinned_todos_now();
         true
     }
 
@@ -151,135 +146,6 @@ impl App {
 
     pub(super) fn todos_view_enabled(&self) -> bool {
         self.todos_view_enabled
-    }
-
-    pub(super) fn latest_todo_card_index(&self) -> Option<usize> {
-        self.display_messages
-            .iter()
-            .rposition(|message| message.role == TODO_CARD_ROLE)
-    }
-
-    /// Show the session todo list as an inline card in the chat transcript, or
-    /// dismiss it when the card is already the trailing message.
-    pub(super) fn toggle_todo_card(&mut self) {
-        if let Some(idx) = self.latest_todo_card_index()
-            && idx + 1 == self.display_messages.len()
-        {
-            self.remove_display_message(idx);
-            self.todo_card_rendered_hash = 0;
-            self.set_status_notice("Todos card dismissed");
-            return;
-        }
-        self.show_todo_card();
-    }
-
-    /// Push (or move to the bottom) the inline todo card with fresh data. The
-    /// transcript keeps at most one card so repeated toggles don't stack.
-    pub(super) fn show_todo_card(&mut self) {
-        let session_id = self.active_client_session_id().map(str::to_string);
-        let state = self.current_todo_state();
-        let (todos, plan, goals, agents) = &*state;
-        let tasks = self.todo_card_background_tasks(todos);
-        let content = with_background_tasks(
-            todo_card_payload_json_with_agents(todos, plan, goals, agents),
-            &tasks,
-        );
-        self.todo_card_rendered_hash =
-            hash_todos_payload(session_id.as_deref(), todos, plan, goals)
-                ^ hash_todo_card_agents(agents)
-                ^ hash_background_tasks(&tasks);
-
-        if let Some(idx) = self.latest_todo_card_index() {
-            if idx + 1 == self.display_messages.len() {
-                self.replace_display_message_content(idx, content);
-                return;
-            }
-            self.remove_display_message(idx);
-        }
-        self.push_display_message(crate::tui::DisplayMessage::todos(content));
-        self.set_status_notice("Todos card");
-    }
-
-    /// Live-refresh the inline todo card when the session todo list changed.
-    /// Returns true when the transcript was updated.
-    pub(super) fn refresh_todo_card_if_needed(&mut self) -> bool {
-        let Some(idx) = self.latest_todo_card_index() else {
-            return false;
-        };
-        let session_id = self.active_client_session_id().map(str::to_string);
-        let state = self.current_todo_state();
-        let (todos, plan, goals, agents) = &*state;
-        let tasks = self.todo_card_background_tasks(todos);
-        let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
-            ^ hash_todo_card_agents(agents)
-            ^ hash_background_tasks(&tasks);
-        if next_hash == self.todo_card_rendered_hash {
-            return false;
-        }
-        self.todo_card_rendered_hash = next_hash;
-        let content = with_background_tasks(
-            todo_card_payload_json_with_agents(todos, plan, goals, agents),
-            &tasks,
-        );
-        self.replace_display_message_content(idx, content)
-    }
-
-    /// Live-refresh the payload behind the pinned todo band
-    /// (`display.pin_todos`). Returns true when the payload changed and the
-    /// viewport should redraw. Disk reads are throttled to once per second.
-    pub(super) fn refresh_pinned_todos_if_needed(&mut self) -> bool {
-        // Replay state comes exclusively from historical events or explicit
-        // snapshots. Today's file must never replace a historical pinned card.
-        if self.is_replay {
-            return false;
-        }
-        if !crate::config::config().display.pin_todos {
-            if self.pinned_todos_payload.is_some() {
-                self.pinned_todos_payload = None;
-                self.pinned_todos_rendered_hash = 0;
-                return true;
-            }
-            return false;
-        }
-        const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-        if let Some(checked_at) = self.pinned_todos_checked_at
-            && checked_at.elapsed() < REFRESH_INTERVAL
-        {
-            return false;
-        }
-        self.pinned_todos_checked_at = Some(Instant::now());
-        let session_id = self.active_client_session_id().map(str::to_string);
-        let state = self.current_todo_state();
-        let (todos, plan, goals, hosted) = &*state;
-        if todos.is_empty() {
-            if self.pinned_todos_payload.is_some() {
-                self.pinned_todos_payload = None;
-                self.pinned_todos_rendered_hash = 0;
-                return true;
-            }
-            return false;
-        }
-        let mut agents = self.todo_card_agents(todos);
-        agents.retain(|agent| {
-            !hosted
-                .iter()
-                .any(|worker| worker.session_id == agent.session_id)
-        });
-        agents.extend_from_slice(hosted);
-        let tasks = self.todo_card_background_tasks(todos);
-        let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
-            ^ hash_todo_card_agents(&agents)
-            ^ hash_background_tasks(&tasks);
-        if next_hash == self.pinned_todos_rendered_hash && self.pinned_todos_payload.is_some() {
-            return false;
-        }
-        self.pinned_todos_rendered_hash = next_hash;
-        self.pinned_plan_balance_row = crate::todo::throughput::imbalance_row(todos);
-        self.pinned_todos_payload = Some(with_background_tasks(
-            todo_card_payload_json_with_agents(todos, plan, goals, &agents),
-            &tasks,
-        ));
-        true
     }
 
     pub(super) fn todo_card_background_tasks(
@@ -356,21 +222,11 @@ impl App {
             .collect()
     }
 
-    /// The pinned-band renderer that reads this is landing separately, so the
-    /// accessor is allowed to be unused (outside tests) until it does.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn pinned_todos_payload_ref(&self) -> Option<&str> {
-        if self.timeline_visible() {
+        if !self.is_replay || self.timeline_visible() {
             return None;
         }
         self.pinned_todos_payload.as_deref()
-    }
-
-    /// Force the pinned todo band to re-read state on the next tick, bypassing
-    /// the 1s throttle. Used right after the user toggles `/todos pin`.
-    pub(super) fn refresh_pinned_todos_now(&mut self) {
-        self.pinned_todos_checked_at = None;
-        self.refresh_pinned_todos_if_needed();
     }
 
     pub(super) fn set_todos_view_enabled(&mut self, enabled: bool, focus: bool) {
@@ -457,14 +313,11 @@ impl App {
         true
     }
     fn auto_open_timeline(&mut self) -> bool {
-        // An explicit pinned-band preference takes precedence over automatic layout.
-        if crate::config::config().display.pin_todos
-            || self.is_replay
+        if self.is_replay
             || self.timeline.disabled
             || self.side_panel_user_hidden
             || self.side_panel_explicit_hidden
             || self.side_panel.focused_page().is_some()
-            || self.latest_todo_card_index().is_some()
             || !crossterm::terminal::size().is_ok_and(|(w, _)| w >= 110)
         {
             return false;
@@ -474,6 +327,7 @@ impl App {
             .0
             .iter()
             .any(crate::todo::is_incomplete_todo)
+            && (self.remote_swarm_members.is_empty() || timeline_agents::rows(self).is_empty())
         {
             return false;
         }
@@ -510,24 +364,128 @@ impl App {
     fn refresh_todos_view_cache(&mut self, force: bool) -> bool {
         let session_id = self.active_client_session_id();
         let state = self.current_todo_state();
-        let (todos, plan, goals, _) = &*state;
+        let (todos, plan, goals, remote_agents) = &*state;
+        let mut agents = self.todo_card_agents(todos);
+        agents.extend_from_slice(remote_agents);
         let tasks = self.todo_card_background_tasks(todos);
-        let next_hash = hash_todos_payload(session_id, todos, plan, goals)
+        let mut worker_rows = timeline_agents::rows(self);
+        let label = timeline_agents::session_label(self);
+        let mut owners: std::collections::HashMap<_, _> = todos
+            .iter()
+            .filter_map(|t| t.assigned_to.as_ref())
+            .filter(|id| *id != "@self")
+            .map(|id| (id.clone(), timeline_agents::identity(self, id)))
+            .collect();
+        crate::tui::ui::assign_gateway_icons(todos, &mut agents);
+        for agent in &agents {
+            let Some(icon) = agent.gateway_icon else {
+                continue;
+            };
+            let name = todos
+                .iter()
+                .find(|t| t.assigned_to.as_ref() == Some(&agent.session_id))
+                .and_then(|t| t.group.as_deref())
+                .unwrap_or("Worker");
+            let label = format!(
+                "{icon} {}",
+                name.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+            owners.insert(agent.session_id.clone(), label.clone());
+            if agent.status.is_empty() {
+                continue;
+            }
+            let activity = agent.activity.as_deref().unwrap_or(&agent.status);
+            worker_rows.push(format!("{label} · {activity}"));
+            if let Some(live) = &agent.live_status {
+                let action = live.tool_name.as_deref().unwrap_or(&live.phase);
+                worker_rows.push(format!("{action} · {}s", live.elapsed_ms / 1000));
+                if self.timeline.view == TimelineView::Agents {
+                    let mut metrics = Vec::new();
+                    if let Some(n) = live.input_tokens {
+                        metrics.push(format!("↑{n}"));
+                    }
+                    if let Some(n) = live.output_tokens {
+                        metrics.push(format!("↓{n}"));
+                    }
+                    if let Some(n) = live.output_tps_milli {
+                        metrics.push(format!("{:.1} tps", n as f64 / 1000.));
+                    }
+                    if !metrics.is_empty() {
+                        worker_rows.push(metrics.join(" "));
+                    }
+                }
+            }
+        }
+        let mut hash = DefaultHasher::new();
+        label.hash(&mut hash);
+        worker_rows.hash(&mut hash);
+        self.timeline.view.hash(&mut hash);
+        let next_hash = hash.finish()
+            ^ hash_todos_payload(session_id, todos, plan, goals)
             ^ super::timeline_history::fingerprint(self)
-            ^ hash_background_tasks(&tasks);
-        if !force && self.todos_view_rendered_hash == next_hash {
+            ^ hash_background_tasks(&tasks)
+            ^ hash_todo_card_agents(&agents);
+        if !force && self.timeline.owners == owners && self.todos_view_rendered_hash == next_hash {
             return false;
         }
 
         let session_id = session_id.map(str::to_owned);
-        let history = super::timeline_history::entries(self);
-        let summaries = super::timeline_history::summaries(self);
-        self.todos_view_markdown =
-            self.timeline
-                .project(session_id.as_deref(), todos, plan, &history, &tasks);
-        if !summaries.is_empty() {
-            self.todos_view_markdown.insert_str(0, &summaries);
+        let view = self.timeline.view;
+        self.timeline.owners = owners;
+        self.timeline.label = label;
+        let mut body = self
+            .timeline
+            .project(session_id.as_deref(), todos, plan, &[], &tasks);
+        let workers = worker_rows
+            .iter()
+            .map(|row| format!("│ {row}"))
+            .collect::<Vec<_>>();
+        match view {
+            TimelineView::Live => {
+                if !workers.is_empty() {
+                    let pos = body.find("─ NOW").unwrap_or(body.len());
+                    let shown = if self.timeline.expanded {
+                        workers.len()
+                    } else {
+                        workers.len().min(4)
+                    };
+                    let mut block = format!("\n◆ Agents\n{}\n", workers[..shown].join("\n"));
+                    if shown < workers.len() {
+                        block.push_str("│ … /timeline agents\n");
+                    }
+                    body.insert_str(pos, &block);
+                }
+                if todos.is_empty() {
+                    let summaries = super::timeline_history::summaries(self);
+                    body.insert_str(0, &summaries);
+                }
+                if self.timeline.expanded {
+                    super::timeline::append_details(&mut body, goals, plan);
+                }
+            }
+            TimelineView::Reports => {
+                body = super::timeline_history::summaries(self);
+                let history = super::timeline_history::entries(self);
+                if !history.is_empty() {
+                    body.push_str("◆ Recent activity\n");
+                    for (time, event) in history {
+                        body.push_str(&format!("│ {}\n", format!("{time} {event}").trim()));
+                    }
+                }
+                super::timeline::append_details(&mut body, goals, plan);
+                if body.is_empty() {
+                    body.push_str("◆ No activity yet");
+                }
+            }
+            TimelineView::Agents => {
+                body = if workers.is_empty() {
+                    "◆ No subagents in this session".into()
+                } else {
+                    workers.join("\n")
+                };
+            }
         }
+        self.todos_view_markdown = body;
         self.todos_view_updated_at_ms = now_ms();
         self.todos_view_rendered_hash = next_hash;
         true
@@ -537,7 +495,7 @@ impl App {
         SidePanelPage {
             id: TODOS_VIEW_PAGE_ID.to_string(),
             title: TODOS_VIEW_TITLE.to_string(),
-            file_path: "todos://current-session".to_string(),
+            file_path: "timeline://current-session".to_string(),
             format: SidePanelPageFormat::Markdown,
             pdf_data: None,
             source: SidePanelPageSource::Ephemeral,
@@ -553,7 +511,7 @@ impl App {
 
 pub(super) fn todos_view_status_message(app: &App) -> String {
     format!(
-        "Timeline: {}. Toggle with {}. /timeline [on|off|expand|collapse|live]. /todos card shows a chat copy. /todos pin toggles the pinned band when Timeline is hidden.",
+        "Timeline: {}. Toggle with {}. /timeline [on|off|expand|collapse|live|reports|agents].",
         if app.todos_view_enabled() {
             "on"
         } else {
@@ -571,43 +529,20 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     let arg = arg.trim();
     match arg {
         "" | "panel" => app.toggle_timeline(),
-        "card" => app.toggle_todo_card(),
+        "card" | "pin" | "pin on" => app.set_todos_view_enabled(true, true),
+        "pin off" => app.set_todos_view_enabled(false, false),
         "on" | "panel on" => app.set_todos_view_enabled(true, true),
         "off" | "panel off" => app.set_todos_view_enabled(false, false),
-        "expand" | "collapse" | "live" => {
-            if arg != "live" {
-                app.timeline.expanded = arg == "expand";
+        "expand" | "collapse" | "live" | "agents" | "reports" => {
+            match arg {
+                "agents" => app.timeline.view = TimelineView::Agents,
+                "reports" => app.timeline.view = TimelineView::Reports,
+                "live" => app.timeline.view = TimelineView::Live,
+                _ => app.timeline.expanded = arg == "expand",
             }
             app.set_todos_view_enabled(true, true);
             app.diff_pane_auto_scroll = true;
             app.diff_pane_scroll = usize::MAX;
-        }
-        // Pin the full todo list to the top of the chat transcript.
-        "pin" | "pin on" | "pin off" => {
-            let enabled = match arg {
-                "pin on" => true,
-                "pin off" => false,
-                _ => !crate::config::config().display.pin_todos,
-            };
-            app.set_status_notice(if enabled {
-                "Pinned todos: ON"
-            } else {
-                "Pinned todos: OFF"
-            });
-            match crate::config::Config::set_pin_todos(enabled) {
-                Ok(()) => app.push_display_message(crate::tui::DisplayMessage::system(
-                    if enabled {
-                        "Pinned todo band enabled. The todo list stays pinned to the top of the transcript while it scrolls."
-                    } else {
-                        "Pinned todo band disabled."
-                    }
-                    .to_string(),
-                )),
-                Err(error) => app.push_display_message(crate::tui::DisplayMessage::error(
-                    format!("Failed to save display.pin_todos: {}", error),
-                )),
-            }
-            app.refresh_pinned_todos_now();
         }
         "status" => {
             app.push_display_message(crate::tui::DisplayMessage::system(
@@ -616,26 +551,12 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
         }
         _ => {
             app.push_display_message(crate::tui::DisplayMessage::error(
-                "Usage: /timeline [on|off|expand|collapse|live|status] · /todos [card|pin]"
-                    .to_string(),
+                "Usage: /timeline [on|off|expand|collapse|live|reports|agents|status]".to_string(),
             ));
         }
     }
 
     true
-}
-
-/// Pinned-todo-band payload for any session, read from disk. Used by the
-/// `/resume` preview so it shows the same band as the live chat. `None` when the
-/// session has no todos.
-pub(crate) fn pinned_todos_payload_for_session(session_id: &str) -> Option<String> {
-    let todos = load_current_session_todos(Some(session_id));
-    if todos.is_empty() {
-        return None;
-    }
-    let goals = load_current_session_goals(Some(session_id));
-    let plan = load_current_session_plan(Some(session_id));
-    Some(todo_card_payload_json(&todos, &plan, &goals))
 }
 
 fn load_current_session_todos(session_id: Option<&str>) -> Vec<TodoItem> {
@@ -668,31 +589,6 @@ fn load_current_session_plan(session_id: Option<&str>) -> crate::todo::TodoPlan 
     crate::todo::load_plan(session_id).unwrap_or_default()
 }
 
-fn todo_card_payload_json(
-    todos: &[TodoItem],
-    plan: &crate::todo::TodoPlan,
-    goals: &[crate::todo::TodoGoal],
-) -> String {
-    todo_card_payload_json_with_agents(todos, plan, goals, &[])
-}
-
-fn with_background_tasks(
-    content: String,
-    tasks: &[crate::tui::ui::TodoCardBackgroundTask],
-) -> String {
-    let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&content) else {
-        return content;
-    };
-    match serde_json::to_value(tasks) {
-        Ok(tasks) => payload["background_tasks"] = tasks,
-        Err(error) => {
-            crate::logging::warn(&format!("Cannot encode todo background tasks: {error}"));
-            return content;
-        }
-    }
-    payload.to_string()
-}
-
 fn hash_background_tasks(tasks: &[crate::tui::ui::TodoCardBackgroundTask]) -> u64 {
     if tasks.is_empty() {
         return 0;
@@ -709,28 +605,6 @@ fn hash_background_tasks(tasks: &[crate::tui::ui::TodoCardBackgroundTask]) -> u6
         }
     }
     hasher.finish()
-}
-
-fn todo_card_payload_json_with_agents(
-    todos: &[TodoItem],
-    plan: &crate::todo::TodoPlan,
-    goals: &[crate::todo::TodoGoal],
-    agents: &[crate::tui::ui::TodoCardAgent],
-) -> String {
-    let mut payload = serde_json::json!({
-        "todos": todos,
-        "plan": plan,
-        "goals": goals,
-    });
-    if !agents.is_empty() {
-        match serde_json::to_value(agents) {
-            Ok(agents) => payload["agents"] = agents,
-            Err(error) => {
-                crate::logging::warn(&format!("Cannot encode todo agents: {error}"));
-            }
-        }
-    }
-    serde_json::to_string(&payload).unwrap_or_else(|_| r#"{"todos":[],"goals":[]}"#.to_string())
 }
 
 fn advance_todo_agent_elapsed(
@@ -819,6 +693,7 @@ fn hash_todos_payload(
         goal.verification_state.hash(&mut hasher);
         goal.difficulty.hash(&mut hasher);
         goal.autonomy.hash(&mut hasher);
+        goal.stopping_evidence.hash(&mut hasher);
         goal.cannot_complete.hash(&mut hasher);
     }
     hasher.finish()

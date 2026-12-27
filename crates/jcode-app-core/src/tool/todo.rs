@@ -977,7 +977,7 @@ impl Tool for TodoTool {
         // deliberately handwritten. Never generate it from gate constants or
         // interpolate private thresholds, because that would teach the model
         // how to target the evaluator instead of reporting an honest assessment.
-        "Track this session's work as a phased todo plan with goal assessments; \
+        "Plan and track this session on the Timeline in phases with goal assessments; \
          use it very frequently and keep status current."
     }
 
@@ -988,7 +988,7 @@ impl Tool for TodoTool {
                 "intent": super::intent_schema_property(),
                 "future_work": {
                     "type": "array",
-                    "description": "Required at last todo ([] if none). Non-optional steps auto-add. Related: authorized, in-scope only.",
+                    "description": "Required at final Timeline update ([] if none). Non-optional steps auto-add. Related: authorized, in-scope only.",
                     "items": {"type":"object", "required":["name","relevance"], "additionalProperties":false,
                         "properties": {"name":{"type":"string","minLength":1}, "relevance":{"type":"string","enum":["requested","necessary","related","optional"]}}}
                 },

@@ -377,7 +377,6 @@ impl App {
                         let n = members.len();
                         self.remote_swarm_members = members;
                         self.debug_force_inline_gallery = true;
-                        self.refresh_pinned_todos_now();
                         format!("OK: injected {n} explicit swarm members; gallery forced active")
                     }
                     Err(error) => format!("Invalid swarm member fixture: {error}"),

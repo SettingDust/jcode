@@ -133,11 +133,11 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
                 &app.session.id,
             );
             assert!(snapshot.running_background_tasks.contains(&id));
-            app.show_todo_card();
-            let payload: serde_json::Value =
-                serde_json::from_str(&app.display_messages.last().unwrap().content).unwrap();
-            assert_eq!(payload["background_tasks"][0]["label"], "Swarm await");
-            assert!(payload["background_tasks"][0]["percent"].is_null());
+            app.set_todos_view_enabled(true, true);
+            assert!(app.todos_view_markdown.contains("! Finish await-review"));
+            let tasks = app.todo_card_background_tasks(std::slice::from_ref(&todo));
+            assert_eq!(tasks[0].label, "Swarm await");
+            assert!(tasks[0].percent.is_none());
             // A new client instance has no cached rows, and must still wait.
             let mut reloaded = waiting_dependency_test_app();
             reloaded.remote_session_id = Some(app.session.id.clone());
@@ -153,7 +153,9 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
             }
             crate::storage::write_json_fast(&path, &state).unwrap();
             assert!(!reloaded.todo_is_paused_for_auto_followup(&todo));
-            assert!(app.refresh_todo_card_if_needed());
+            app.timeline.checked = None;
+            assert!(app.refresh_todos_view_if_needed());
+            assert!(app.todos_view_markdown.contains("◇ Finish await-review"));
             assert!(app.schedule_auto_poke_followup_if_needed());
             let snapshot = crate::todo::store::load_snapshot(
                 &crate::storage::jcode_dir().unwrap(),
@@ -333,7 +335,7 @@ fn background_dependency_dead_owner_or_detached_child_is_actionable() {
 }
 
 #[test]
-fn background_dependency_card_refresh_tracks_only_live_task_progress() {
+fn background_dependency_timeline_refresh_tracks_only_live_task_progress() {
     with_temp_jcode_home(|| {
         let mut app = waiting_dependency_test_app();
         let task = format!("tui-card-{}", app.session.id);
@@ -341,24 +343,23 @@ fn background_dependency_card_refresh_tracks_only_live_task_progress() {
         let todo = dependency_todo("waiting", &task);
         crate::todo::save_todos(&app.session.id, std::slice::from_ref(&todo)).unwrap();
         app.upsert_running_background_task(task.clone(), "Build 🦀".into(), Some(25.0));
-        app.show_todo_card();
-        let payload: serde_json::Value =
-            serde_json::from_str(&app.display_messages.last().unwrap().content).unwrap();
-        assert_eq!(payload["background_tasks"][0]["percent"], 25.0);
+        app.set_todos_view_enabled(true, true);
+        assert!(app.todos_view_markdown.contains("! Finish waiting"));
+        let todos = std::slice::from_ref(&todo);
+        assert_eq!(app.todo_card_background_tasks(todos)[0].percent, Some(25.0));
         app.upsert_running_background_task(task.clone(), "Build 🦀".into(), Some(65.0));
-        assert!(app.refresh_todo_card_if_needed());
-        let payload: serde_json::Value =
-            serde_json::from_str(&app.display_messages.last().unwrap().content).unwrap();
-        assert_eq!(payload["background_tasks"][0]["percent"], 65.0);
+        app.timeline.checked = None;
+        assert!(app.refresh_todos_view_if_needed());
+        assert_eq!(app.todo_card_background_tasks(todos)[0].percent, Some(65.0));
+        assert!(app.todos_view_markdown.contains("65%"));
         app.finish_background_task(
             task,
             "Build 🦀".into(),
             crate::tui::BackgroundTaskRowStatus::Completed,
         );
-        assert!(app.refresh_todo_card_if_needed());
-        let payload: serde_json::Value =
-            serde_json::from_str(&app.display_messages.last().unwrap().content).unwrap();
-        assert_eq!(payload["background_tasks"], serde_json::json!([]));
+        app.timeline.checked = None;
+        assert!(app.refresh_todos_view_if_needed());
+        assert!(app.todos_view_markdown.contains("◇ Finish waiting"));
         assert!(app.todo_card_background_tasks(&[todo]).is_empty());
     });
 }

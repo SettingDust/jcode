@@ -37,6 +37,7 @@ pub fn canonical_tool_name(name: &str) -> &str {
         "MultiEdit" => "multiedit",
         "Patch" => "patch",
         "ApplyPatch" => "apply_patch",
+        "timeline" | "todos" | "todo_read" | "todo_write" | "todoread" | "todowrite" => "todo",
         other => other,
     }
 }

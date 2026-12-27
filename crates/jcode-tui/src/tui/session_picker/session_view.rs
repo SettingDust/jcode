@@ -27,7 +27,6 @@ pub(crate) struct SessionView<'a> {
     pub version: u64,
     pub hidden_prompts: usize,
     pub info: InfoWidgetData,
-    pub todos_payload: Option<&'a str>,
     pub session_name: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
@@ -91,9 +90,6 @@ impl TuiState for SessionView<'_> {
                 .as_ref()
                 .is_some_and(|tool| crate::tui::ui::tools_ui::is_edit_tool_name(&tool.name))
         })
-    }
-    fn pinned_todos_payload(&self) -> Option<&str> {
-        self.todos_payload
     }
     fn side_pane_images(&self) -> Vec<crate::session::RenderedImage> {
         Vec::new()

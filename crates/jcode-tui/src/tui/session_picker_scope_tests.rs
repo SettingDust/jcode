@@ -108,7 +108,7 @@ fn test_resume_project_scope_is_off_by_default() {
 }
 
 #[test]
-fn preview_renders_pinned_todos_unnumbered_prompts_and_hides_todo_tool_cards() {
+fn preview_ignores_legacy_pin_setting_and_keeps_prompts_unnumbered() {
     let _env_lock = crate::storage::lock_test_env();
     crate::env::set_var("JCODE_PIN_TODOS", "1");
     crate::config::invalidate_config_cache();
@@ -134,48 +134,22 @@ fn preview_renders_pinned_todos_unnumbered_prompts_and_hides_todo_tool_cards() {
         "pinned_preview".to_string(),
         PreviewExtras {
             hidden_prompts: 100,
-            todos_payload: Some(
-                serde_json::json!({
-                    "todos": [{
-                        "id": "1",
-                        "content": "PINNED_PREVIEW_TASK",
-                        "status": "in_progress",
-                        "priority": "high"
-                    }]
-                })
-                .to_string(),
-            ),
             ..Default::default()
         },
     );
 
     let text = buffer_text(&mut picker, 120, 30);
+    let session = picker.selected_session().unwrap();
+    let mode = crate::config::config().display.diff_mode;
+    let pinned = picker.preview_content_hash(session, mode);
+    crate::env::set_var("JCODE_PIN_TODOS", "0");
+    crate::config::invalidate_config_cache();
+    let unpinned = picker.preview_content_hash(session, mode);
     crate::env::remove_var("JCODE_PIN_TODOS");
     crate::config::invalidate_config_cache();
 
-    assert!(text.contains("PINNED_PREVIEW_TASK"), "{text}");
-    assert!(!text.contains("DUPLICATE_TODO_TOOL_CARD"), "{text}");
+    assert_eq!(pinned, unpinned);
     assert!(text.contains("╭─  User ─"), "{text}");
     assert!(text.contains("│ user prompt number 59"), "{text}");
     assert!(!text.contains("160"), "{text}");
-    // Pinned todos sit at the top of the preview content, under the sticky prompt.
-    let rows: Vec<String> = text
-        .chars()
-        .collect::<Vec<_>>()
-        .chunks(120)
-        .map(|chunk| chunk.iter().collect())
-        .collect();
-    let todo_row = rows
-        .iter()
-        .position(|row| row.contains("PINNED_PREVIEW_TASK"))
-        .expect("todo row");
-    let header_height = crate::tui::ui::header::build_preview_header(
-        picker.selected_session().expect("selected session"),
-        70,
-    )
-    .len();
-    assert!(
-        todo_row <= header_height + 4,
-        "todo band should be pinned at top, row {todo_row}:\n{text}"
-    );
 }

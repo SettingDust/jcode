@@ -85,7 +85,7 @@ fn resume_card_does_not_rewrap_or_scroll_the_underlying_session() {
 }
 
 #[test]
-fn resume_card_stays_anchored_when_preview_bands_change() {
+fn resume_card_stays_anchored_when_preview_offset_changes() {
     let _lock = crate::tui::ui::render_state_test_lock();
     let session = make_session("pinned-placement", "fox", false, SessionStatus::Closed);
     let id = session.id.clone();
@@ -101,32 +101,16 @@ fn resume_card_stays_anchored_when_preview_bands_change() {
     terminal.draw(|frame| picker.render(frame)).unwrap();
     let initial_card = picker.reserved_panel_area.unwrap();
     let initial_list = picker.last_list_area.unwrap();
-    let payload = serde_json::json!({"todos": (0..20).map(|n| serde_json::json!({
-        "id": format!("item-{n}"), "content": format!("Pinned work item {n}"),
-        "status": "pending", "priority": "high", "phase": 1, "lane": format!("lane-{n}")
-    })).collect::<Vec<_>>()})
-    .to_string();
     picker.preview_extras.insert(
         id,
         PreviewExtras {
-            todos_payload: Some(payload.clone()),
+            hidden_prompts: 100,
             ..Default::default()
         },
     );
     terminal.draw(|frame| picker.render(frame)).unwrap();
-    let (lines, _) = super::super::super::ui::viewport::pinned_todo_band_lines_for_payload(
-        Some(&payload),
-        false,
-        crate::config::config().display.diff_mode,
-        119,
-        47,
-    );
-    assert!(
-        !lines.is_empty(),
-        "fixture must exercise the pinned todo band"
-    );
     let card = picker.reserved_panel_area.unwrap();
-    assert_eq!(card, initial_card, "loaded todos must not move the card");
+    assert_eq!(card, initial_card, "loaded prompt offset must not move the card");
     assert_eq!(card.right(), 118);
     for _ in 0..3 {
         picker.next();

@@ -267,9 +267,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         crate::logging::warn(&format!("Remote todo refresh failed: {error}"));
     }
     needs_redraw |= app.refresh_todos_view_if_needed();
-    needs_redraw |= app.refresh_todo_card_if_needed();
     needs_redraw |= app.refresh_completed_todo_report(false);
-    needs_redraw |= app.refresh_pinned_todos_if_needed();
     needs_redraw |= app.refresh_justrust_status();
     needs_redraw |= app.sync_wait_ratio.sample(&app.status);
     needs_redraw |= app.prune_irrelevant_background_tasks();

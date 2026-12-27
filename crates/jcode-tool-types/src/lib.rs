@@ -225,7 +225,7 @@ pub fn resolve_tool_name(name: &str) -> &str {
         // work as-is.
         "grep" | "file_grep" => "agentgrep",
         "skill" | "Skill" => "skill_manage",
-        "todoread" | "todowrite" | "todo_read" | "todo_write" | "todos" => "todo",
+        "todoread" | "todowrite" | "timeline" | "todo_read" | "todo_write" | "todos" => "todo",
         // The Anthropic OAuth surface advertises PascalCase tool names and
         // reverse-maps them provider-side for top-level calls, but nested
         // `batch` subcall names bypass that mapping and resolve here (issue

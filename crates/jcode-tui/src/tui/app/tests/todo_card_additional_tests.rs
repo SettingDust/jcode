@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale() {
+fn resumed_local_snapshot_keeps_polling_so_timeline_does_not_go_stale() {
     let mut app = create_test_app();
     app.is_remote = true;
     app.remote_session_id = Some("resumed-local-snapshot".into());
@@ -18,18 +18,14 @@ fn resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale() {
         !app.receive_remote_todos("resumed-local-snapshot".into(), payload("in_progress")),
         "an identical poll answer must not ask for a repaint"
     );
-    app.toggle_todo_card();
+    app.set_todos_view_enabled(true, true);
     assert!(
         app.remote_todos_refresh_due(),
-        "a snapshot-backed card must request fresh todos, not freeze"
+        "a snapshot-backed Timeline must request fresh todos, not freeze"
     );
     app.receive_remote_todos("resumed-local-snapshot".into(), payload("completed"));
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("completed"), "{}", card.content);
+    assert_eq!(app.timeline.progress, Some(100));
+    assert!(app.todos_view_markdown.contains("Integrate lane"));
 }
 
 #[test]
@@ -43,7 +39,7 @@ fn background_turn_polls_todos_slowly_and_catches_up_on_focus() {
     })
     .to_string();
     app.receive_remote_todos("background-turn".into(), payload);
-    app.toggle_todo_card();
+    app.set_todos_view_enabled(true, true);
     app.is_processing = true;
     let five_seconds_ago = std::time::Instant::now() - std::time::Duration::from_secs(5);
 
@@ -78,7 +74,7 @@ fn a_pushing_server_ends_the_periodic_todo_poll() {
     })
     .to_string();
     app.receive_remote_todos("pushed-turn".into(), payload);
-    app.toggle_todo_card();
+    app.set_todos_view_enabled(true, true);
     app.is_processing = true;
     let a_minute_ago = std::time::Instant::now() - std::time::Duration::from_secs(60);
 

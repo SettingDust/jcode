@@ -2529,7 +2529,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
 }
 
 #[test]
-fn visually_appealing_prompt_batched_retry_renders_complete_todo_card() {
+fn batched_todo_keeps_receipt_without_duplicate_progress_card() {
     // This fixture is only the first todo retry emitted after the
     // closed feedback loop continuation. The eval stops here and deliberately does
     // not depend on the model implementing or completing the visual task.
@@ -2609,35 +2609,9 @@ fn visually_appealing_prompt_batched_retry_renders_complete_todo_card() {
     let compact = without_whitespace(&rendered);
 
     assert!(rendered.contains("✓ todo"), "{rendered}");
-    assert!(rendered.contains("pelican-bike"), "{rendered}");
-    // The plan intent renders inline with the understanding state on a single
-    // ellipsized line (2e847827f). The full text lives in the todo payload.
-    let intent_line = rendered
-        .lines()
-        .find(|line| line.contains("Intent clear:"))
-        .expect("batched todo card should show the plan intent");
-    let shown = intent_line
-        .split_once("Intent clear:")
-        .map(|(_, rest)| rest.trim().trim_end_matches('…'))
-        .unwrap_or_default();
-    assert!(
-        shown.len() > 20 && OBJECTIVE.starts_with(shown),
-        "batched todo plan intent should show the objective prefix:\n{rendered}"
-    );
-    // Compact transcript cards show the goal's quality assessments rather than
-    // repeating its potentially long feedback-loop prose. The full prose remains
-    // available in the serialized todo payload and the todos side panel.
-    assert!(rendered.contains("Relevance missing · Coverage missing"));
+    assert!(!rendered.contains("pelican-bike"), "{rendered}");
+    assert!(!rendered.contains("Intent clear:"), "{rendered}");
     assert!(!compact.contains(&without_whitespace(FEEDBACK)));
-    let goal_details = rendered
-        .split_once("pelican-bike")
-        .map(|(_, details)| details)
-        .and_then(|details| details.split("● Inspect").next())
-        .expect("todo item should follow the batched goal details");
-    assert!(
-        !goal_details.contains('…'),
-        "batched todo goal details must not truncate:\n{rendered}"
-    );
 }
 
 #[test]

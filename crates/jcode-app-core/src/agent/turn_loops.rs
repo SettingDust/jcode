@@ -166,7 +166,7 @@ impl Agent {
             }
             if !todo_nudge_sent
                 && turn_tool_calls > Self::TOOL_CALLS_BEFORE_TODO_NUDGE
-                && tools.iter().any(|tool| tool.name == "todo")
+                && tools.iter().any(|tool| matches!(tool.name.as_str(), "timeline" | "todo"))
                 && crate::todo::load_todos(&self.session.id)
                     .map(|t| t.is_empty())
                     .unwrap_or(false)

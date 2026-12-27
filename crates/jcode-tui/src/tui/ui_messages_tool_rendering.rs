@@ -521,37 +521,6 @@ pub(crate) fn render_tool_message_with_status(
                 lines.extend(draft_lines);
             }
 
-            if tools_ui::canonical_tool_name(&sub_tc.name) == "todo"
-                && !sub_errored
-                && let Some(result) = sub_result
-                && let Some(parsed) = parse_todo_tool_output(result)
-            {
-                let nested_width = row_width.saturating_sub(4).max(1).min(u16::MAX as usize) as u16;
-                let mut todo_lines =
-                    if parsed.goal_updates.is_empty() && parsed.plan_update.is_none() {
-                        let payload = serde_json::json!({
-                            "todos": parsed.todos,
-                            "plan": parsed.plan,
-                            "goals": parsed.goals,
-                        })
-                        .to_string();
-                        render_todos_message(
-                            &DisplayMessage::todos(payload),
-                            nested_width,
-                            crate::config::DiffDisplayMode::Off,
-                        )
-                    } else {
-                        render_todo_assessment_updates(
-                            parsed.plan_update.as_ref(),
-                            &parsed.goal_updates,
-                            nested_width,
-                        )
-                    };
-                for line in &mut todo_lines {
-                    line.spans.insert(0, Span::raw("    "));
-                }
-                lines.extend(todo_lines);
-            }
         }
     }
 

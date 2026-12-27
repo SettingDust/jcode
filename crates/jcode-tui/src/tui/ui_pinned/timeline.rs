@@ -26,7 +26,14 @@ fn layout(content: &str, width: usize) -> std::rc::Rc<Layout> {
 fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
     let mut result = Vec::new();
     let mut anchor = None;
-    for row in content.lines() {
+    for row in content.lines().filter(|row| !row.is_empty()) {
+        if matches!(
+            row,
+            "─ NOW" | "┊ NEXT" | "◆ Agents" | "◆ Completed" | "◆ Recent activity"
+        ) && !result.is_empty()
+        {
+            result.push(Line::default());
+        }
         if row == "─ NOW" {
             anchor = Some(result.len());
         }
@@ -39,12 +46,22 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             _ => dim_color(),
         };
         let text = match mark {
-            "│" | "×" | "┊" | "◇" => dim_color(),
+            "×" => dim_color(),
+            "◆" | "┊" => tool_color(),
             "◉" | "!" | "─" => color,
             _ => Color::Reset,
         };
         let mut wrapped = markdown::wrap_line(
-            Line::from(Span::styled(label.to_owned(), Style::default().fg(text))),
+            Line::from(Span::styled(
+                label.to_owned(),
+                if matches!(mark, "─" | "◉" | "◆" | "┊") {
+                    Style::default()
+                        .fg(text)
+                        .add_modifier(ratatui::style::Modifier::BOLD)
+                } else {
+                    Style::default().fg(text)
+                },
+            )),
             width.saturating_sub(2).max(1),
         );
         for (n, line) in wrapped.iter_mut().enumerate() {
@@ -73,17 +90,27 @@ pub(super) fn draw(
     content: &str,
     scroll: usize,
     focused: bool,
-    header: (&str, Option<u8>, bool, bool),
+    header: crate::tui::TimelineHeader<'_>,
 ) {
-    let (title, percent, expanded, follow) = header;
-    let title_line = Line::from(Span::styled(
-        if follow {
-            " Timeline · live "
-        } else {
-            " Timeline · history "
-        },
-        Style::default().fg(accent_color()),
-    ));
+    use crate::tui::TimelineView;
+    let crate::tui::TimelineHeader {
+        title,
+        session,
+        progress: percent,
+        segments,
+        view,
+        expanded,
+        follow,
+    } = header;
+    let title_line = Line::from(vec![
+        Span::styled(
+            " Timeline ",
+            Style::default()
+                .fg(accent_color())
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::raw(format!("· {session} ")),
+    ]);
     let Some(mut body) = super::super::draw_right_rail_chrome(
         frame,
         area,
@@ -98,13 +125,54 @@ pub(super) fn draw(
     super::super::clear_area(frame, body);
     let w = body.width as usize;
     if body.height >= 5 {
-        let mut head = vec![fit(&Line::from(title.to_owned()), w)];
+        let tabs = [
+            (TimelineView::Live, "1 Live"),
+            (TimelineView::Reports, "2 Reports"),
+            (TimelineView::Agents, "3 Agents"),
+        ];
+        let mut head = vec![fit(
+            &Line::from(
+                tabs.into_iter()
+                    .map(|(tab, label)| {
+                        Span::styled(
+                            format!("{label} "),
+                            if view == tab {
+                                Style::default().fg(accent_color()).add_modifier(
+                                    ratatui::style::Modifier::BOLD
+                                        | ratatui::style::Modifier::UNDERLINED,
+                                )
+                            } else {
+                                Style::default().fg(dim_color())
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            w,
+        )];
+        head.push(fit(&Line::from(title.to_owned()), w));
         if let Some(p) = percent {
             let suffix = format!(" {p}%");
-            let cells = w.saturating_sub(suffix.len()).min(22);
-            let line =
-                crate::tui::info_widget::render_progress_bar(p, cells, accent_color(), suffix);
-            head.push(fit(&line, w));
+            let cells = w.saturating_sub(suffix.len());
+            let mut end = 0;
+            let mut fraction = 0.;
+            let mut spans = Vec::new();
+            for (share, (ch, color)) in segments.into_iter().zip([
+                ("━", rgb(103, 204, 155)),
+                ("━", accent_color()),
+                ("━", rgb(242, 185, 97)),
+                ("─", dim_color()),
+            ]) {
+                fraction += share;
+                let next = (fraction * cells as f64).round() as usize;
+                spans.push(Span::styled(
+                    ch.repeat(next.saturating_sub(end)),
+                    Style::default().fg(color),
+                ));
+                end = next;
+            }
+            spans.push(Span::raw(suffix));
+            head.push(fit(&Line::from(spans), w));
         }
         let h = head.len() as u16;
         frame.render_widget(
@@ -139,7 +207,11 @@ pub(super) fn draw(
     let h = body.height as usize;
     let max = lines.len().saturating_sub(h);
     let start = if follow {
-        anchor.saturating_sub(h.saturating_sub(2).min(h * 3 / 5))
+        match view {
+            TimelineView::Live => anchor.saturating_sub(h.saturating_sub(3).min(h / 3)),
+            TimelineView::Reports => max,
+            TimelineView::Agents => 0,
+        }
     } else {
         scroll
     }

@@ -174,7 +174,7 @@ impl TodoCardAgent {
 
 /// Gateway UUIDs have no animal name. Allocate in plan order (before activity
 /// sorting), so a worker keeps its icon when live member data disappears.
-pub(super) fn assign_gateway_icons(
+pub(crate) fn assign_gateway_icons(
     todos: &[crate::todo::TodoItem],
     agents: &mut Vec<TodoCardAgent>,
 ) {

@@ -169,7 +169,7 @@ fn test_empty_prompt_up_down_browses_previous_prompts() {
 }
 
 #[test]
-fn test_ctrl_l_fresh_prompt_remains_visible_with_pinned_todos() {
+fn test_ctrl_l_fresh_prompt_ignores_stale_pinned_todos() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = scroll_render_test_lock();
     let _pin = PinTodosEnvGuard::enable();
@@ -187,7 +187,7 @@ fn test_ctrl_l_fresh_prompt_remains_visible_with_pinned_todos() {
         .unwrap();
     app.push_display_message(DisplayMessage::user("FRESH PROMPT MARKER"));
     let after = render_and_snap(&app, &mut terminal);
-    assert!(after.contains("Current task"), "{after}");
+    assert!(!after.contains("Current task"), "{after}");
     assert!(after.contains("FRESH PROMPT MARKER"), "{after}");
     assert!(!after.contains("OLD RESPONSE MARKER"), "{after}");
 }

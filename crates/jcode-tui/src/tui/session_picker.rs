@@ -218,8 +218,6 @@ struct PendingSessionPreviewLoad {
 struct PreviewExtras {
     /// User prompts dropped from the head of the preview window.
     hidden_prompts: usize,
-    /// Pinned todo band payload (same JSON the live chat renders).
-    todos_payload: Option<String>,
     /// Durable selected-session widget facts, never the current App snapshot.
     info_data: Option<super::info_widget::InfoWidgetData>,
     /// Freshness of the selected-session facts, not the transcript render cache.
@@ -342,7 +340,7 @@ pub struct SessionPicker {
     preview_hold: Option<(String, std::time::Instant)>,
     pending_workspace_load: Option<progressive_preview::PendingWorkspaceLoad>,
     preview_load_failures: HashSet<String>,
-    /// Pinned todos + prompt offset per loaded preview, keyed by session id.
+    /// Prompt offset and widget facts per loaded preview, keyed by session id.
     preview_extras: HashMap<String, PreviewExtras>,
     /// Onboarding banner shown at the top of the picker (first-run "resume or
     /// start new" experience). When set, the picker reserves space at the top
@@ -1092,7 +1090,6 @@ impl SessionPicker {
                 search: None,
                 extras: PreviewExtras {
                     hidden_prompts,
-                    todos_payload: crate::tui::app::pinned_todos_payload_for_session(session_id),
                     info_data: Some(info_data),
                     loaded_at: None,
                 },
@@ -1881,7 +1878,6 @@ impl SessionPicker {
             version: session_view::preview_messages_version(cache.key.content_hash),
             hidden_prompts: extras.map_or(0, |extras| extras.hidden_prompts),
             info: preview_chrome::selected_info(session, extras),
-            todos_payload: extras.and_then(|extras| extras.todos_payload.as_deref()),
             session_name: Some(session.short_name.clone()),
             model: session.model.clone(),
             provider: session.provider_key.clone(),
@@ -1968,7 +1964,6 @@ impl SessionPicker {
             .hash(&mut h);
         is_loading.hash(&mut h);
         diff_mode.hash(&mut h);
-        crate::config::config().display.pin_todos.hash(&mut h);
         crate::config::config()
             .display
             .compact_thinking
@@ -1976,7 +1971,6 @@ impl SessionPicker {
         super::mermaid::deferred_render_epoch().hash(&mut h);
         if let Some(extras) = self.preview_extras.get(&session.id) {
             extras.hidden_prompts.hash(&mut h);
-            extras.todos_payload.hash(&mut h);
         }
         transcript_hash.hash(&mut h);
         h.finish()

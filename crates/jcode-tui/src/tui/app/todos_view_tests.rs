@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn live_status_elapsed_and_tokens_invalidate_pinned_payload() {
+fn live_status_elapsed_and_tokens_invalidate_timeline() {
     let mut agent = crate::tui::ui::TodoCardAgent {
         live_status: Some(crate::protocol::SwarmLiveStatus {
             phase: "running_tool".into(),
@@ -23,7 +23,7 @@ fn live_status_elapsed_and_tokens_invalidate_pinned_payload() {
 }
 
 #[test]
-fn shortcut_changes_invalidate_pinned_payload() {
+fn shortcut_changes_invalidate_timeline() {
     let mut agent = crate::tui::ui::TodoCardAgent {
         shortcut: Some(1),
         ..Default::default()
@@ -34,7 +34,7 @@ fn shortcut_changes_invalidate_pinned_payload() {
 }
 
 #[test]
-fn worker_item_status_changes_invalidate_pinned_payload() {
+fn worker_item_status_changes_invalidate_timeline() {
     let mut agent = crate::tui::ui::TodoCardAgent {
         todo_statuses: vec!["pending".into(), "in_progress".into()],
         ..Default::default()
@@ -45,7 +45,7 @@ fn worker_item_status_changes_invalidate_pinned_payload() {
 }
 
 #[test]
-fn wait_and_activity_changes_invalidate_pinned_payload() {
+fn wait_and_activity_changes_invalidate_timeline() {
     let mut agent = crate::tui::ui::TodoCardAgent::default();
     let before = hash_todo_card_agents(&[agent.clone()]);
     agent.wait_reason = Some("Waiting for build".into());

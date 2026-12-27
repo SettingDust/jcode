@@ -138,7 +138,7 @@ impl App {
         }
 
         // The todo tool rewrites the per-session todo list.
-        if (name == "todo" || name == "todowrite" || name == "todo_write")
+        if (name == "timeline" || name == "todo" || name == "todowrite" || name == "todo_write")
             && let Some(session_id) = self.active_client_session_id().map(str::to_string)
         {
             super::helpers::invalidate_todos_cache(&session_id);
@@ -230,7 +230,7 @@ impl App {
 
 fn todo_gate_notice(name: &str, output: &str, is_error: bool) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
-    if !matches!(name.as_str(), "todo" | "todowrite" | "todo_write") {
+    if !matches!(name.as_str(), "timeline" | "todo" | "todowrite" | "todo_write") {
         return None;
     }
 
@@ -315,7 +315,7 @@ fn fenced_block(language: &str, text: &str) -> String {
 fn is_noise_tool(name: &str) -> bool {
     matches!(
         name,
-        "side_panel" | "panel" | "goal" | "todo" | "todoread" | "todowrite"
+        "side_panel" | "panel" | "goal" | "timeline" | "todo" | "todoread" | "todowrite"
     )
 }
 

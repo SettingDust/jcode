@@ -1,7 +1,7 @@
 #[test]
-fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
+fn ssh_timeline_todos_arrive_before_history_and_survive_it() {
     if super::commands_dispatch::ssh_test_runs_in_child(
-        "ssh_pinned_todos_arrive_before_history_and_survive_it",
+        "ssh_timeline_todos_arrive_before_history_and_survive_it",
     ) {
         return;
     }
@@ -23,7 +23,6 @@ fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
         )],
     )
     .unwrap();
-    app.refresh_pinned_todos_now();
     assert!(app.pinned_todos_payload_ref().is_none());
     let payload = serde_json::json!({
         "todos": [pinned_band_todo("remote", "Authoritative early remote task", "pending")],
@@ -34,11 +33,16 @@ fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
     assert!(app.remote_todos_payload.is_none());
     let started = std::time::Instant::now();
     app.receive_remote_todos("remote-early-todos".into(), payload);
+    assert!(app.pinned_todos_payload_ref().is_none());
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline on"
+    ));
     assert!(
         app.remote_session_id.is_none(),
         "todo snapshot must not claim the connection's session"
     );
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
     let text = render_and_snap(&app, &mut terminal);
     assert!(text.contains("Authoritative early remote task"), "{text}");
     assert!(!text.contains("Unrelated local todo"), "{text}");
@@ -58,15 +62,19 @@ fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
     app.handle_server_event(history, &mut remote);
     assert!(app.remote_todos_payload.is_some());
     assert!(
-        app.pinned_todos_payload_ref()
+        app.remote_todos_payload
+            .as_ref()
             .unwrap()
+            .1
             .contains("Authoritative early remote task")
     );
     // An old payload must still be rejected after the session is established.
     app.receive_remote_todos("wrong-remote-session".into(), "{}".into());
     assert!(
-        app.pinned_todos_payload_ref()
+        app.remote_todos_payload
+            .as_ref()
             .unwrap()
+            .1
             .contains("Authoritative early remote task")
     );
     crate::todo::save_todos("remote-early-todos", &[]).unwrap();
@@ -100,6 +108,46 @@ fn timeline_reuses_session_digests_and_clears_on_session_reset() {
     super::commands_review::clear_side_panel_for_new_session(&mut app);
     assert!(!app.todos_view_enabled());
     assert!(app.todos_view_markdown.is_empty());
+}
+
+#[test]
+fn timeline_hidden_does_not_restore_legacy_chat_cards() {
+    let _render = crate::tui::ui::render_state_test_lock();
+    let mut app = create_test_app();
+    app.set_todos_view_enabled(false, false);
+    let items = vec![pinned_band_todo("a", "Old progress card", "pending")];
+    app.push_display_message(DisplayMessage::todos(
+        serde_json::to_string(&items).unwrap(),
+    ));
+    for name in ["todo", "timeline"] {
+        let mut result = DisplayMessage::system(serde_json::to_string(&items).unwrap());
+        result.role = "tool".into();
+        result.tool_data = Some(crate::message::ToolCall {
+            name: name.into(),
+            ..Default::default()
+        });
+        app.push_display_message(result);
+    }
+    let mut report = DisplayMessage::system("Old completion card");
+    report.title = Some("Todo completion".into());
+    app.push_display_message(report);
+    app.push_display_message(DisplayMessage::system("Normal activity"));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &app))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("Normal activity"), "{text}");
+    assert!(
+        !text.contains("Old progress card") && !text.contains("Old completion card"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -152,8 +200,9 @@ fn timeline_renders_remote_plan_and_follows_until_manual_scroll() {
 }
 
 #[test]
-fn ssh_todos_command_renders_remote_card() {
-    if super::commands_dispatch::ssh_test_runs_in_child("ssh_todos_command_renders_remote_card") {
+fn ssh_todos_command_renders_remote_timeline() {
+    if super::commands_dispatch::ssh_test_runs_in_child("ssh_todos_command_renders_remote_timeline")
+    {
         return;
     }
     let mut app = create_test_app();
@@ -172,7 +221,7 @@ fn ssh_todos_command_renders_remote_card() {
         "todos": [{"id":"remote-task", "content":"Cloud todo visible", "priority":"high", "status":"pending"}],
         "plan": {}, "goals": []
     }).to_string());
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
     terminal
         .draw(|frame| crate::tui::ui::draw(frame, &app))
         .unwrap();
@@ -183,6 +232,8 @@ fn ssh_todos_command_renders_remote_card() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
+    assert!(text.contains("Timeline"), "{text}");
+    assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
     assert!(text.contains("Cloud todo visible"), "{text}");
     assert!(!text.contains("unavailable in SSH"), "{text}");
 }
@@ -199,33 +250,18 @@ fn remote_todos_render_and_refresh_without_reading_local_todos() {
     }).to_string()
     };
     app.receive_remote_todos("cloud-todos-test".into(), payload("pending"));
-    app.toggle_todo_card();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("Remote task"));
-    app.receive_remote_todos("cloud-todos-test".into(), payload("completed"));
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("completed"));
     app.set_todos_view_enabled(true, true);
+    assert!(app.todos_view_markdown.contains("Remote task"));
+    assert_eq!(app.timeline.progress, Some(0));
+    app.receive_remote_todos("cloud-todos-test".into(), payload("completed"));
+    assert_eq!(app.timeline.progress, Some(100));
     assert!(app.todos_view_markdown.contains("Remote task"));
 
     // Late replies and cached state from the old session must not leak.
     app.remote_session_id = Some("another-cloud-session".into());
     app.receive_remote_todos("cloud-todos-test".into(), payload("pending"));
-    app.refresh_todo_card_if_needed();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(!card.content.contains("Remote task"));
+    app.refresh_todos_view_now();
+    assert!(!app.todos_view_markdown.contains("Remote task"));
 }
 
 #[test]
@@ -258,42 +294,28 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
         }
     });
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 32)).unwrap();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline agents"
+    ));
     for phase in ["thinking", "streaming"] {
         card["worker_live"][parser]["phase"] = phase.into();
         assert!(app.receive_remote_todos(id.into(), card.to_string()));
         let text = render_and_snap(&app, &mut terminal);
-        let parser_row = text
-            .lines()
-            .find(|row| row.contains("parser 🦊"))
-            .unwrap_or_else(|| panic!("{text}"));
-        let proof_row = text
-            .lines()
-            .find(|row| row.contains("proofs 🐼"))
-            .unwrap_or_else(|| panic!("{text}"));
-        for label in [phase, "12s", "↑12k ↓456", "12.5 tps"] {
-            assert!(parser_row.contains(label), "missing {label}: {text}");
+        for label in [
+            "🦊 parser",
+            "🐼 proofs",
+            phase,
+            "12s",
+            "↑12000 ↓456",
+            "12.5 tps",
+            "bash",
+            "Run tests",
+            "7s",
+        ] {
+            assert!(text.contains(label), "missing {label}: {text}");
         }
-        assert!(
-            proof_row.contains("bash")
-                && proof_row.contains("Run tests")
-                && proof_row.contains("7s"),
-            "{text}"
-        );
-        for row in [parser_row, proof_row] {
-            assert_eq!(
-                row.chars()
-                    .filter(|ch| jcode_tui_style::theme::is_activity_indicator_frame(
-                        &ch.to_string()
-                    ))
-                    .count(),
-                1,
-                "{row}"
-            );
-            assert!(
-                !row.contains("Running") && !row.contains("Check files"),
-                "{row}"
-            );
-        }
+        assert!(!text.contains("gateway-swarm:::") && !text.contains("Check files"));
     }
     card["workers"][parser] = "stopped".into();
     assert!(app.receive_remote_todos(id.into(), card.to_string()));
@@ -303,6 +325,10 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
         "{text}"
     );
     app.disconnect_todo_workers();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline live"
+    ));
     let text = render_and_snap(&app, &mut terminal);
     assert!(
         !text.contains("Run tests") && text.contains("Check files"),
@@ -312,7 +338,7 @@ fn gateway_lane_status_uses_live_worker_rows_and_ignores_stale_samples() {
 }
 
 #[test]
-fn gateway_lane_status_repaints_pinned_spinner_and_clears_on_disconnect() {
+fn gateway_lane_status_updates_timeline_and_clears_on_disconnect() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
@@ -332,6 +358,10 @@ fn gateway_lane_status_repaints_pinned_spinner_and_clears_on_disconnect() {
     b.stage = Some(2);
     let mut card = serde_json::json!({"todos": [a, b], "plan": {}, "goals": []});
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline live"
+    ));
     for (status, task_status, label) in [
         ("", "pending", ""),
         ("running", "pending", "Running"),
@@ -355,22 +385,22 @@ fn gateway_lane_status_repaints_pinned_spinner_and_clears_on_disconnect() {
             assert!(app.receive_remote_todos(id.into(), card.to_string()));
         }
         let text = render_and_snap(&app, &mut terminal);
-        let lane = text
-            .lines()
-            .find(|line| line.contains("Verify changes"))
-            .unwrap_or_else(|| panic!("{text}"));
         assert!(
-            lane.contains("checks 🦊") && lane.contains(label),
+            text.contains("Verify changes") && text.contains(label),
             "{status}: {text}"
         );
-        let spinning = lane
-            .chars()
-            .any(|ch| jcode_tui_style::theme::is_activity_indicator_frame(&ch.to_string()));
-        assert_eq!(spinning, status.starts_with("running"), "{status}: {text}");
-        assert_eq!(lane.contains("Running"), label == "Running");
-        assert!(!lane.contains("extra"));
-        assert_eq!(crate::tui::TuiState::has_live_todo_worker(&app), spinning);
-        assert!(!lane.contains("✓"));
-        assert_eq!(lane.contains("○"), task_status == "pending");
+        if !label.is_empty() {
+            assert!(text.contains("🦊 checks"), "{text}");
+        }
+        assert_eq!(text.contains("Running"), label == "Running");
+        assert!(!text.contains("extra") && !text.contains("gateway-swarm:::"));
+        assert_eq!(
+            crate::tui::TuiState::has_live_todo_worker(&app),
+            status.starts_with("running")
+        );
+        assert_eq!(
+            app.todos_view_markdown.contains("◇ Verify changes"),
+            task_status == "pending"
+        );
     }
 }

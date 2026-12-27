@@ -190,10 +190,6 @@ centered = false
 # Pin read images to a side pane (default: true)
 pin_images = true
 
-# Pin the full session todo list to the top of the chat transcript while it
-# scrolls, like the sticky previous-prompt preview (default: false)
-# pin_todos = true
-
 # Queue mode: wait until assistant is done before sending next message
 queue_mode = false
 

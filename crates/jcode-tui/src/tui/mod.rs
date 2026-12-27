@@ -1182,7 +1182,7 @@ pub trait TuiState {
     fn diff_pane_focus(&self) -> bool;
     /// Session-scoped side panel state managed by the side_panel tool
     // ---- Side panel ----
-    fn timeline_header(&self) -> Option<(&str, Option<u8>, bool, bool)> {
+    fn timeline_header(&self) -> Option<TimelineHeader<'_>> {
         None
     }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot;
@@ -2260,3 +2260,21 @@ pub fn prewarm_focused_side_panel(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimelineView {
+    #[default]
+    Live,
+    Reports,
+    Agents,
+}
+
+pub struct TimelineHeader<'a> {
+    pub title: &'a str,
+    pub session: &'a str,
+    pub progress: Option<u8>,
+    pub segments: [f64; 4],
+    pub view: TimelineView,
+    pub expanded: bool,
+    pub follow: bool,
+}

@@ -526,14 +526,11 @@ pub(super) fn prepare_messages(
         width,
         height,
         diff_mode: app.diff_mode(),
-        // Pinning changes which tool messages participate in the transcript.
-        // The live todo payload also owns the trailing blocker explanations.
+        // A replay snapshot may include historical blocker explanations.
         messages_version: app
             .display_messages_version()
             .wrapping_mul(2)
-            .wrapping_add(u64::from(
-                crate::config::config().display.pin_todos || app.timeline_header().is_some(),
-            ))
+            .wrapping_add(u64::from(app.is_replay()))
             .wrapping_mul(31)
             .wrapping_add(super::hash_text_for_cache(
                 app.pinned_todos_payload().unwrap_or(""),
@@ -1042,13 +1039,9 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         always_visible_tools: crate::config::config().display.always_visible_tools.clone(),
         width,
         diff_mode: app.diff_mode(),
-        // Pinning changes which tool messages participate in the transcript.
-        messages_version: app
-            .display_messages_version()
+        messages_version: app.display_messages_version()
             .wrapping_mul(2)
-            .wrapping_add(u64::from(
-                crate::config::config().display.pin_todos || app.timeline_header().is_some(),
-            )),
+            .wrapping_add(u64::from(app.is_replay())),
         diagram_mode: app.diagram_mode(),
         centered: app.centered_mode(),
         mermaid_aspect_bucket: crate::tui::mermaid::current_preferred_aspect_ratio_bucket(),

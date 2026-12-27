@@ -1732,7 +1732,6 @@ fn handle_server_event_inner(
                     app.remote_todos_payload = None;
                     app.remote_todos_requested_at = None;
                 }
-                app.pinned_todos_checked_at = None;
                 app.usage_reset.openai_quota_rejected = false;
             }
             // The initial history snapshot predates an early Message sent on
@@ -1800,9 +1799,6 @@ fn handle_server_event_inner(
                 app.swarm_plan_version = None;
                 app.swarm_plan_swarm_id = None;
                 remote.reset_call_output_tokens_seen();
-            }
-            if session_changed {
-                app.refresh_pinned_todos_now();
             }
             // Facts seeded from the last launch are only a first-frame guess.
             // When History reports a different model, drop them so the snapshot

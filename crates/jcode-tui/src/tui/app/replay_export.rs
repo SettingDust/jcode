@@ -335,8 +335,7 @@ mod tests {
         );
         let restored = app.pinned_todos_payload.clone().unwrap();
         assert!(restored.contains("Historical pinned work"));
-        assert!(!app.refresh_pinned_todos_if_needed());
-        assert_eq!(app.pinned_todos_payload.as_deref(), Some(restored.as_str()));
+        assert_eq!(app.pinned_todos_payload_ref(), Some(restored.as_str()));
         let error = crate::replay::ReplayEvent::Server(crate::protocol::ServerEvent::ToolDone {
             id: "failed_tool".into(),
             name: "todo".into(),

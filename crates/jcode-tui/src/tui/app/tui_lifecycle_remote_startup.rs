@@ -187,9 +187,6 @@ impl App {
             mark("input_apply", &mut laps);
         }
 
-        // Paint persisted todos with the first frame, not a throttled tick after
-        // the server has finished loading the resumed conversation.
-        app.refresh_pinned_todos_now();
         // After `resume_session_id`: the hint needs to know whether this is a
         // new session (configured effort applies) or a resumed one.
         if local_resume_from.is_none() {

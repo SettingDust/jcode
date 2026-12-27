@@ -1,4 +1,4 @@
-// Tests for the inline chat todo card (`/todos` command + todo-card hotkey).
+// Timeline and legacy command compatibility.
 
 include!("todo_card_remote.rs");
 
@@ -12,66 +12,50 @@ fn todos_command_requires_a_token_boundary() {
 }
 
 #[test]
-fn toggle_todo_card_pushes_then_dismisses_trailing_card() {
+fn timeline_toggle_opens_and_closes_without_chat_messages() {
     let mut app = create_test_app();
+    app.toggle_timeline();
+    assert!(app.timeline_visible());
+    app.toggle_timeline();
+    assert!(!app.timeline_visible());
     assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
+}
 
-    app.toggle_todo_card();
+#[test]
+fn timeline_reopens_once_and_preserves_later_activity() {
+    let mut app = create_test_app();
+    app.toggle_timeline();
+    app.push_display_message(DisplayMessage::system("later activity".to_string()));
+    app.toggle_timeline();
+    app.toggle_timeline();
+    assert!(app.timeline_visible());
     assert_eq!(
-        app.display_messages
-            .iter()
-            .filter(|m| m.role == "todos")
-            .count(),
+        app.display_messages.last().unwrap().content,
+        "later activity"
+    );
+    let id = app.side_panel.focused_page_id.as_ref().unwrap();
+    assert_eq!(
+        app.side_panel.pages.iter().filter(|p| &p.id == id).count(),
         1
     );
-    assert_eq!(
-        app.display_messages.last().map(|m| m.role.as_str()),
-        Some("todos")
-    );
-
-    // Toggling again while the card is the trailing message dismisses it.
-    app.toggle_todo_card();
-    assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
 }
 
 #[test]
-fn toggle_todo_card_moves_stale_card_to_bottom_instead_of_stacking() {
-    let mut app = create_test_app();
-    app.toggle_todo_card();
-    app.push_display_message(DisplayMessage::system("later activity".to_string()));
-
-    // Card exists but is no longer trailing: toggling re-shows at the bottom.
-    app.toggle_todo_card();
-    let card_count = app
-        .display_messages
-        .iter()
-        .filter(|m| m.role == "todos")
-        .count();
-    assert_eq!(card_count, 1, "the transcript keeps at most one todo card");
-    assert_eq!(
-        app.display_messages.last().map(|m| m.role.as_str()),
-        Some("todos")
-    );
-}
-
-#[test]
-fn todos_command_defaults_to_timeline_and_card_remains_available() {
+fn todos_commands_only_control_timeline() {
     let mut app = create_test_app();
 
     assert!(super::commands::handle_session_command(&mut app, "/todos"));
     assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
     assert!(app.timeline_visible());
 
+    for command in ["/todos card", "/todos pin", "/todos pin on"] {
+        assert!(super::commands::handle_session_command(&mut app, command));
+        assert!(app.timeline_visible());
+        assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
+    }
     assert!(super::commands::handle_session_command(
         &mut app,
-        "/todos card"
-    ));
-    assert!(app.todos_view_enabled());
-    assert!(app.display_messages.iter().any(|m| m.role == "todos"));
-
-    assert!(super::commands::handle_session_command(
-        &mut app,
-        "/todos off"
+        "/todos pin off"
     ));
     assert!(!app.todos_view_enabled());
 }
@@ -84,7 +68,7 @@ fn todo_alias_shows_timeline() {
 }
 
 #[test]
-fn refresh_todo_card_updates_content_when_todos_change() {
+fn timeline_refreshes_when_todos_change() {
     let _env_lock = crate::storage::lock_test_env();
     let mut app = create_test_app();
     let session_id = app.session.id.clone();
@@ -110,33 +94,23 @@ fn refresh_todo_card_updates_content_when_todos_change() {
     };
 
     crate::todo::save_todos(&session_id, &[todo("write the card", "pending")]).unwrap();
-    app.toggle_todo_card();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .expect("todo card pushed");
-    assert!(card.content.contains("write the card"));
-    assert!(card.content.contains("\"goals\""));
-
-    // Unchanged todos: refresh is a no-op.
-    assert!(!app.refresh_todo_card_if_needed());
+    app.set_todos_view_enabled(true, true);
+    assert!(app.todos_view_markdown.contains("write the card"));
+    assert_eq!(app.timeline.progress, Some(0));
+    assert!(!app.refresh_todos_view_if_needed());
 
     crate::todo::save_todos(&session_id, &[todo("write the card", "completed")]).unwrap();
-    assert!(app.refresh_todo_card_if_needed());
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .expect("todo card still present");
-    assert!(card.content.contains("completed"));
+    app.timeline.checked = None;
+    assert!(app.refresh_todos_view_if_needed());
+    assert_eq!(app.timeline.progress, Some(100));
+    assert!(app.todos_view_markdown.contains("write the card"));
 
     // Cleanup the persisted todo file for this throwaway session.
     let _ = crate::todo::save_todos(&session_id, &[]);
 }
 
 #[test]
-fn refresh_todo_card_updates_content_when_goal_scores_change() {
+fn timeline_refreshes_when_goal_scores_change() {
     let _env_lock = crate::storage::lock_test_env();
     let mut app = create_test_app();
     let session_id = app.session.id.clone();
@@ -176,26 +150,13 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
     crate::todo::save_todos(&session_id, &todos).unwrap();
     crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Usable)]).unwrap();
     crate::todo::save_plan(&session_id, &plan).unwrap();
-    app.toggle_todo_card();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|message| message.role == "todos")
-        .expect("todo card pushed");
-    assert!(card.content.contains("\"closed_feedback_loop\":\"usable\""));
-    assert!(
-        card.content
-            .contains("\"understands_user_intent\":\"partial\"")
-    );
-
+    app.set_todos_view_enabled(true, true);
+    assert_eq!(app.timeline.title, "keep the plan state visible");
+    let before = app.todos_view_rendered_hash;
     crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Strong)]).unwrap();
-    assert!(app.refresh_todo_card_if_needed());
-    let card = app
-        .display_messages
-        .iter()
-        .find(|message| message.role == "todos")
-        .expect("todo card still present");
-    assert!(card.content.contains("\"closed_feedback_loop\":\"strong\""));
+    app.timeline.checked = None;
+    assert!(app.refresh_todos_view_if_needed());
+    assert_ne!(app.todos_view_rendered_hash, before);
 
     let _ = crate::todo::save_todos(&session_id, &[]);
     let _ = crate::todo::save_goals(&session_id, &[]);
@@ -256,152 +217,25 @@ impl Drop for PinTodosEnvGuard {
 }
 
 #[test]
-fn pinned_todos_payload_stays_empty_when_config_off() {
+fn legacy_pin_setting_does_not_restore_a_live_band_on_resume() {
     let _env_lock = crate::storage::lock_test_env();
-    let _pin_guard = PinTodosEnvGuard::disable();
-    let mut app = create_test_app();
-    let session_id = app.session.id.clone();
-    crate::todo::save_todos(&session_id, &[pinned_band_todo("t1", "pin me", "pending")]).unwrap();
-
-    // display.pin_todos defaults to false: no payload, no redraw churn.
-    assert!(!app.refresh_pinned_todos_if_needed());
-    assert!(app.pinned_todos_payload_ref().is_none());
-
-    let _ = crate::todo::save_todos(&session_id, &[]);
-}
-
-#[test]
-fn pinned_todos_render_before_resumed_server_history() {
-    let _env_lock = crate::storage::lock_test_env();
-    let _pin = PinTodosEnvGuard::enable();
-    let mut app = create_test_app();
-    let session_id = app.session.id.clone();
+    let session_id = create_test_app().session.id.clone();
     crate::todo::save_todos(
         &session_id,
-        &[pinned_band_todo(
-            "resume-first-frame",
-            "Resumed pinned task",
-            "pending",
-        )],
+        &[pinned_band_todo("t1", "Saved work", "pending")],
     )
     .unwrap();
-    let startup_started = std::time::Instant::now();
-    let resumed = App::new_for_remote(Some(session_id.clone()));
-    assert!(
-        resumed
-            .pinned_todos_payload_ref()
-            .expect("startup constructor seeds pinned todos without server History")
-            .contains("Resumed pinned task")
-    );
-    eprintln!(
-        "resume pinned todos ready in {:?} without server History",
-        startup_started.elapsed()
-    );
-    app.is_remote = true;
-    app.remote_session_id = None;
-    app.resume_session_id = Some(session_id.clone());
-    app.onboarding_flow = None;
-    app.onboarding_startup_checked = true;
-    app.push_display_message(crate::tui::DisplayMessage::system("Resumed transcript"));
-
-    // This is the startup seed, before any server History or polling tick.
-    app.refresh_pinned_todos_now();
-    assert!(
-        app.pinned_todos_payload_ref()
-            .unwrap()
-            .contains("Resumed pinned task")
-    );
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, &app))
-        .unwrap();
-    let text: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
-    assert!(text.contains("Resumed pinned task"), "{text}");
-    assert!(
-        !app.refresh_pinned_todos_if_needed(),
-        "unchanged state stays throttled"
-    );
+    for enabled in [false, true] {
+        let _pin = if enabled {
+            PinTodosEnvGuard::enable()
+        } else {
+            PinTodosEnvGuard::disable()
+        };
+        let resumed = App::new_for_remote(Some(session_id.clone()));
+        assert!(resumed.pinned_todos_payload.is_none());
+        assert!(resumed.pinned_todos_payload_ref().is_none());
+    }
     crate::todo::save_todos(&session_id, &[]).unwrap();
-}
-
-#[test]
-fn pinned_todos_session_switch_bypasses_previous_snapshot_and_throttle() {
-    let _env_lock = crate::storage::lock_test_env();
-    let _pin = PinTodosEnvGuard::enable();
-    let mut app = create_test_app();
-    let session_id = app.session.id.clone();
-    crate::todo::save_todos(
-        &session_id,
-        &[pinned_band_todo("new-task", "New session task", "pending")],
-    )
-    .unwrap();
-    app.is_remote = true;
-    app.remote_session_id = Some("previous-todo-session".into());
-    app.receive_remote_todos(
-        "previous-todo-session".into(),
-        serde_json::json!({
-            "todos": [pinned_band_todo("old-task", "Previous session task", "pending")],
-            "plan": {}, "goals": []
-        })
-        .to_string(),
-    );
-    app.remote_todos_requested_at = Some(std::time::Instant::now());
-    assert!(
-        app.pinned_todos_payload_ref()
-            .unwrap()
-            .contains("Previous session task")
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let _runtime_guard = runtime.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    let history = serde_json::from_value(serde_json::json!({
-        "type": "history", "id": 1, "session_id": session_id,
-        "messages": [], "mcp_servers": [], "skills": [], "all_sessions": []
-    }))
-    .unwrap();
-    app.handle_server_event(history, &mut remote);
-    assert!(app.remote_todos_payload.is_none());
-    assert!(app.remote_todos_requested_at.is_none());
-    let payload = app
-        .pinned_todos_payload_ref()
-        .expect("new session todos loaded during History");
-    assert!(payload.contains("New session task"));
-    assert!(!payload.contains("Previous session task"));
-    crate::todo::save_todos(&session_id, &[]).unwrap();
-}
-
-#[test]
-fn pinned_todos_payload_refreshes_and_clears_with_config_and_todos() {
-    let _env_lock = crate::storage::lock_test_env();
-    let _pin = PinTodosEnvGuard::enable();
-    let mut app = create_test_app();
-    let session_id = app.session.id.clone();
-
-    // No todos yet: enabled but nothing to pin.
-    app.refresh_pinned_todos_now();
-    assert!(app.pinned_todos_payload_ref().is_none());
-
-    crate::todo::save_todos(&session_id, &[pinned_band_todo("t1", "pin me", "pending")]).unwrap();
-    app.refresh_pinned_todos_now();
-    let payload = app
-        .pinned_todos_payload_ref()
-        .expect("payload populated when enabled with todos");
-    assert!(payload.contains("pin me"));
-
-    // Unchanged todos within the throttle window: no redraw.
-    assert!(!app.refresh_pinned_todos_if_needed());
-
-    // Todos cleared: payload clears too.
-    crate::todo::save_todos(&session_id, &[]).unwrap();
-    app.refresh_pinned_todos_now();
-    assert!(app.pinned_todos_payload_ref().is_none());
 }
 
 #[test]
@@ -420,12 +254,8 @@ fn session_todos_and_swarm_plan_are_not_info_widget_data() {
         crate::todo::load_todos(&session_id).unwrap()[0].content,
         content
     );
-    app.toggle_todo_card();
-    assert!(
-        app.display_messages
-            .iter()
-            .any(|message| { message.role == "todos" && message.content.contains(content) })
-    );
+    app.set_todos_view_enabled(true, true);
+    assert!(app.todos_view_markdown.contains(content));
     let assert_no_plan = |app: &App| {
         let info = app.info_widget_data();
         assert!(!format!("{info:?}").contains(content));
@@ -477,7 +307,7 @@ fn pinned_todos_are_omitted_from_info_widgets() {
 }
 
 #[test]
-fn pinned_todos_hide_todo_tool_messages_from_the_transcript() {
+fn timeline_hides_todo_tool_messages_without_a_pinned_band() {
     let _env_lock = crate::storage::lock_test_env();
     let _pin = PinTodosEnvGuard::enable();
     let mut app = create_test_app();
@@ -487,7 +317,11 @@ fn pinned_todos_hide_todo_tool_messages_from_the_transcript() {
         &[pinned_band_todo("pinned", "PINNED_ONLY", "in_progress")],
     )
     .unwrap();
-    app.refresh_pinned_todos_now();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline on"
+    ));
+    assert!(app.pinned_todos_payload_ref().is_none());
     app.display_messages = vec![
         DisplayMessage::tool(
             "duplicate todo transcript card",
@@ -512,11 +346,11 @@ fn pinned_todos_hide_todo_tool_messages_from_the_transcript() {
     ];
     app.bump_display_messages_version();
     app.session.short_name = Some("test".to_string());
-    let backend = ratatui::backend::TestBackend::new(80, 40);
+    let backend = ratatui::backend::TestBackend::new(160, 40);
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     let transcript = render_and_snap(&app, &mut terminal);
     assert!(!transcript.contains("duplicate todo transcript card"));
-    assert!(transcript.contains("PINNED_ONLY"), "{transcript}");
+    assert!(app.timeline_visible());
     let _ = crate::todo::save_todos(&session_id, &[]);
 }
 
@@ -526,13 +360,11 @@ fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
     let mut app = create_test_app();
-    let session_id = app.session.id.clone();
-    crate::todo::save_todos(
-        &session_id,
-        &[pinned_band_todo("t1", "pinned band item", "in_progress")],
-    )
-    .unwrap();
-    app.refresh_pinned_todos_now();
+    app.is_replay = true;
+    app.pinned_todos_payload = Some(
+        serde_json::json!({"todos": [pinned_band_todo("t1", "pinned band item", "in_progress")]})
+            .to_string(),
+    );
     assert!(app.pinned_todos_payload_ref().is_some());
 
     app.display_messages = vec![
@@ -597,8 +429,6 @@ fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
         "expected a separator below the todo band, got:\n{}",
         text
     );
-
-    let _ = crate::todo::save_todos(&session_id, &[]);
 }
 
 #[test]
@@ -607,14 +437,12 @@ fn pinned_todo_band_uses_full_width_on_wide_terminals() {
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
     let mut app = create_test_app();
-    let session_id = app.session.id.clone();
     let long_item = format!("wide pinned item {} END", "x".repeat(140));
-    crate::todo::save_todos(
-        &session_id,
-        &[pinned_band_todo("t1", &long_item, "in_progress")],
-    )
-    .unwrap();
-    app.refresh_pinned_todos_now();
+    app.is_replay = true;
+    app.pinned_todos_payload = Some(
+        serde_json::json!({"todos": [pinned_band_todo("t1", &long_item, "in_progress")]})
+            .to_string(),
+    );
 
     let width = 200u16;
     let (lines, _) = crate::tui::ui::viewport::pinned_todo_band_lines(&app, width, 40);
@@ -632,8 +460,6 @@ fn pinned_todo_band_uses_full_width_on_wide_terminals() {
         row.contains("END"),
         "pinned todo should use the full terminal width instead of the 100-column cap, got: {row:?}"
     );
-
-    let _ = crate::todo::save_todos(&session_id, &[]);
 }
 
 #[test]
@@ -766,6 +592,7 @@ fn clicking_pinned_todo_more_row_expands_the_band() {
 
     assert!(app.pinned_todos_expanded);
     let _pin = PinTodosEnvGuard::enable();
+    app.is_replay = true;
     app.pinned_todos_payload = Some(
         serde_json::json!({"todos": [
             pinned_band_todo("active", "Current task", "in_progress")
@@ -793,7 +620,7 @@ fn clicking_pinned_todo_more_row_expands_the_band() {
 }
 
 #[test]
-fn pinned_todo_card_shows_tasks_without_expanding() {
+fn replay_pinned_todo_card_expands_historical_tasks() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
@@ -804,31 +631,30 @@ fn pinned_todo_card_shows_tasks_without_expanding() {
         pinned_band_todo("active", "Current task", "in_progress"),
         pinned_band_todo("next", "Queued task", "pending"),
     ];
+    app.is_replay = true;
+    app.pinned_todos_expanded = true;
     app.pinned_todos_payload = Some(serde_json::json!({"todos": todos}).to_string());
     app.push_display_message(DisplayMessage::assistant("ordinary transcript content"));
     for width in [40, 80, 120] {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
-        let rendered = render_and_snap(&app, &mut terminal);
+        let (lines, _) = crate::tui::ui::viewport::pinned_todo_band_lines(&app, width, 40);
+        let rendered = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         for label in ["Finished task", "Current task", "Queued task"] {
             assert!(rendered.contains(label), "missing {label}:\n{rendered}");
         }
-        assert!(!rendered.contains("▸ todo"), "{rendered}");
-        assert!(!rendered.contains("▾ todo"), "{rendered}");
-        assert!(crate::tui::ui::viewport::pinned_todo_more_area().is_none());
-        println!(
-            "{width}x40: all 3 todo states visible on first render, no expansion required or summary toggle"
-        );
+        assert!(rendered.contains("Collapse todos"), "{rendered}");
     }
 }
 
 #[test]
-fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
+fn replay_band_shows_stage_grid_and_recorded_swarm_agents() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let _pin = PinTodosEnvGuard::enable();
     let mut app = create_test_app();
-    let session_id = app.session.id.clone();
     let mut a = pinned_band_todo("a", "stage one alpha", "in_progress");
     a.stage = Some(1);
     a.group = Some("alpha lane".into());
@@ -839,7 +665,7 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
     b.assigned_to = Some("session_raccoon_1792409785942_de9eb8af240e42b7".into());
     let mut c = pinned_band_todo("c", "stage two gamma", "pending");
     c.stage = Some(2);
-    crate::todo::save_todos(&session_id, &[a, b, c]).unwrap();
+    app.is_replay = true;
 
     // Live member status exactly as the server sends it.
     app.remote_swarm_members = vec![
@@ -856,7 +682,13 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
         }))
         .unwrap(),
     ];
-    app.refresh_pinned_todos_now();
+    let agents: Vec<_> = app
+        .remote_swarm_members
+        .iter()
+        .map(crate::tui::ui::TodoCardAgent::from_member)
+        .collect();
+    app.pinned_todos_payload =
+        Some(serde_json::json!({"todos": [a, b, c], "agents": agents}).to_string());
     app.display_messages = vec![DisplayMessage {
         role: "user".to_string(),
         content: "run the plan".to_string(),
@@ -899,73 +731,13 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
         }
     }
 
-    // Activity changes trigger a redraw of the band.
+    // Later live activity cannot replace the recorded snapshot.
     app.remote_swarm_members[0].status = "failed".into();
-    app.refresh_pinned_todos_now();
-    assert!(
-        app.pinned_todos_payload_ref()
-            .unwrap()
-            .contains("\"failed\"")
-    );
-    let _ = crate::todo::save_todos(&session_id, &[]);
+    assert!(!app.pinned_todos_payload_ref().unwrap().contains("failed"));
 }
 
 #[test]
-#[ignore = "obsolete since 92fc0d019 retired inline swarm controls; needs rewrite for dedicated swarm page"]
-fn pinned_todo_live_status_is_full_width_without_passive_gallery() {
-    let _env_lock = crate::storage::lock_test_env();
-    let _render_lock = crate::tui::ui::render_state_test_lock();
-    let _pin = PinTodosEnvGuard::enable();
-    let mut app = create_test_app();
-    let mut item = pinned_band_todo("a", "Verify live status", "in_progress");
-    item.stage = Some(1);
-    item.group = Some("validation".into());
-    item.assigned_to = Some("session_fox_1700000000".into());
-    crate::todo::save_todos(&app.session.id, &[item]).unwrap();
-    app.remote_swarm_members =
-        vec![
-        serde_json::from_value(serde_json::json!({
-            "session_id":"session_fox_1700000000", "friendly_name":"fox", "status":"running",
-            "runtime":{"live_status":{"phase":"running_tool", "elapsed_ms":12300,
-                "input_tokens":12345,"output_tokens":456,"connection_type":"https/sse",
-                "tool_name":"bash","tool_intent":"Verify live status"}}
-        })).unwrap(),
-        serde_json::from_value(serde_json::json!({
-            "session_id":"session_raccoon_1700000001", "friendly_name":"raccoon", "status":"running"
-        })).unwrap(),
-    ];
-    app.refresh_pinned_todos_now();
-    let (rows, _) = crate::tui::ui::viewport::pinned_todo_band_lines(&app, 160, 40);
-    let text = rows
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        text.contains("↑12k ↓456") && !text.contains("https") && text.contains("12s"),
-        "{text}"
-    );
-    assert!(
-        !text.contains('🦝'),
-        "Unassigned passive gallery must not appear: {text}"
-    );
-    assert!(rows.iter().all(|row| row.width() <= 160));
-    // Focus remains a separate interactive control surface, not a second passive list.
-    app.swarm_enabled = true;
-    app.debug_force_inline_gallery = true;
-    app.swarm_panel_focused = true;
-    let backend = ratatui::backend::TestBackend::new(160, 40);
-    let mut terminal = ratatui::Terminal::new(backend).unwrap();
-    let focused = render_and_snap(&app, &mut terminal);
-    assert!(
-        focused.contains('🦝'),
-        "Focused worker navigation must remain available: {focused}"
-    );
-    crate::todo::save_todos(&app.session.id, &[]).unwrap();
-}
-
-#[test]
-fn debug_inject_todos_preserves_role_and_renders_fixture() {
+fn debug_inject_todos_preserves_history_without_reopening_a_card() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let mut app = create_test_app();
@@ -986,7 +758,7 @@ fn debug_inject_todos_preserves_role_and_renders_fixture() {
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     let text = render_and_snap(&app, &mut terminal);
     assert!(
-        text.contains("✋") && text.contains("Needs your login"),
+        !text.contains("Authorize") && !text.contains("Needs your login"),
         "{text}"
     );
 }
@@ -1001,6 +773,7 @@ fn expanded_pinned_todo_band_scrolls_when_taller_than_budget() {
     let todos: Vec<_> = (0..40)
         .map(|i| pinned_band_todo(&format!("t{i}"), &format!("Task number {i}"), "pending"))
         .collect();
+    app.is_replay = true;
     app.pinned_todos_payload = Some(serde_json::json!({ "todos": todos }).to_string());
     crate::tui::ui::viewport::reset_pinned_todo_scroll();
 

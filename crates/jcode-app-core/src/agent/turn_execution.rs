@@ -856,6 +856,15 @@ impl Agent {
             self.registry.turn_allows(&def.name)
                 && crate::tool::creation_allows(&self.session.id, &def.name)
         });
+        // Expose a single planning tool after filtering the canonical storage
+        // and policy key. Never rename or shadow a custom SDK tool.
+        if !crate::tool::sdk::custom(&self.session.id, "todo")
+            && !tools.iter().any(|def| def.name == "timeline")
+            && let Some(plan) = tools.iter_mut().find(|def| def.name == "todo")
+        {
+            plan.name = "timeline".into();
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         tools
     }
 

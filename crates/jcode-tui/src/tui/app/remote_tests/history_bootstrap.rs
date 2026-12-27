@@ -31,7 +31,7 @@ fn initial_todo_poll_is_satisfied_only_by_a_push_for_this_attach() {
             &mut remote
         ));
         handle_server_event(&mut app, startup_history("resume"), &mut remote);
-        app.show_todo_card();
+        app.set_todos_view_enabled(true, true);
         assert_eq!(app.remote_todos_refresh_due(), !pushes);
         app.request_remote_todos_refresh_soon();
         assert!(

@@ -22,7 +22,7 @@ Work from evidence:
 - Improve, replace, or remove existing work as needed to satisfy the actual mission.
 
 Progress visibility:
-- If the next work is meaningfully multi-step, use the todo tool to show a concise live plan tied to the real mission.
+- If the next work is meaningfully multi-step, use the timeline tool to show a concise live plan tied to the real mission.
 - Keep todos current as steps complete or the next best action changes.
 - Do not treat a todo update as a substitute for doing the work.
 

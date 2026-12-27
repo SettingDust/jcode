@@ -63,11 +63,8 @@ pub const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/timeline",
         "Toggle progress and recent activity in the right sidebar",
     ),
-    RegisteredCommand::public(
-        "/todos",
-        "Toggle Timeline or use /todos card for a chat copy",
-    ),
-    RegisteredCommand::hidden("/todo", "Alias for /todos"),
+    RegisteredCommand::hidden("/todos", "Alias for /timeline"),
+    RegisteredCommand::hidden("/todo", "Alias for /timeline"),
     RegisteredCommand::public("/splitview", "Mirror the current chat in the side panel"),
     RegisteredCommand::public("/split-view", "Alias for /splitview"),
     RegisteredCommand::public("/btw", "Ask a side question in the side panel"),
