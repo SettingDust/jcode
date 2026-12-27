@@ -299,6 +299,7 @@ pub struct CompactionConfig {
     /// Summary strategy, independent of the trigger mode.
     #[serde(deserialize_with = "deserialize_compaction_strategy")]
     pub strategy: String,
+    pub adaptive: AdaptiveCompactionConfig,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_summary_model")]
@@ -369,6 +370,44 @@ pub struct CompactionConfig {
     pub providers: BTreeMap<String, ProviderCompactionConfig>,
 }
 
+/// Settings for the adaptive summary strategy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdaptiveCompactionConfig {
+    /// Context fraction at which background preparation can begin.
+    #[serde(deserialize_with = "deserialize_prepare_threshold")]
+    pub prepare_threshold: f32,
+    pub tool_reduction: bool,
+    pub agent_reduction: bool,
+    pub cache_aware: bool,
+    pub decay: bool,
+    pub archive: bool,
+}
+
+impl Default for AdaptiveCompactionConfig {
+    fn default() -> Self {
+        Self {
+            prepare_threshold: 0.5,
+            tool_reduction: true,
+            agent_reduction: true,
+            cache_aware: true,
+            decay: true,
+            archive: true,
+        }
+    }
+}
+
+fn deserialize_prepare_threshold<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let threshold = f32::deserialize(d)?;
+    if threshold > 0.0 && threshold < 1.0 {
+        Ok(threshold)
+    } else {
+        Err(serde::de::Error::custom(
+            "compaction.adaptive.prepare_threshold must be strictly between 0 and 1",
+        ))
+    }
+}
+
 /// Per-provider compaction threshold overrides under `[compaction.providers.<name>]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -400,8 +439,8 @@ pub struct ProviderCompactionConfig {
 fn deserialize_compaction_strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;
     match value.as_str() {
-        "legacy" | "hierarchical" | "shadow" => Ok(value),
-        _ => Err(serde::de::Error::custom("compaction.strategy must be legacy, hierarchical or shadow")),
+        "legacy" | "hierarchical" | "shadow" | "adaptive" => Ok(value),
+        _ => Err(serde::de::Error::custom("compaction.strategy must be legacy, hierarchical, shadow or adaptive")),
     }
 }
 
@@ -484,6 +523,7 @@ impl Default for CompactionConfig {
         Self {
             mode: CompactionMode::Reactive,
             strategy: "legacy".into(),
+            adaptive: AdaptiveCompactionConfig::default(),
             model: None,
             merge_model: None,
             reasoning_effort: None,

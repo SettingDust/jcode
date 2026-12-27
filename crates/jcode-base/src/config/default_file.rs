@@ -510,6 +510,8 @@ codemode = true
 [compaction]
 # Reactive uses fixed thresholds. Proactive predicts future growth.
 mode = "reactive"
+# Summary strategy options include legacy, hierarchical, shadow and adaptive.
+strategy = "legacy"
 # Reactive starts at either threshold, whichever is reached first.
 # Zero disables the absolute token threshold.
 reactive_threshold = 0.80
@@ -522,6 +524,15 @@ proactive_floor_tokens = 150000
 # Per-provider threshold overrides (unset fields inherit from [compaction]):
 # [compaction.providers.gemini]
 # reactive_threshold_tokens = 300000
+
+# Used only when strategy = "adaptive". Preparation requires a fraction strictly between 0 and 1.
+[compaction.adaptive]
+prepare_threshold = 0.5
+tool_reduction = true
+agent_reduction = true
+cache_aware = true
+decay = true
+archive = true
 
 [acp]
 # Agent Client Protocol adapter compatibility profile: standard, extended, or full.

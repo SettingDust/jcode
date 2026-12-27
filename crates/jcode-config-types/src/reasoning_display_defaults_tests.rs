@@ -97,7 +97,7 @@ fn compaction_strategy_legacy_defaults() {
 
 #[test]
 fn compaction_strategy_roundtrip() {
-    for strategy in ["legacy", "hierarchical", "shadow"] {
+    for strategy in ["legacy", "hierarchical", "shadow", "adaptive"] {
         let value = serde_json::json!({"strategy":strategy,"model":"p/a","merge_model":"p/b",
             "chunk_tokens":4096,"target_ratio":0.25,"keep_recent_turns":3,"summary_timeout_secs":60});
         let c: CompactionConfig = serde_json::from_value(value.clone()).unwrap();
@@ -105,6 +105,32 @@ fn compaction_strategy_roundtrip() {
         for (key, expected) in value.as_object().unwrap() {
             assert_eq!(&out[key.as_str()], expected);
         }
+    }
+}
+
+#[test]
+fn compaction_strategy_adaptive_defaults_and_overrides() {
+    let old: CompactionConfig = serde_json::from_str("{}").unwrap();
+    let a = old.adaptive;
+    assert_eq!(a.prepare_threshold, 0.5);
+    assert!(a.tool_reduction && a.agent_reduction && a.cache_aware && a.decay && a.archive);
+
+    let config: CompactionConfig = serde_json::from_value(serde_json::json!({
+        "strategy": "adaptive",
+        "adaptive": {"prepare_threshold": 0.25, "archive": false}
+    })).unwrap();
+    let out = serde_json::to_value(config).unwrap();
+    assert_eq!(out["adaptive"]["prepare_threshold"], 0.25);
+    assert_eq!(out["adaptive"]["archive"], false);
+    assert_eq!(out["adaptive"]["decay"], true);
+}
+
+#[test]
+fn compaction_strategy_adaptive_invalid_threshold() {
+    for threshold in [-0.1, 0.0, 1.0, 1.1] {
+        let input = serde_json::json!({"adaptive": {"prepare_threshold": threshold}});
+        let err = serde_json::from_value::<CompactionConfig>(input).unwrap_err();
+        assert!(err.to_string().contains("compaction.adaptive.prepare_threshold"));
     }
 }
 
