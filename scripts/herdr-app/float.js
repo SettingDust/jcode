@@ -96,7 +96,7 @@ export default class Workers extends View {
     if (overview?.usage) overviewList.child(div().text_color(t.foreground).child(overview.usage));
     if (overview?.remaining) overviewList.child(div().text_size(11).text_color(t.dim).child(overview.remaining));
     for (const file of overview?.files ?? []) overviewList.child(h_flex().gap(7).items_center().h(23).flex_none().id(`file-${file.path}`).tooltip(file.path)
-      .child(div().w(14).text_size(11).text_color(file.status === 'D' ? t.ansi1 : file.status === 'M' ? t.blue : t.ansi2).child(file.status))
+      .child(div().w(14).text_size(11).text_color(file.status === 'D' ? t.ansi1 : file.status === 'M' ? t.blocked : t.ansi2).child(file.status))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(file.path.split(/[\\/]/).pop()))
       .when(file.added != null, e => e.child(div().text_size(11).text_color(t.ansi2).child(`+${file.added}`)))
       .when(file.removed != null, e => e.child(div().text_size(11).text_color(t.ansi1).child(`−${file.removed}`))));
