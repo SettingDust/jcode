@@ -74,15 +74,15 @@ fn tool_fold_frame_opens_group_then_result() {
             })
             .unwrap()
     };
-    assert!(app.update_tool_fold_hover(col + 6, row));
-    assert!(!app.update_tool_fold_hover(col + 7, row));
+    assert!(app.update_mouse_hover(col + 6, row));
+    assert!(!app.update_mouse_hover(col + 7, row));
     render_and_snap(&app, &mut terminal);
     assert!(
         terminal.backend().buffer()[(col, row)]
             .modifier
             .contains(ratatui::style::Modifier::BOLD)
     );
-    assert!(app.update_tool_fold_hover(0, 0));
+    assert!(app.update_mouse_hover(0, 0));
     render_and_snap(&app, &mut terminal);
     assert!(
         !terminal.backend().buffer()[(col, row)]

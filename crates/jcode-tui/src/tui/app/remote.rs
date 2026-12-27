@@ -864,7 +864,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.event = Some(format!("mouse:{:?}", mouse.kind));
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if matches!(mouse.kind, MouseEventKind::Moved) {
-                needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
+                needs_redraw = app.update_mouse_hover(mouse.column, mouse.row);
             } else {
                 app.note_client_interaction();
                 let previous_len = app.input.len();
@@ -1101,7 +1101,7 @@ where
         }
         Some(Ok(Event::Mouse(mouse))) => {
             if matches!(mouse.kind, MouseEventKind::Moved) {
-                needs_redraw = app.update_tool_fold_hover(mouse.column, mouse.row);
+                needs_redraw = app.update_mouse_hover(mouse.column, mouse.row);
             } else {
                 app.note_client_interaction();
                 if let Some(draft) = input::dispatch_mouse_event(app, mouse) {

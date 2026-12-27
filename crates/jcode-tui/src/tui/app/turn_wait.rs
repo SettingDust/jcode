@@ -65,7 +65,7 @@ impl App {
             }
             Ok(Event::Mouse(mouse)) => {
                 if matches!(mouse.kind, MouseEventKind::Moved) {
-                    return self.update_tool_fold_hover(mouse.column, mouse.row);
+                    return self.update_mouse_hover(mouse.column, mouse.row);
                 }
                 return !self.handle_mouse_event(mouse);
             }

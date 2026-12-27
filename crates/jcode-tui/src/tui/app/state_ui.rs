@@ -140,11 +140,12 @@ impl App {
         self.client_focused
     }
 
-    pub(super) fn update_tool_fold_hover(&mut self, column: u16, row: u16) -> bool {
+    pub(super) fn update_mouse_hover(&mut self, column: u16, row: u16) -> bool {
+        let phrase_changed = self.quick_phrases.update_hover(column, row);
         let target = crate::tui::ui::tool_fold_target(column, row)
             .map(|(index, group)| (index, group, crate::tui::ui::tool_fold_child(column, row)));
         if self.hovered_tool_fold == target {
-            return false;
+            return phrase_changed;
         }
         self.hovered_tool_fold = target;
         true
@@ -158,6 +159,7 @@ impl App {
     /// each tab switch, which makes focus changes visibly lag on large terminals.
     pub(super) fn set_client_focused(&mut self, focused: bool) -> bool {
         if !focused {
+            self.quick_phrases.clear_hover();
             self.hovered_tool_fold = None;
         }
         // Every caller acts on a focus report or an input event.

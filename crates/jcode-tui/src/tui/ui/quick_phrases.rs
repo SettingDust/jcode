@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 pub struct QuickPhraseBar {
     start: Cell<usize>,
+    hovered: Cell<Option<Rect>>,
     targets: RefCell<Vec<(Rect, Action)>>,
 }
 
@@ -17,6 +18,19 @@ pub(crate) enum Action {
 impl QuickPhraseBar {
     pub(super) fn clear(&self) {
         self.targets.borrow_mut().clear();
+    }
+
+    pub(crate) fn update_hover(&self, x: u16, y: u16) -> bool {
+        let target = self
+            .targets
+            .borrow()
+            .iter()
+            .find_map(|(rect, _)| rect.contains((x, y).into()).then_some(*rect));
+        self.hovered.replace(target) != target
+    }
+
+    pub(crate) fn clear_hover(&self) {
+        self.hovered.set(None);
     }
 
     pub(crate) fn click(&self, x: u16, y: u16) -> Option<Action> {
@@ -70,11 +84,18 @@ impl QuickPhraseBar {
                 rect,
             );
             targets.push((rect, Action::Page(next.unwrap_or(0))));
-        } else if area.right().saturating_sub(x) >= 19 {
-            frame.render_widget(
-                Line::styled("左击发送 · 右击填入", Style::default().fg(dim_color())),
-                Rect::new(x, area.y, 19, 1),
-            );
+        }
+        if let Some(rect) = self.hovered.get() {
+            if targets.iter().any(|(target, _)| *target == rect) {
+                frame.buffer_mut().set_style(
+                    rect,
+                    Style::default().add_modifier(
+                        ratatui::style::Modifier::REVERSED | ratatui::style::Modifier::BOLD,
+                    ),
+                );
+            } else {
+                self.clear_hover();
+            }
         }
     }
 }

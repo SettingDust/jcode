@@ -485,7 +485,7 @@ fn apply_terminal_event(
         }
         Some(Ok(Event::Mouse(mouse))) => {
             if matches!(mouse.kind, crossterm::event::MouseEventKind::Moved) {
-                return Ok(app.update_tool_fold_hover(mouse.column, mouse.row));
+                return Ok(app.update_mouse_hover(mouse.column, mouse.row));
             }
             app.note_client_interaction();
             if let Some(draft) = super::input::dispatch_mouse_event(app, mouse) {

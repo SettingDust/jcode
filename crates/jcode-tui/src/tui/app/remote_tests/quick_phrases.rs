@@ -144,3 +144,39 @@ fn quick_phrase_disconnected_click_queues_but_login_suppresses_it() {
     assert_eq!(app.queued_messages().len(), 1);
     assert!(app.pending_login.is_some());
 }
+
+#[test]
+fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
+    use ratatui::style::Modifier;
+    let _lock = crate::tui::ui::render_state_test_lock();
+    let mut app = create_test_app();
+    let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+    terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
+    let row = (0..25)
+        .find(|&y| terminal.backend().buffer()[(1, y)].symbol() == "提")
+        .unwrap();
+    let original = terminal.backend().buffer().clone();
+    assert!((68..120).all(|x| original[(x, row)].symbol().trim().is_empty()));
+    assert!(app.update_mouse_hover(2, row));
+    assert!(!app.update_mouse_hover(4, row));
+    terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
+    for x in [0, 1, 3, 5, 6, 7, 8] {
+        assert_eq!(
+            terminal.backend().buffer()[(x, row)]
+                .modifier
+                .contains(Modifier::REVERSED),
+            x < 6
+        );
+    }
+    assert!(app.update_mouse_hover(8, row));
+    terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(1, row)], original[(1, row)]);
+    assert!(
+        terminal.backend().buffer()[(8, row)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    assert!(app.update_mouse_hover(6, row));
+    terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(8, row)], original[(8, row)]);
+}
