@@ -203,6 +203,34 @@ fn tool_fold_frame_opens_group_then_result() {
     click(&mut app, &terminal, "spawn");
     let details = render_and_snap(&app, &mut terminal);
     assert!(details.contains("private assignment") && details.contains("run checks") && details.contains("Spawned new agent"), "{details}");
+    let mut failed = result("bad-target");
+    let tc = failed.tool_data.as_mut().unwrap();
+    tc.name = "swarm".into();
+    tc.input = serde_json::json!({"action":"message", "to_session":"missing"});
+    tc.intent = Some("coordinate worker".into());
+    failed.content = "Error: Unknown target 'missing'".into();
+    let mut sent = failed.clone();
+    sent.content = "Message delivered".into();
+    sent.tool_data.as_mut().unwrap().intent = Some("confirm worker".into());
+    app.display_messages = vec![failed];
+    app.expanded_tools.clear();
+    app.bump_display_messages_version();
+    render_and_snap(&app, &mut terminal);
+    app.push_display_message(sent);
+    let latest = render_and_snap(&app, &mut terminal);
+    assert!(latest.contains("swarm +1") && latest.contains("Error")
+        && latest.contains("confirm worker") && !latest.contains("Unknown target"), "{latest}");
+    app.push_display_message(result("mixed-read"));
+    let mixed = render_and_snap(&app, &mut terminal);
+    assert!(mixed.contains("swarm +2") && mixed.contains("mixed-read.rs"), "{mixed}");
+    app.push_display_message(DisplayMessage::assistant("next step"));
+    app.push_display_message(result("later"));
+    let history = render_and_snap(&app, &mut terminal);
+    assert!(history.contains("swarm +2") && !history.contains("confirm worker")
+        && !history.contains("mixed-read.rs"), "{history}");
+    click(&mut app, &terminal, "swarm +2");
+    let opened = render_and_snap(&app, &mut terminal);
+    assert!(opened.contains("confirm worker") && opened.contains("mixed-read.rs"), "{opened}");
     // Start the unrelated wide-character fixture on a fresh test backend.
     terminal.clear().unwrap();
     let mut batch = result("batch");

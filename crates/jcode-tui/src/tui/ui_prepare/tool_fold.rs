@@ -44,21 +44,11 @@ fn is_spawn(tc: &crate::message::ToolCall) -> bool {
     tools_ui::canonical_tool_name(&tc.name) == "swarm" && tc.input["action"] == "spawn"
 }
 
-fn native_receipt(msg: &DisplayMessage, tc: &crate::message::ToolCall) -> bool {
-    match tools_ui::canonical_tool_name(&tc.name) {
-        "swarm" => matches!(tc.input["action"].as_str(), Some("message" | "stop" | "resume" | "retry"))
-            && msg.content.lines().count() <= 1,
-        "schedule" => true,
-        _ => false,
-    }
-}
-
 fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
     let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
         return (Pin::None, None);
     };
-    // The native row already carries the action, timing and member card.
-    if native_receipt(msg, tc) {
+    if tools_ui::canonical_tool_name(&tc.name) == "schedule" {
         return (Pin::Native, None);
     }
     let calls = nested_calls(msg, tc);
@@ -563,7 +553,12 @@ pub(super) fn render(
         return false;
     };
     let indent = if grouped && !fixed { "  " } else { "" };
-    let keep_open = pin == Pin::Open;
+    // Simple acknowledgements participate in the run without a detail toggle.
+    let status = tools_ui::ToolStatus::new(Some(tc), &msg.content);
+    let brief = tools_ui::canonical_tool_name(&tc.name) == "swarm"
+        && matches!(tc.input["action"].as_str(), Some("message" | "stop" | "resume" | "retry"))
+        && !status.failed() && msg.content.lines().nth(1).is_none();
+    let keep_open = pin == Pin::Open || brief;
     let details = keep_open || open.contains(&fold_key(msg, i, false));
     let arrow = if keep_open {
         ""
@@ -587,8 +582,8 @@ pub(super) fn render(
             acc,
             if details && !batch { header_width(ctx.width, tc) } else { ctx.width },
             tc,
-            if keep_open { String::new() } else { format!("{indent}{arrow} ") },
-            tools_ui::ToolStatus::new(Some(tc), &msg.content).failed(),
+            if keep_open { indent.to_owned() } else { format!("{indent}{arrow} ") },
+            status.failed(),
             messages::folded_usage(
                 calls
                     .as_ref()
@@ -597,7 +592,10 @@ pub(super) fn render(
             ),
         );
     }
-    if details && is_spawn(tc) && !tools_ui::ToolStatus::new(Some(tc), &msg.content).failed() {
+    if brief {
+        return true;
+    }
+    if details && is_spawn(tc) && !status.failed() {
         push_spawned_member(ctx, acc, msg, indent.len() + 4);
         let tasks = tc.input["tasks"].as_array().into_iter().flatten().filter_map(|v| v.as_str());
         for text in tc.input["prompt"].as_str().into_iter().chain(tasks).chain([msg.content.as_str()]) {
@@ -820,7 +818,7 @@ pub(super) fn render(
                 tools_ui::canonical_tool_name(&tc.name),
                 "batch" | "swarm" | "schedule"
             )
-            || tools_ui::ToolStatus::new(Some(tc), &msg.content).failed()
+            || status.failed()
         {
             return false;
         }
