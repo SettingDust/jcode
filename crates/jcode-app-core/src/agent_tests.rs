@@ -37,7 +37,9 @@ struct DelayedProvider {
     first_event_delay: Duration,
 }
 
-struct NativeAutoCompactionProvider;
+struct NativeAutoProvider<const WINDOW: usize>;
+#[allow(non_upper_case_globals)]
+const NativeAutoCompactionProvider: NativeAutoProvider<1000> = NativeAutoProvider;
 
 struct BoundSavedAccountProvider;
 
@@ -426,7 +428,7 @@ impl Provider for DelayedProvider {
 }
 
 #[async_trait]
-impl Provider for NativeAutoCompactionProvider {
+impl<const WINDOW: usize> Provider for NativeAutoProvider<WINDOW> {
     async fn complete(
         &self,
         _messages: &[Message],
@@ -451,7 +453,7 @@ impl Provider for NativeAutoCompactionProvider {
     }
 
     fn context_window(&self) -> usize {
-        1_000
+        WINDOW
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -459,7 +461,11 @@ impl Provider for NativeAutoCompactionProvider {
     }
 
     async fn complete_simple(&self, _prompt: &str, _system: &str) -> Result<String> {
-        Ok("manual summary from native-auto provider".to_string())
+        Ok(serde_json::json!({
+            "summary": {"p1":"manual summary from native-auto provider", "p2":"manual summary", "p3":"manual", "p4":"summary"},
+            "importance": 80, "facts": [], "constraints": [], "decisions": [],
+            "openTasks": [], "events": [], "userObservations": []
+        }).to_string())
     }
 
     async fn complete_simple_with_usage(
@@ -1203,7 +1209,7 @@ async fn oversized_openai_native_compaction_is_persisted_as_text_fallback() {
 
 #[tokio::test]
 async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
-    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoProvider::<16384>);
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
 

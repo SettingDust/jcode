@@ -346,9 +346,9 @@ impl CompactionManager {
         } else if preview {
             "adaptive-preview"
         } else if manual {
-            "adaptive-manual"
+            "manual"
         } else {
-            "adaptive"
+            self.mode_trigger_label()
         };
         if rebuild.is_some() {
             self.stage.rebuild = Some((
