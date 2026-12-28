@@ -306,18 +306,34 @@ test('activity-only delivery keeps the original handoff and hides a copied termi
   feed.nodes=[{...event,id:'work',title:'压缩版本证据',at:1,seq:1,kind:'progress'},
     {...event,id:'stale',at:2,seq:2,kind:'task',title:'构建',status:'completed',task_ids:['a']},
     {...event,id:'done',at:2,seq:3,kind:'result',title:'已更新',evidence:'c119f97df',verification}];
-  render();assert.ok(!texts.includes('Todo')&&!texts.includes('构建'));
+  render();assert.ok(texts.includes('按记录整理')&&!texts.includes('构建'));
   for(const label of ['39 项通过','原生复拍 300 和 388 px，模块错误 0。','版本  c119f97df'])assert.ok(texts.includes(label),label);
   assert.ok(texts.lastIndexOf('已更新')>texts.indexOf('压缩版本证据'));
+  await click('index-expand');await click('index-work');assert.ok(texts.includes('压缩版本证据'));await click('back');await click('index-fold');
+  await click('index-line-done-0');assert.ok(texts.includes(verification));await click('back');
   await click('proof-done');assert.ok(texts.includes(verification));await click('back');
   await click('raw-events');assert.ok(texts.includes('构建'));await click('raw-events');
   goal.tasks=[...goal.tasks,{id:'b',owner:'bee',status:'pending',title:'后续任务'}];
   feed.nodes.push({...event,id:'later',kind:'delegation',title:'后续任务',seq:4,at:3,source:'worker:b:bee',task_ids:['b']});
-  render();assert.ok(!texts.includes('Todo')&&!texts.includes('后续任务'));
+  render();assert.ok(texts.includes('2 组')&&!texts.includes('后续任务'));
   await click('raw-events');assert.ok(texts.includes('后续任务'));await click('raw-events');
   goal.tasks.push({id:'c',title:'候选版',phase:2,status:'completed'});
   feed.nodes.push({...event,id:'release',kind:'task',title:'候选版',status:'completed',seq:5,at:4,task_ids:['c']});
-  render();assert.ok(!texts.includes('Todo')&&!texts.includes('候选版')&&!texts.includes('构建'));
+  render();assert.ok(texts.includes('2 组')&&!texts.includes('候选版')&&!texts.includes('构建'));
   await click('raw-events');assert.ok(texts.includes('候选版'));await click('raw-events');
   feed.nodes[0].task_ids=['a'];render();assert.ok(texts.includes('Todo')&&texts.includes('1 / 1'));
+});
+
+
+test('grouped delivery lines open their original node and never promote a negative check',async()=>{
+  const {feed,render,click,texts,state}=fixture();
+  Object.assign(feed.objectives[0],{tasks:[],status:'completed'});
+  const common={objective_id:'g',task_ids:[],status:''};
+  feed.nodes=[{...common,id:'a',at:1,seq:1,kind:'progress',title:'调整轨道并压缩证据，39 项交互回归通过',detail:'同宽回放继续核对节点。'},
+    {...common,id:'b',at:2,seq:2,kind:'result',title:'面板已更新，恢复分组',verification:'39 项通过，原生复拍两个宽度，模块错误 0。'}];
+  render();for(const v of ['调整轨道','交互回归','同宽回放','原生复拍两个宽度','面板已更新'])assert.ok(texts.includes(v),v);
+  for(const [name,id] of [['a-2','a'],['b-1','b']]){
+    await click('index-line-'+name);assert.equal(state.node,id);assert.ok(state.proof);await click('back');
+  }
+  feed.nodes[0].title='调整轨道，3 项未通过';render();assert.ok(texts.includes('调整轨道，3 项未通过')&&!texts.includes('3 项通过'));
 });

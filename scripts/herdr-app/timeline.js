@@ -91,6 +91,39 @@ function visibleTasks(feed,goal){
     n.task_ids.length===1&&n.task_ids[0]===tasks[i].id&&n.title===tasks[i].title);
   return copy?[]:tasks;
 }
+// Group unassigned work by source record without editing the stored plan.
+function deliveryIndex(nodes){
+  const events=nodes.filter(relevant).reverse();
+  if(events.at(-1)?.kind!=='result'||events.length<2||events.length>5)return [];
+  const groups=[];
+  for(const node of events){
+    const label=({progress:'进展',verification:'验证',decision:'决定',result:'交付'})[node.kind];
+    if(!label||node.task_ids.length||node.status&&!isDone(node))return [];
+    const lines=[];
+    const add=(title,detail,icon)=>lines.push({title,detail,icon});
+    if(node.kind==='result'){
+      const checks=(node.verification||'').split(/[，；。\n]/).map(v=>v.trim()).filter(Boolean);
+      const count=checks[0]?.match(/^(\d+)\s*项通过$/);
+      if(count&&groups.some(g=>g.lines.some(l=>l.icon==='done'&&[l.title,l.detail].some(v=>v?.replace(/\s/g,'')===count[1]+'项通过'))))checks.shift();
+      if(checks.length>1&&checks.length<=3)add(checks[0],checks.slice(1).join(' · '),'todo');
+      const [headline,...more]=node.title.split('，');
+      add(headline,[...more,node.evidence||node.metric||node.detail].filter(Boolean).join(' · '),'done');
+    }else{
+      const parts=node.title.split(/[，；]/);
+      if(parts.length===2&&/^\d+\s*项(?:交互|定向|回归|测试|检查|验证)*通过$/.test(parts[1])){
+        const [action,extra]=parts[0].split(/并(?=[^并]+$)/);
+        const follow=node.detail?.match(/^(.{2,12}?)(继续核对|继续检查|继续验证)(.+)$/);
+        add(action,extra||(!follow&&node.detail),'active');
+        const passed=parts[1].match(/^(\d+\s*项)(.+)通过$/);
+        if(passed&&!node.metric)add(passed[2],passed[1]+'通过','done');
+        else add(parts[1],node.metric,'done');
+        if(follow)add(follow[1],follow[2]+follow[3],'event');
+      }else add(node.title,node.detail||node.metric||node.verification,'event');
+    }
+    groups.push({node,label,lines});
+  }
+  return groups;
+}
 export function visibleNodes(feed, objective, task) {
   return feed.nodes.filter(n => n.objective_id === objective && (!task || n.task_ids.includes(task))).reverse();
 }
@@ -536,7 +569,8 @@ export function timeline(panel, data, t, cx,close) {
 
     const viewport=scroll(s.events).gap(0);
     const list=delivery?v_flex().flex_none().px(7):viewport;
-    if(delivery&&!tasks.length)viewport.pt(18);
+    const index=delivery&&!tasks.length?deliveryIndex(nodes):[];
+    if(delivery&&!tasks.length&&!index.length)viewport.pt(18);
 
     const tintFor=task=>issues(task)?t.ansi3:lanes.includes(task)?taskColor(task.id):muted;
     const gutter=!tasks.length&&!delivery?26:Math.min(78,Math.max(55,lanes.length*16+23));
@@ -558,7 +592,21 @@ export function timeline(panel, data, t, cx,close) {
     };
     const lookingBack=s.frozen!=null&&!finished&&!historical;
     const condensed=lookingBack&&s.folded&&tasks.length>0;
-    if(condensed){
+    if(index.length){
+      root.child(click(row().h(46).pt(7).child(glyph('todo',accent)).child(label('Todo').font_semibold().text_size(13))
+        .child(one('按记录整理',muted).text_size(11)).child(small(index.length+' 组')),'index-fold',()=>s.showTasks=!s.showTasks));
+      const strip=row().gap(3).h(5).mb(6);
+      for(const group of index)strip.child(div().flex_1().rounded(1).h(4).bg(t.done));
+      root.child(strip);
+      if(!s.showTasks){
+        const names=index.map((g,i)=>pad(i+1)+' '+g.label).join('   /   ');
+        root.child(button('index-expand','›  '+names,()=>s.showTasks=true).text_color(muted).pt(3).pb(20).truncate());
+      }else{
+        for(const [i,g] of index.entries())root.child(click(row().h(25).child(small(pad(i+1),t.ansi5))
+          .child(one(g.node.title).tooltip(g.node.title)).child(small(time(g.node.at))),'index-'+g.node.id,cx=>openNode(g.node.id,cx)));
+        root.child(div().h(10).flex_none());
+      }
+    }else if(condensed){
       const caption=liveTask?'   '+number(liveTask.id)+'  '+liveTask.title:'';
       root.child(button('fold','›  Todo  '+done+'/'+tasks.length+caption,()=>{s.folded=false;s.tasks=ScrollHandle.new();}).truncate().bg(selectedBg).my(12));
     }else if(tasks.length&&!compactResult){
@@ -732,6 +780,27 @@ export function timeline(panel, data, t, cx,close) {
         list.child(click(row().h(40).child(one('›  '+time(at)+'  '+o.title,muted)).child(small(count+' 条',isDone(o)?t.done:muted)),'past-'+o.id,()=>choose(o.id)));
       }
       list.child(row().h(40).child(one('⌄  '+(start?time(start)+'  ':'')+title)));
+    }
+    if(index.length){
+      for(const [i,g] of index.entries()){
+        const x=i%2?5:21;
+        for(const [k,part] of g.lines.entries()){
+          const first=k===0,last=k===g.lines.length-1;
+          const height=last||(g.lines.length===2&&i>0)?80:60;
+          const rail=div().relative().h_full().flex_none().w(gutter-6);
+          if(!first||!last)rail.child(div().absolute().left(x).top(first?14:0).bottom(last?height-14:0).w(1).bg(tint(t.ansi5,'b0')));
+          const color=part.icon==='done'?t.done:part.icon==='event'?muted:accent;
+          rail.child(div().absolute().left(x-7).top(7).bg(t.surface).child(glyph(part.icon,color)));
+          const line=row().gap(10).child(small(pad(i+1),t.ansi5)).child(one(part.title).tooltip(part.title)).child(small(time(g.node.at)));
+          const copy=v_flex().flex_1().min_w(0).pt(3).gap(1).child(line);
+          if(part.detail)copy.child(fitText(part.detail).pl(24));
+          list.child(click(row().h(height).items_start().child(rail).child(copy),'index-line-'+g.node.id+'-'+k,cx=>{openNode(g.node.id,cx);s.proof=true;}));
+        }
+      }
+      list.child(div().flex_none().h(10));
+      historyFooter(list);
+      frame.child(root.flex_none()).child(viewport.child(list));
+      return footer('已完成',reportButton(),muted);
     }
     const keyProgress=finished&&!chosen;
     const meaningful=nodes.filter(n=>{
