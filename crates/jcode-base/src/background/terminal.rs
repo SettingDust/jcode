@@ -1,0 +1,454 @@
+//! Herdr Core holds the PTY across server reloads. Never reap its PID as a task.
+use super::*;
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Shell {
+    pub address: String,
+    pub cwd: PathBuf,
+    pub task: String,
+    token: String,
+}
+
+fn root() -> Result<PathBuf> {
+    let root = crate::storage::jcode_dir()?.join("pty");
+    std::fs::create_dir_all(&root)?;
+    Ok(root)
+}
+fn lock(path: &Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    file.try_lock()
+        .context("Terminal is handling another request")?;
+    Ok(file)
+}
+async fn hc(args: &[&str]) -> Result<Value> {
+    let mut cmd = tokio::process::Command::new("hc");
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        cmd.kill_on_drop(true)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output(),
+    )
+    .await??;
+    if args[0] == "get"
+        && !out.status.success()
+        && serde_json::from_slice::<Value>(&out.stderr)
+            .is_ok_and(|e| e["error"]["kind"] == "not_found")
+    {
+        return Ok(Value::Null);
+    }
+    ensure!(
+        out.status.success(),
+        "hc {}: {}",
+        args[0],
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+impl Shell {
+    async fn live(&self) -> Result<bool> {
+        let t = hc(&["get", &self.address]).await?;
+        Ok(t["labels"]["jcode_pty"] == self.token && t["state"] == "live")
+    }
+    pub(super) fn record(id: &str) -> Result<Self> {
+        ensure!(ownership::valid_id(id), "Invalid terminal task");
+        let shell: Self =
+            serde_json::from_slice(&std::fs::read(root()?.join(format!("{id}.shell")))?)?;
+        ensure!(shell.task == id, "Terminal task mismatch");
+        Ok(shell)
+    }
+    async fn launch(cwd: &Path, dir: &Path) -> Result<Self> {
+        let driver = dir.join("driver-v1.ps1");
+        crate::storage::write_text_secret(&driver, include_str!("terminal.ps1"))?;
+        let token = Uuid::new_v4().simple().to_string();
+        let result = hc(&[
+            "run",
+            "--bg",
+            "--no-parent",
+            "--no-notify",
+            "--label",
+            &format!("jcode_pty={token}"),
+            "--cwd",
+            cwd.to_str().context("Invalid cwd")?,
+            "--",
+            "pwsh",
+            "-NoLogo",
+            "-NoProfile",
+            "-File",
+            driver.to_str().context("Invalid driver path")?,
+            dir.to_str().context("Invalid PTY directory")?,
+        ])
+        .await?;
+        let address = result["address"]
+            .as_str()
+            .context("Core returned no address")?
+            .to_owned();
+        Ok(Self {
+            address,
+            token,
+            cwd: cwd.to_owned(),
+            task: String::new(),
+        })
+    }
+    pub async fn read(&self) -> Result<String> {
+        ensure!(self.live().await?, "Terminal ended");
+        let screen = hc(&["read", &self.address, "--json", "--lines", "2000"]).await?;
+        Ok(excerpt(
+            screen["text"].as_str().unwrap_or_default(),
+            &self.task,
+            false,
+        )
+        .unwrap_or_default())
+    }
+    pub async fn input(&self, text: &str) -> Result<()> {
+        ensure!(
+            !text.contains(['\r', '\n']) && !text.is_empty(),
+            "Expected one input line"
+        );
+        let _guard = lock(&root()?.join(format!("{}.lock", self.token)))?;
+        ensure!(
+            self.live().await? && !root()?.join(format!("{}.done", self.task)).exists(),
+            "Terminal task ended"
+        );
+        hc(&["send", &self.address, "--", text]).await?;
+        Ok(())
+    }
+    pub(super) async fn stop(&self) -> Result<()> {
+        let _guard = lock(&root()?.join(format!("{}.lock", self.token)))?;
+        ensure!(
+            !root()?.join(format!("{}.done", self.task)).exists(),
+            "Task already finished"
+        );
+        if self.live().await? {
+            hc(&["kill", &self.address]).await?;
+        }
+        Ok(())
+    }
+}
+
+fn excerpt(screen: &str, id: &str, done: bool) -> Option<String> {
+    let start = format!("JC_BEGIN_{id}");
+    let end = format!("JC_END_{id}");
+    let body = match screen.rsplit_once(&start) {
+        Some((_, body)) => body.strip_prefix('\n').unwrap_or(body),
+        None if screen.contains(&end) => {
+            return Some(format!(
+                "[earlier output truncated]\n{}",
+                screen.split_once(&end)?.0
+            ));
+        }
+        None => return None,
+    };
+    let body = match body.split_once(&end) {
+        Some((body, _)) => body.strip_suffix('\n').unwrap_or(body),
+        None if done => return None,
+        None => body,
+    };
+    Some(body.to_owned())
+}
+
+impl BackgroundTaskManager {
+    pub async fn terminal_for(&self, session: &str, id: &str) -> Result<Shell> {
+        ensure!(self.owned_by(session, id).await, "No such session task");
+        let status = self.status(id).await.context("Missing task")?;
+        ensure!(
+            status.tool_name == "terminal" && status.status == BackgroundTaskStatus::Running,
+            "No running terminal task"
+        );
+        Shell::record(id)
+    }
+
+    pub async fn start_terminal(
+        &self,
+        session: &str,
+        call: &str,
+        cwd: &Path,
+        command: &str,
+        title: String,
+        check: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<(Shell, bool)> {
+        ensure!(!call.is_empty(), "Terminal requires a call ID");
+        let dir = root()?;
+        let slot = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{session}\0{}", cwd.display()).as_bytes(),
+        );
+        let id = Uuid::new_v5(&slot, call.as_bytes()).simple().to_string();
+        let _guard = lock(&dir.join(format!("{slot}.lock")))?;
+        let path = dir.join(format!("{slot}.current"));
+        if dir.join(format!("{id}.shell")).exists() {
+            ensure!(
+                self.owned_by(session, &id).await,
+                "Lost terminal receipt. Do not repeat the command"
+            );
+            return Ok((Shell::record(&id)?, false));
+        }
+        let mut previous = None;
+        match std::fs::read_to_string(&path) {
+            Ok(last) => {
+                let mut shell = Shell::record(&last)?;
+                if let Some(status) = self.status(&last).await {
+                    ensure!(
+                        status.status != BackgroundTaskStatus::Running,
+                        "Terminal busy, wait for task {last}"
+                    );
+                }
+                if shell.live().await? {
+                    let receipt = std::fs::read_to_string(dir.join(format!("{last}.done")))
+                        .context("Previous command outcome unknown. Do not resubmit")?;
+                    shell.cwd = PathBuf::from(
+                        receipt
+                            .split_once('\n')
+                            .context("Invalid command receipt")?
+                            .1,
+                    );
+                    previous = Some(shell);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        check(previous.as_ref().map_or(cwd, |s| s.cwd.as_path()))?;
+        let created = previous.is_none();
+        let mut shell = match previous {
+            Some(s) => s,
+            None => Shell::launch(cwd, &dir).await?,
+        };
+        let _input = lock(&dir.join(format!("{}.lock", shell.token)))?;
+        shell.task = id.clone();
+        let info = BackgroundTaskInfo {
+            task_id: id.clone(),
+            output_file: self.output_path_for(&id),
+            status_file: self.status_path_for(&id),
+        };
+        crate::storage::write_json_secret(&dir.join(format!("{id}.shell")), &shell)?;
+        crate::storage::write_text_secret(&path, &id)?;
+        self.register_detached_task(
+            &info,
+            "terminal",
+            Some(title),
+            session,
+            0,
+            &Utc::now().to_rfc3339(),
+            false,
+            false,
+        )
+        .await;
+        ensure!(
+            self.owned_by(session, &id).await,
+            "Could not persist terminal registration"
+        );
+        crate::storage::write_text_secret(&dir.join(format!("{id}.pending")), command)?;
+        if let Err(e) = hc(&["send", &shell.address, &id]).await {
+            anyhow::bail!("Dispatch unknown for task {id}, inspect before continuing. {e}");
+        }
+        Ok((shell, created))
+    }
+
+    pub(super) async fn refresh_terminal(
+        &self,
+        status: &TaskStatusFile,
+        path: &Path,
+    ) -> Result<TaskStatusFile> {
+        let id = &status.task_id;
+        let shell = Shell::record(id)?;
+        let dir = root()?;
+        let _guard = lock(&dir.join(format!("{id}.refresh")))?;
+        let mut state = self
+            .read_status_file(path)
+            .await
+            .context("Missing terminal status")?;
+        if state.status != BackgroundTaskStatus::Running {
+            return Ok(state);
+        }
+        let receipt = dir.join(format!("{id}.done"));
+        let core = match hc(&["get", &shell.address]).await {
+            Ok(info) => info,
+            Err(_) if receipt.exists() => Value::Null,
+            Err(e) => return Err(e),
+        };
+        let ours = core["labels"]["jcode_pty"] == shell.token;
+        if !receipt.exists() && ours && core["state"] == "live" {
+            return Ok(state);
+        }
+        let code = std::fs::read_to_string(receipt)
+            .ok()
+            .and_then(|s| s.lines().next()?.parse::<i32>().ok());
+        let mut text = None;
+        // The receipt can precede Core's final screen update. A lost screen
+        // must not erase the exit code or expose a replacement terminal.
+        for _ in 0..4 {
+            if !ours {
+                break;
+            }
+            let Ok(screen) = hc(&["read", &shell.address, "--json", "--lines", "2000"]).await
+            else {
+                break;
+            };
+            text = excerpt(
+                screen["text"].as_str().unwrap_or_default(),
+                id,
+                code.is_some(),
+            );
+            if text.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let output = text.unwrap_or_else(|| "[terminal output unavailable]".into());
+        let file = self.output_path_for(id);
+        fs::write(&file, &output).await?;
+        state.exit_code = code;
+        state.status = if code == Some(0) {
+            BackgroundTaskStatus::Completed
+        } else {
+            BackgroundTaskStatus::Failed
+        };
+        if code.is_none() {
+            state.wake = false;
+        }
+        state.error = match code {
+            Some(0) => None,
+            Some(n) => Some(format!("Command exited with code {n}")),
+            None => Some(lost_bash_receipt("Shell exited without a command receipt.")),
+        };
+        let now = Utc::now();
+        state.completed_at = Some(now.to_rfc3339());
+        state.duration_secs = Self::status_duration_secs(&state.started_at, now);
+        let event = terminal_event_record(state.status.clone(), code, state.error.as_deref());
+        push_task_event(&mut state, event);
+        Self::replace_status_file(path, &state).await?;
+        state.publish_completion(file, state.completion_preview(output));
+        Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_this_command_is_returned() {
+        let screen = "old\nJC_BEGIN_17\n中文\n\nJC_END_17\nnext";
+        assert_eq!(excerpt(screen, "17", true).unwrap(), "中文\n");
+        assert_eq!(excerpt(screen, "18", true), None);
+        assert_eq!(excerpt("JC_BEGIN_17\nworking", "17", true), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local hc, pwsh and disposable JCODE_HOME"]
+    async fn herdr_reload_and_input() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = || BackgroundTaskManager::with_output_dir(dir.path().to_owned());
+        let m = manager();
+        let sid = Uuid::new_v4().to_string();
+        let cmd =
+            "$x=41; mkdir sub | Out-Null; cd sub; Start-Sleep -Milliseconds 700; cmd /c exit 7";
+        let (first, created) = m
+            .start_terminal(&sid, "a", dir.path(), cmd, "test".into(), |_| Ok(()))
+            .await?;
+        struct Clean(String);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                for action in ["kill", "rm"] {
+                    let _ = std::process::Command::new("hc")
+                        .args([action, &self.0])
+                        .output();
+                }
+            }
+        }
+        let _cleanup = Clean(first.address.clone());
+        assert!(created);
+        assert_eq!(
+            m.start_terminal(&sid, "a", dir.path(), cmd, "test".into(), |_| Ok(()))
+                .await?
+                .0
+                .task,
+            first.task
+        );
+        assert!(
+            m.start_terminal(
+                &sid,
+                "b",
+                dir.path(),
+                "echo unexpected",
+                "test".into(),
+                |_| Ok(())
+            )
+            .await
+            .is_err()
+        );
+        assert!(!m.owned_by("other", &first.task).await);
+        drop(m);
+        let m = manager();
+        let wait = |id: String| {
+            let m = &m;
+            async move {
+                m.wait(&id, Duration::from_secs(12), false)
+                    .await
+                    .unwrap()
+                    .task
+            }
+        };
+        let result = wait(first.task.clone()).await;
+        assert_eq!(result.exit_code, Some(7), "{result:?}");
+        let (next, created) = m
+            .start_terminal(
+                &sid,
+                "b",
+                dir.path(),
+                "$n=Read-Host 'number'; Write-Output \"中文=$($x+[int]$n)\"",
+                "test".into(),
+                |cwd| {
+                    ensure!(cwd.ends_with("sub"), "lost cwd");
+                    Ok(())
+                },
+            )
+            .await?;
+        assert!(!created);
+        assert_eq!(next.address, first.address);
+        next.input("1").await?;
+        assert_eq!(wait(next.task.clone()).await.exit_code, Some(0));
+        let text = m.output(&next.task).await.unwrap();
+        assert!(text.contains("中文=42"), "{text}");
+        assert!(first.input("late").await.is_err());
+        let (last, _) = m
+            .start_terminal(
+                &sid,
+                "c",
+                dir.path(),
+                "Start-Sleep 60",
+                "cancel".into(),
+                |_| Ok(()),
+            )
+            .await?;
+        assert!(m.cancel(&last.task).await?);
+        assert!(!last.live().await?);
+        let (replacement, created) = m
+            .start_terminal(
+                &sid,
+                "d",
+                dir.path(),
+                "Start-Sleep 60",
+                "lost".into(),
+                |_| Ok(()),
+            )
+            .await?;
+        let _replacement = Clean(replacement.address.clone());
+        assert!(created);
+        assert_ne!(last.address, replacement.address);
+        hc(&["kill", &replacement.address]).await?;
+        hc(&["rm", &replacement.address]).await?;
+        let lost = wait(replacement.task.clone()).await;
+        assert!(lost.outcome_unknown(), "{lost:?}");
+        Ok(())
+    }
+}

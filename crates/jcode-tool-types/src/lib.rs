@@ -34,7 +34,7 @@ pub enum ExecutionStatus {
 pub fn requires_execution_receipt(name: &str) -> bool {
     matches!(
         resolve_tool_name(name),
-        "bash" | "exec_command" | "batch" | "codemode" | "bg"
+        "bash" | "exec_command" | "batch" | "codemode" | "bg" | "terminal"
     )
 }
 
@@ -77,7 +77,7 @@ impl ToolOutput {
                 None if meta["timed_out"] == true => Failed,
                 None => Unconfirmed,
             },
-            "batch" | "codemode" => match meta["execution_status"].as_str() {
+            "batch" | "codemode" | "terminal" => match meta["execution_status"].as_str() {
                 Some("succeeded") => Succeeded,
                 Some("failed") => Failed,
                 _ => Unconfirmed,

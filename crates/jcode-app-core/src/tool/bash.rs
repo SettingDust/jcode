@@ -952,6 +952,34 @@ where
 
 #[path = "bash_destructive_gate.rs"]
 mod destructive_gate;
+
+#[cfg(windows)]
+pub(super) fn check_terminal(input: &Value, ctx: &ToolContext, cwd: &Path) -> Result<()> {
+    let params: BashInput = serde_json::from_value(input.clone())?;
+    let mut actual = ctx.clone();
+    actual.working_dir = Some(cwd.to_owned());
+    destructive_gate::ensure_allowed(&params, &actual)?;
+    // Evaluate common PowerShell removal verbs with the existing path policy.
+    // Only the assessment copy is normalized. Never rewrite the command sent.
+    static REMOVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?im)(^|[;|&{(]\s*|^\s*)(?:remove-item|del|erase|ri|rm|rd|rmdir|clear-content|clc)\s+").unwrap()
+    });
+    if REMOVE.is_match(&params.command) {
+        static ROOT: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)(?:^|[\s'\"])(?:[a-z]:[/\\]|\$home|\$env:userprofile|~)(?:[/\\]?\*)?(?:[\s;|'\"]|$)"#).unwrap()
+        });
+        anyhow::ensure!(
+            !ROOT.is_match(&params.command),
+            "Refusing PowerShell removal of a drive root or home directory"
+        );
+        let mut check = params;
+        check.command = REMOVE
+            .replace_all(&check.command, "${1}rm -rf ")
+            .replace('\\', "/");
+        destructive_gate::ensure_allowed(&check, &actual)?;
+    }
+    Ok(())
+}
 #[cfg(not(windows))]
 #[path = "bash_state_search.rs"]
 mod state_search;

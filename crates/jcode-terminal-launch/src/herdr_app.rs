@@ -94,13 +94,59 @@ fn placement(
 
 pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
     let env = &command.client_terminal_env;
-    let src = source(env).context("Missing Herdr App source")?;
     let coordinator = command
         .extra_env
         .iter()
         .find(|(k, v)| k == "JCODE_SPAWN_COORDINATOR_SESSION_ID" && !v.is_empty())
         .context("Missing coordinator")?;
-    let name = title(&coordinator.1);
+    open(
+        env,
+        cwd,
+        title(&coordinator.1),
+        argv::worker_argv(command, cwd),
+    )
+    .map(|_| true)
+}
+
+fn viewer_title(coordinator: &str, separate: bool) -> String {
+    let name = title(coordinator);
+    if separate {
+        name.replacen("Workers", "Terminals", 1)
+    } else {
+        name
+    }
+}
+
+/// Only the observer belongs to the pane. Closing it must not kill the PTY.
+pub fn open_herdr_terminal(
+    env: &[(String, String)],
+    coordinator: &str,
+    cwd: &Path,
+    terminal: &str,
+    separate: bool,
+) -> Result<String> {
+    ensure!(
+        terminal
+            .strip_prefix('t')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())),
+        "Expected local Core terminal address"
+    );
+    let name = viewer_title(coordinator, separate);
+    open(
+        env,
+        cwd,
+        name,
+        vec![
+            "hc".into(),
+            "attach".into(),
+            "--observe".into(),
+            terminal.into(),
+        ],
+    )
+}
+
+fn open(env: &[(String, String)], cwd: &Path, name: String, argv: Vec<String>) -> Result<String> {
+    let src = source(env).context("Missing Herdr App source")?;
     let cli = || {
         let mut cmd = jcode_env::command("herdr-app");
         apply_client_terminal_env(&mut cmd, env);
@@ -118,7 +164,7 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
         &serde_json::from_slice(&listing.stdout)?,
         src,
         &name,
-        argv::worker_argv(command, cwd),
+        argv,
         cwd,
     )?;
     let child = cli().args(["do", action, &args.to_string()]).spawn()?;
@@ -135,7 +181,7 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
     {
         return Err(HerdrRunUnconfirmed(name).into());
     }
-    Ok(true)
+    Ok(reply["terminal"].as_str().unwrap().to_owned())
 }
 
 #[cfg(test)]
@@ -163,7 +209,12 @@ mod tests {
     fn background_tab_belongs_to_the_coordinator_in_its_source_space() {
         let a = title("session_foo_123_abcdef123456");
         let b = title("session_foo_124_abcdef123457");
+        assert_eq!(viewer_title("session_foo_123_abcdef123456", false), a);
+        let separate = viewer_title("session_foo_123_abcdef123456", true);
+        assert!(separate.starts_with("Terminals · foo · "));
+        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", true).is_err());
         let tabs = json!([{"name":"main","terminals":[{"terminal":"t1"}]},{"name":a,"terminals":[{"terminal":"t2","pane":"p2"}]}]);
+        assert_eq!(request(tabs.clone(), &separate).unwrap().0, "tab.new");
         let (action, args) = request(tabs.clone(), &b).unwrap();
         assert_eq!(action, "tab.new");
         assert_eq!(args["space"], "project");

@@ -890,6 +890,22 @@ impl SwarmSpawnMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PtyLayout {
+    #[default]
+    Workers,
+    Separate,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PtyConfig {
+    pub enabled: bool,
+    pub layout: PtyLayout,
+}
+
 /// Terminal window/pane spawning configuration.
 ///
 /// Without a `spawn_hook`, Unix clients inside tmux are opened in a right-side
@@ -898,6 +914,8 @@ impl SwarmSpawnMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TerminalConfig {
+    /// Opt in to Herdr Core managed persistent PowerShell terminals on Windows.
+    pub pty: PtyConfig,
     /// External command that takes over headed session spawns (new terminal
     /// windows for swarm agents, resume-in-new-terminal, self-dev, restarts).
     ///

@@ -851,7 +851,9 @@ async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
 
     // A child process that has already exited and been reaped gives us a PID
     // that is provably not running.
-    let mut child = jcode_env::command("true")
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--list", "no-test-matches-this-fixture"])
+        .stdout(std::process::Stdio::null())
         .spawn()
         .map_err(|err| anyhow!("spawn child: {err}"))?;
     let dead_pid = child.id();
@@ -887,9 +889,22 @@ async fn reconcile_leaves_non_orphans_alone() -> Result<()> {
     let legacy = running_status_fixture("keep2bbbb", "session-keep");
     write_status_fixture(&manager, &legacy).await;
 
-    // Owned by a live foreign process (PID 1 is always alive on Unix).
+    // Keep a real foreign process blocked on a pipe until the assertions finish.
+    #[cfg(windows)]
+    let mut owner = tokio::process::Command::new("cmd.exe")
+        .args(["/d", "/q", "/c", "set /p JCODE_TEST_OWNER="])
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
     let mut foreign = running_status_fixture("keep3cccc", "session-keep");
-    foreign.owner_pid = Some(1);
+    #[cfg(windows)]
+    {
+        foreign.owner_pid = Some(owner.id().expect("running fixture"));
+    }
+    #[cfg(not(windows))]
+    {
+        foreign.owner_pid = Some(1);
+    }
     foreign.owner_instance = Some("init-instance".to_string());
     write_status_fixture(&manager, &foreign).await;
 
@@ -912,6 +927,11 @@ async fn reconcile_leaves_non_orphans_alone() -> Result<()> {
             BackgroundTaskStatus::Running,
             "{task_id} should not be reconciled"
         );
+    }
+    #[cfg(windows)]
+    {
+        drop(owner.stdin.take());
+        owner.wait().await?;
     }
     Ok(())
 }

@@ -2,6 +2,12 @@ use super::*;
 
 #[tokio::test(start_paused = true)]
 async fn configured_streaming_budget_and_disabled_handoff() {
+    let run = serde_json::json!({"action":"run"});
+    let wait = serde_json::json!({"action":"wait"});
+    assert!(!auto_background_allowed("terminal", &run));
+    assert!(!auto_background_allowed("terminal", &wait));
+    assert!(is_bg_wait("terminal", &wait));
+    assert!(!is_bg_wait("terminal", &run));
     for budget in [Duration::from_millis(25), Duration::from_secs(12)] {
         let bg = InterruptSignal::new();
         let shutdown = InterruptSignal::new();

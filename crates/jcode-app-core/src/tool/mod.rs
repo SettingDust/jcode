@@ -16,6 +16,8 @@ mod browser;
 mod calendar;
 mod codemode;
 mod communicate;
+#[cfg(windows)]
+mod terminal;
 pub(crate) use communicate::CommunicateTool;
 #[cfg(target_os = "macos")]
 mod computer;
@@ -82,6 +84,24 @@ pub(crate) use foreground_receipts::{FOREGROUND_RECEIPTS, ReceiptReporter};
 #[path = "name_policy.rs"]
 mod name_policy;
 pub(crate) use name_policy::{hosted_tool_scope, tool_name_is_allowed};
+#[cfg(windows)]
+pub(crate) fn apply_terminal_surface(session: &str, tools: &mut Vec<ToolDefinition>) {
+    if sdk::custom(session, "terminal") || !tools.iter().any(|t| t.name == "terminal") {
+        return;
+    }
+    let local = terminal::available(session)
+        && ["bash", "bg"]
+            .iter()
+            .all(|name| !sdk::custom(session, name) && tools.iter().any(|t| t.name == *name));
+    tools.retain(|t| {
+        if local {
+            !matches!(t.name.as_str(), "bash" | "bg")
+        } else {
+            t.name != "terminal"
+        }
+    });
+}
+
 /// The unified schema may be exposed for a restricted MCP allowlist. That
 /// must not grant management privileges or bypass a disabled legacy surface.
 fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Result<()> {
@@ -565,6 +585,10 @@ impl Registry {
         });
         // Clone the Arc entries (cheap refcount bumps, not deep copies)
         let mut tools = base.clone();
+        #[cfg(windows)]
+        if crate::config::config().terminal.pty.enabled {
+            Self::insert_tool(&mut tools, "terminal", terminal::Terminal);
+        }
         // SkillTool needs the skills registry reference (shared across sessions)
         Self::insert_tool(
             &mut tools,
@@ -703,6 +727,8 @@ impl Registry {
         }
         defs.retain(|def| !is_fixed_mcp_tool(&def.name));
         defs.retain(|def| creation_allows(session_id, &def.name));
+        #[cfg(windows)]
+        apply_terminal_surface(session_id, &mut defs);
         defs
     }
 
@@ -874,6 +900,20 @@ impl Registry {
         }
         if !is_custom {
             self.check_builtin_policy(&ctx.session_id, resolved_name)?;
+            #[cfg(windows)]
+            if resolved_name == "terminal" {
+                let capability = match input["action"].as_str() {
+                    Some("run" | "input") => "bash",
+                    _ => "bg",
+                };
+                self.check_turn_scope(capability)?;
+                self.check_builtin_policy(&ctx.session_id, capability)?;
+                anyhow::ensure!(
+                    creation_allows(&ctx.session_id, capability)
+                        && !sdk::custom(&ctx.session_id, capability),
+                    "Local {capability} is not available"
+                );
+            }
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))

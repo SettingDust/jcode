@@ -29,6 +29,8 @@ mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
+#[cfg(windows)]
+pub mod terminal;
 
 pub use model::{
     BackgroundCleanupResult, BackgroundTaskEventKind, BackgroundTaskEventRecord,
@@ -231,6 +233,19 @@ impl BackgroundTaskManager {
             return status;
         }
 
+        #[cfg(windows)]
+        if status.tool_name == "terminal" {
+            return self
+                .refresh_terminal(&status, status_path)
+                .await
+                .unwrap_or_else(|error| {
+                    crate::logging::debug(&format!(
+                        "Could not refresh terminal task {}: {error}",
+                        status.task_id
+                    ));
+                    status
+                });
+        }
         let Some(pid) = status.pid else {
             return status;
         };
@@ -433,7 +448,7 @@ impl BackgroundTaskManager {
             started_at: started_at.to_string(),
             completed_at: None,
             duration_secs: None,
-            pid: Some(pid),
+            pid: (pid != 0).then_some(pid),
             // Detached processes outlive this server, so no in-process owner:
             // reconciliation must never clobber them.
             owner_pid: None,
@@ -1335,6 +1350,15 @@ impl BackgroundTaskManager {
                 return Ok(CancelOutcome::NotRunning);
             }
 
+            #[cfg(windows)]
+            if status.tool_name == "terminal" {
+                terminal::Shell::record(task_id)?.stop().await?;
+            } else if let Some(pid) = status.pid {
+                let _ = crate::platform::signal_detached_process_group(pid, 0);
+            } else {
+                return Ok(CancelOutcome::NotRunning);
+            }
+            #[cfg(unix)]
             let Some(pid) = status.pid else {
                 return Ok(CancelOutcome::NotRunning);
             };
@@ -1347,11 +1371,6 @@ impl BackgroundTaskManager {
                     let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
                 }
             }
-            #[cfg(windows)]
-            {
-                let _ = crate::platform::signal_detached_process_group(pid, 0);
-            }
-
             let completed_at = Utc::now();
             status.status = BackgroundTaskStatus::Failed;
             status.exit_code = None;

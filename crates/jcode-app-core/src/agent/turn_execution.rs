@@ -856,6 +856,8 @@ impl Agent {
             self.registry.turn_allows(&def.name)
                 && crate::tool::creation_allows(&self.session.id, &def.name)
         });
+        #[cfg(windows)]
+        crate::tool::apply_terminal_surface(&self.session.id, &mut tools);
         // Expose a single planning tool after filtering the canonical storage
         // and policy key. Never rename or shadow a custom SDK tool.
         if !crate::tool::sdk::custom(&self.session.id, "todo")

@@ -222,6 +222,10 @@ where
     CLIENT_TERMINAL_ENV.scope(env, future).await
 }
 
+pub fn client_terminal_env() -> Vec<(String, String)> {
+    CLIENT_TERMINAL_ENV.try_with(Clone::clone).unwrap_or_default()
+}
+
 /// The configured commands for `event`, in declaration order.
 pub fn hook_commands(event: &str) -> Vec<String> {
     if hooks_suppressed() {

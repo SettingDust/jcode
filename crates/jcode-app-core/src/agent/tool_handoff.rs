@@ -22,11 +22,12 @@ pub(in crate::agent) fn requires_receipt(session: &str, name: &str) -> bool {
 
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
     // Human decisions belong to the live turn that owns the response channel.
-    name != "ask_user" && !is_bg_wait(name, input)
+    !matches!(name, "ask_user" | "terminal") && !is_bg_wait(name, input)
 }
 
 pub(super) fn is_bg_wait(name: &str, input: &serde_json::Value) -> bool {
-    name == "bg" && input.get("action").and_then(|value| value.as_str()) == Some("wait")
+    matches!(name, "bg" | "terminal")
+        && input.get("action").and_then(|value| value.as_str()) == Some("wait")
 }
 
 /// Name a handed-off task after the call's `intent`, so wait rows read
@@ -113,6 +114,7 @@ pub(super) fn spawn_tool(
     });
     let call = crate::tool::bash::AGENT_HANDOFF.scope(request.into(), call);
     let call = crate::tool::remote_exec::LIVE_BASH_HANDOFF.scope(remote_handoff.into(), call);
+    let call = crate::hooks::with_client_terminal_env(crate::hooks::client_terminal_env(), call);
     let handle = crate::runtime_activity::spawn_session(
         &session,
         crate::tool::inline_html::for_call(&session, name, call),
@@ -248,11 +250,16 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let is_wait_like =
-        (tc.name == "bg" && action == "wait") || (tc.name == "swarm" && action == "await_members");
+        is_bg_wait(&tc.name, &tc.input) || (tc.name == "swarm" && action == "await_members");
 
+    if tc.name == "terminal" && matches!(action, "run" | "input") {
+        return ("Terminal request interrupted by reload. Use terminal list to inspect the original task. Do not replay the command or input.".into(), true);
+    }
     if is_wait_like {
         let input = serde_json::to_string(&tc.input).unwrap_or_else(|_| "{}".to_string());
-        let fate = if tc.name == "bg" {
+        let fate = if tc.name == "terminal" {
+            "Check the original task ID. Herdr owns the shell across reloads."
+        } else if tc.name == "bg" {
             "Bash commands keep running across reloads, but other in-process tasks that did not finish within the reload grace period were stopped."
         } else {
             "The awaited agents may still be running."
