@@ -261,3 +261,20 @@ test('extra tracks expand without hiding the selected task',async()=>{
   await click('expand-tracks');await click('task5');await click('expand-tracks');
   assert.equal(state.task,'5');assert.ok(texts.includes('任务5')&&texts.includes('另有 1 项 · 展开'));
 });
+
+test('sparse delivery preserves real milestones and leaves goal updates unnumbered',async()=>{
+  const {feed,render,click,texts,state}=fixture();
+  const goal=feed.objectives[0];goal.status='completed';
+  const node=(id,kind,seq,data={})=>({id,kind,seq,at:seq,objective_id:'g',title:id,task_ids:[],...data});
+  const completed={status:'completed',task_ids:['a']};
+  const verification='交接记录显示 11 个连接会话，0 次保存失败，0 个忙碌会话跳过。';
+  feed.nodes=[node('旧快照','task',1,completed),node('旧委派','delegation',2,completed),
+    node('构建完成','task',3,completed),node('原生回放','verification',4),
+    node('已上线','result',5,{verification,metric:'74 项定向测试通过，22 张原生图，20 张终端图'})];
+  render();
+  for(const text of ['74 项通过','22 张','20 张','查看证据 ↗','构建完成','原生回放'])assert.ok(texts.includes(text),text);
+  assert.ok(!texts.includes('旧快照')&&!texts.includes('旧委派')&&!texts.includes('22 张通过'));
+  assert.equal(texts.filter(t=>t==='01').length,1);
+  await click('proof-已上线');assert.ok(state.proof&&texts.includes(verification));
+  await click('back');await click('raw-events');assert.ok(texts.includes('旧快照')&&texts.includes('旧委派'));
+});

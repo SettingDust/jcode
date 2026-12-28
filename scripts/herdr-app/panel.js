@@ -6,7 +6,7 @@ import { current, readable, snapshot } from './data.js';
 import { context } from './context.js';
 
 const caption = (t, text) => div().text_size(11.5).text_color(t.muted).child(text);
-import { timeline, prepareTimeline, timelineTheme } from './timeline.js';
+import { timeline, prepareTimeline } from './timeline.js';
 export default class Panel extends View {
   init(_, cx) {
     this.sessions = new Map();
@@ -88,9 +88,8 @@ export default class Panel extends View {
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
     if (!isContext && data && agent) {
-      const palette=timelineTheme(t);
-      return v_flex().size_full().px(16).text_size(12).text_color(palette.foreground).bg(palette.surface)
-        .child(timeline(this,data,palette,cx,close));
+      return v_flex().size_full().px(16).text_size(12).text_color(t.foreground).bg(t.surface)
+        .child(timeline(this,data,t,cx,close));
     }
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)
       // The hover scrollbar overlays the rightmost Context actions on long entries.
