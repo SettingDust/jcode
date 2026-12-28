@@ -240,6 +240,36 @@ mod tests {
     }
 
     #[test]
+    fn delivery_excludes_late_local_tasks_without_erasing_history() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut tasks = [build_task("a")?, build_task("b")?];
+        for task in &mut tasks {
+            task.status = "completed".into();
+            task.assigned_to = None;
+        }
+        feed.apply(
+            &Input {
+                objective: Some("delivered".into()),
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            Some((&plan, &tasks[..1])),
+        )?;
+        feed.push(Node {
+            kind: "result".into(),
+            ..Default::default()
+        });
+        feed.apply(&Input::default(), Some((&plan, &tasks)))?;
+        assert_eq!(feed.objective().unwrap().tasks.len(), 1);
+        feed.objectives[0].tasks.push(Task::from(&tasks[1]));
+        feed.merge_legacy_plans();
+        assert_eq!(feed.objective().unwrap().tasks, [Task::from(&tasks[0])]);
+        assert_eq!(feed.nodes.len(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn closed_plan_drops_only_late_mirrors_owned_by_next_goal() -> Result<()> {
         let mut feed = Feed::default();
         let plan = TodoPlan::default();
@@ -649,6 +679,34 @@ impl Feed {
             self.rename_plan(&from, &to);
             i += 1;
         }
+        // A completed result fixes the membership of the delivered plan. Later
+        // task mirrors are still available in the raw log. Explicit references
+        // and tasks with earlier history always take precedence.
+        for obj in &mut self.objectives {
+            if obj.status != "completed" || obj.tasks.is_empty() {
+                continue;
+            }
+            let events = self.nodes.iter().filter(|n| n.objective_id == obj.id);
+            let Some(end) = events
+                .clone()
+                .rev()
+                .find(|n| n.kind == "result")
+                .map(|n| n.seq)
+            else {
+                continue;
+            };
+            let mut known = std::collections::HashSet::new();
+            let mut late = std::collections::HashSet::new();
+            for n in events {
+                if n.seq > end && matches!(n.kind.as_str(), "task" | "delegation") {
+                    late.extend(n.task_ids.iter());
+                } else {
+                    known.extend(n.task_ids.iter());
+                }
+            }
+            obj.tasks
+                .retain(|t| known.contains(&t.id) || !late.contains(&t.id));
+        }
         // A legacy copy generated exactly one completed mirror per task.
         // Keep the entire snapshot if any task has other history or references.
         for i in 1..self.objectives.len() {
@@ -661,7 +719,12 @@ impl Feed {
             let mut timestamps = self
                 .nodes
                 .iter()
-                .filter(|n| n.objective_id == obj.id && !n.task_ids.is_empty())
+                .filter(|n| {
+                    n.objective_id == obj.id
+                        && n.task_ids
+                            .iter()
+                            .any(|id| obj.tasks.iter().any(|t| &t.id == id))
+                })
                 .map(|n| n.at);
             let Some(batch) = timestamps.next() else {
                 continue;
@@ -672,7 +735,12 @@ impl Feed {
             let mirrors_only = self
                 .nodes
                 .iter()
-                .filter(|n| n.objective_id == obj.id && !n.task_ids.is_empty())
+                .filter(|n| {
+                    n.objective_id == obj.id
+                        && n.task_ids
+                            .iter()
+                            .any(|id| obj.tasks.iter().any(|t| &t.id == id))
+                })
                 .all(|n| {
                     let [id] = n.task_ids.as_slice() else {
                         return false;
@@ -827,7 +895,12 @@ impl Feed {
                 && old.as_ref().is_some_and(|o| o.status == "completed")
             {
                 tasks.retain(|task| {
-                    task.owner.is_empty() || obj.tasks.iter().any(|t| t.id == task.id)
+                    obj.tasks.iter().any(|t| t.id == task.id)
+                        || input.events.iter().any(|e| {
+                            e.task_ids
+                                .iter()
+                                .any(|key| key == &task.id || key == &task.title)
+                        })
                 });
             }
             obj.tasks = tasks;
