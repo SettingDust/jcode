@@ -345,7 +345,6 @@ pub(super) fn draw(
         }
         if let Some(p) = percent
             && view == TimelineView::Live
-            && content.contains(" Todo")
             && !content.contains("━━ ")
         {
             let suffix = format!(" {p}%");
