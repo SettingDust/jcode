@@ -99,12 +99,15 @@ impl QuickPhraseBar {
         // Reserve both bracket cells even on hover so adjacent targets never move.
         let hovered = self.hovered.get() == Some(rect);
         let (left, right, style) = if hovered {
+            // Tint both ends of a high-contrast pair. The final theme pass flips
+            // the pair together on light terminals, independent of ANSI white.
+            let accent = accent_color();
             (
                 " ",
                 " ",
                 style
-                    .fg(Color::White)
-                    .bg(accent_color())
+                    .fg(blend_color(Color::Rgb(255, 255, 255), accent, 0.22))
+                    .bg(blend_color(Color::Rgb(0, 0, 0), accent, 0.30))
                     .add_modifier(ratatui::style::Modifier::BOLD),
             )
         } else {

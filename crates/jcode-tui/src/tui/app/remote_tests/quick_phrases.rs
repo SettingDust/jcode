@@ -163,7 +163,23 @@ fn quick_phrase_hover_highlights_only_the_button_and_clears_on_exit() {
     let hovered = terminal.backend().buffer();
     let highlight = hovered[(1, row)].bg;
     assert_ne!(highlight, original[(1, row)].bg);
-    assert_eq!(highlight, original[(1, row)].fg);
+    assert_ne!(highlight, original[(1, row)].fg);
+    for mode in [
+        jcode_tui_style::ThemeMode::Dark,
+        jcode_tui_style::ThemeMode::Light,
+    ] {
+        let mut display = hovered.clone();
+        jcode_tui_style::adapt_buffer(&mut display, mode);
+        let cell = &display[(1, row)];
+        let rgb = |c| jcode_tui_style::theme::color_to_floats(c, (128., 128., 128.));
+        let (ink, paper) = (rgb(cell.fg), rgb(cell.bg));
+        let (light, dark) = if mode == jcode_tui_style::ThemeMode::Light {
+            (paper, ink)
+        } else {
+            (ink, paper)
+        };
+        assert!(light.0.min(light.1).min(light.2) - dark.0.max(dark.1).max(dark.2) >= 110.);
+    }
     for x in [0, 1, 3, 5] {
         assert_eq!(hovered[(x, row)].bg, highlight);
     }
