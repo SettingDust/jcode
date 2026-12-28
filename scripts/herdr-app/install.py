@@ -92,14 +92,14 @@ def customize_side(text):
 
 
 def worker_spacing(text):
-    if 'const rowHeight = k.jcodeWorker ? 30 : 26;' in text:
+    if '.h(k.jcodeWorker ? 24 : 26)' in text:
         return text
-    text = patch(text, 'return h_flex().id(`helper-${parent}-${k.address}`).h(26)',
-                 '''const rowHeight = k.jcodeWorker ? 30 : 26;
-    return h_flex().id(`helper-${parent}-${k.address}`).h(rowHeight)''')
-    # The branch starts 4px above the row and ends at its vertical center.
-    return patch(text, '.self_start().mt(-4).w(9).h(17)',
-                 '.self_start().mt(-4).w(9).h(rowHeight / 2 + 4)')
+    # Normalize the previous equal-height layout before applying the compact rows.
+    text = text.replace('    const rowHeight = k.jcodeWorker ? 30 : 26;\n', '')
+    text = text.replace('.h(rowHeight).pl(28)', '.h(26).pl(28)').replace('.h(rowHeight / 2 + 4)', '.h(17)')
+    text = patch(text, '.h(26).pl(28).pr(8)',
+                 '.h(k.jcodeWorker ? 24 : 26).pl(k.jcodeWorker ? 8 + 20 * lines.length : 28).pr(8)')
+    return patch(text, '.children(lines.map(line =>', '.children(k.jcodeWorker ? [] : lines.map(line =>')
 
 
 def worker_tree(text):
