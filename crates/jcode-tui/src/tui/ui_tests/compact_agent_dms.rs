@@ -155,9 +155,17 @@ fn consecutive_dms_keep_each_body_on_append_and_edit() {
         text.contains("first note") && text.contains("second note"),
         "{text}"
     );
-    assert_eq!(text.matches(" Agent").count(), 2, "{text}");
+    assert!(text.contains("╭─  DM · 🦊 fox"), "{text}");
+    assert_eq!(text.matches("╭─  DM ·").count(), 2, "{text}");
+    assert!(!text.contains(" Agent"), "{text}");
     let before = after.clone();
     after[2] = dm("cow", "updated note");
+    after.push(DisplayMessage::swarm("Task · sheep", "Check results"));
+    let narrow = assert_dm_rebuild_matches_full(before.clone(), after.clone(), 24);
+    let screen = wrapped_row_texts(&narrow).join("\n");
+    assert_eq!(screen.matches("╭─  DM").count(), 2, "{screen}");
+    assert_eq!(screen.matches(" Agent").count(), 1, "{screen}");
+    assert!(narrow.wrapped_lines.iter().all(|line| line.width() <= 24));
     let body = assert_dm_rebuild_matches_full(before, after, 100);
     let text = wrapped_row_texts(&body).join("\n");
     assert!(

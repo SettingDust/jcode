@@ -3352,7 +3352,6 @@ fn render_background_task_progress_message(
 
 fn swarm_notification_style(title: Option<&str>) -> (&'static str, Color, Color) {
     match title.unwrap_or_default() {
-        t if t.starts_with("DM from ") => ("✉", rgb(120, 180, 255), rgb(214, 232, 255)),
         t if t.starts_with('#') => ("#", rgb(90, 210, 200), rgb(214, 247, 244)),
         t if t.starts_with("Broadcast") => ("📣", rgb(255, 193, 94), rgb(255, 240, 214)),
         t if t.starts_with("Shared context") => ("🧠", rgb(120, 210, 160), rgb(221, 247, 232)),
@@ -3523,7 +3522,7 @@ pub(crate) fn encode_swarm_agent_snapshot(
 /// Stable, theme-aware identity accent shared by every prose delivery from an
 /// agent. Hash the memorable name, not the restart-specific storage ID or the
 /// notification kind, so live, expanded and restored transcripts agree.
-fn swarm_agent_color(sender: &str) -> Color {
+pub(super) fn swarm_agent_color(sender: &str) -> Color {
     use jcode_tui_style::{Role, role_color};
     const ACCENTS: [Role; 7] = [
         Role::Ai,
@@ -3552,9 +3551,7 @@ struct CompactSwarmNotification<'a> {
 
 fn compact_swarm_notification(title: &str) -> Option<CompactSwarmNotification<'_>> {
     let (sender, marker, marker_before_icon, file_activity) =
-        if let Some(sender) = title.strip_prefix("DM from ") {
-            (sender, String::new(), false, false)
-        } else if let Some(sender) = title.strip_prefix("Task · ") {
+        if let Some(sender) = title.strip_prefix("Task · ") {
             (sender, String::new(), false, false)
         } else if let Some((channel, sender)) = title
             .strip_prefix('#')
@@ -3718,6 +3715,31 @@ fn swarm_message_body(content: &str) -> &str {
     }
 }
 
+pub(super) fn dm_sender(msg: &DisplayMessage) -> Option<&str> {
+    let sender = msg.title.as_deref()?.trim().strip_prefix("DM from ")?.trim();
+    (!sender.is_empty()).then(|| crate::id::extract_session_name(sender).unwrap_or(sender))
+}
+
+fn render_direct_message(sender: &str, content: &str, width: u16) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let style = Style::default().fg(swarm_agent_color(sender)).bold();
+    let icon = crate::id::session_icon(sender);
+    // The first line becomes the frame title. Reserve the last border column.
+    let title = Line::from(Span::styled(format!(" DM · {icon} {sender}"), style));
+    let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
+        &title,
+        usize::from(width.saturating_sub(1).max(1)),
+    )];
+    let wrap = centered_wrap_width(width, markdown::center_code_blocks(), 96);
+    lines.extend(markdown::render_markdown_with_width(
+        swarm_message_body(content),
+        Some(wrap),
+    ));
+    lines
+}
+
 fn render_compact_agent_notification(
     title: &str,
     content: &str,
@@ -3732,16 +3754,6 @@ fn render_compact_agent_notification(
         String::new()
     } else {
         format!("{} ", crate::id::session_icon(notification.sender))
-    };
-    let icon = if title.starts_with("DM from ") {
-        let label = format!("DM · {icon}{} → ", notification.sender);
-        if label.width() < max_width {
-            label
-        } else {
-            icon
-        }
-    } else {
-        icon
     };
     let (body, badge) = if notification.file_activity {
         let normalized = jcode_tui_messages::collapse_long_swarm_content(content);
@@ -4005,6 +4017,9 @@ pub(crate) fn render_swarm_message(
 
     let centered = markdown::center_code_blocks();
     let title = msg.title.as_deref().unwrap_or("Swarm").trim();
+    if let Some(sender) = dm_sender(msg) {
+        return render_direct_message(sender, &msg.content, width);
+    }
     if let Some(lines) = render_compact_agent_notification(title, &msg.content, width) {
         return lines;
     }

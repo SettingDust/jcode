@@ -582,7 +582,7 @@ fn test_new_for_remote_restores_display_history_without_retaining_session_transc
 }
 
 #[test]
-fn test_remote_startup_restores_swarm_delivery_as_compact_card() {
+fn test_remote_startup_restores_swarm_delivery_as_dm_card() {
     with_temp_jcode_home(|| {
         let session_id = "session_remote_restore_swarm_delivery";
         let mut session =
@@ -619,7 +619,10 @@ fn test_remote_startup_restores_swarm_delivery_as_compact_card() {
         );
         let lines =
             crate::tui::ui::render_swarm_message(message, 100, crate::config::DiffDisplayMode::Off);
-        assert_eq!(lines.len(), 1, "restored DM must stay collapsed");
+        let title = lines[0].to_string();
+        assert!(title.starts_with(" DM · ") && title.ends_with("hatchling"), "{title}");
+        let rendered = lines[1..].iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+        assert_eq!(rendered.split_whitespace().collect::<Vec<_>>(), body.split_whitespace().collect::<Vec<_>>());
     });
 }
 

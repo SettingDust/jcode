@@ -83,24 +83,12 @@ fn test_render_rounded_box_long_title_keeps_body_width_in_sync() {
 }
 
 #[test]
-fn test_render_direct_message_as_compact_agent_row() {
+fn test_render_direct_message_keeps_sender_out_of_markdown_body() {
     crate::tui::markdown::set_center_code_blocks(false);
-    let msg = DisplayMessage::swarm("DM from fox", "Can you take parser tests?");
-
+    let msg = DisplayMessage::swarm("DM from session_fox_123_abc", "**检查** `parser` tests?");
     let lines = render_swarm_message(&msg, 80, crate::config::DiffDisplayMode::Off);
-    let rendered: Vec<String> = lines.iter().map(extract_line_text).collect();
-
-    assert_eq!(rendered.len(), 1);
-    assert!(rendered[0].starts_with("DM · 🦊 fox → "));
-    assert!(!rendered[0].contains("tok"));
-    assert!(rendered[0].contains("parser tests"));
-    assert!(
-        rendered
-            .iter()
-            .all(|line| !line.contains('│') && !line.contains('✉')),
-        "direct messages should render without rails or type icons: {:?}",
-        rendered
-    );
+    assert_eq!(extract_line_text(&lines[0]), " DM · 🦊 fox");
+    assert_eq!(extract_line_text(&lines[1]), "检查 parser tests?");
 }
 
 #[test]

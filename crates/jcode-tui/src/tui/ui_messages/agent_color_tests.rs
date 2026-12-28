@@ -120,7 +120,6 @@ fn swarm_agent_color_tracks_identity_not_delivery_kind_or_restart() {
     assert_eq!(daisy, swarm_agent_color("session_daisy_456_def"));
     for title in [
         "Swarm · daisy",
-        "DM from daisy",
         "Task · daisy",
         "#release · daisy",
         "Broadcast · daisy",

@@ -403,10 +403,11 @@ pub(super) fn render_message_into(
             let cached =
                 get_cached_message_lines(msg, content_width, diff_mode, render_swarm_message);
             let start = acc.lines.len();
+            let dm = messages::dm_sender(msg);
             let framed = width >= 16
                 && !cached.is_empty()
-                && (!msg.content.contains("[image:") || msg.title.as_deref().is_some_and(|t| t.starts_with("DM from ")));
-            if framed {
+                && (dm.is_some() || !msg.content.contains("[image:"));
+            if framed && dm.is_none() {
                 acc.push_blank();
             }
             for line in cached {
@@ -426,11 +427,11 @@ pub(super) fn render_message_into(
             }
             if framed {
                 acc.push_blank();
-                acc.frames.push((
-                    start..acc.lines.len(),
-                    Style::default().fg(accent_color()),
-                    " Agent",
-                ));
+                let (color, label) = match dm {
+                    Some(sender) => (messages::swarm_agent_color(sender), ""),
+                    None => (accent_color(), " Agent"),
+                };
+                acc.frames.push((start..acc.lines.len(), Style::default().fg(color), label));
             }
         }
         "memory" => {
