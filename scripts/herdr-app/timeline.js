@@ -55,21 +55,38 @@ function acceptanceRows(n){
   if(!rows.length&&n.title!=='待确认')add('成果',n.title);
   return rows;
 }
+// A worker first assigned after delivery belongs in raw history, not in the
+// delivered task count. Preserve earlier assignments and explicit references.
+function deliverySnapshot(feed,goal){
+  const events=feed.nodes.filter(n=>n.objective_id===goal.id);
+  const result=goal.status==='completed'&&events.findLast(n=>n.kind==='result');
+  let tasks=goal.tasks;
+  if(result&&events.some(n=>n.kind==='delegation'&&n.seq>result.seq)){
+    const late=new Set(events.filter(n=>n.kind==='delegation'&&n.seq>result.seq).map(n=>n.source));
+    const known=new Set(events.filter(n=>n.seq<=result.seq||n.kind!=='delegation').flatMap(n=>n.task_ids));
+    tasks=tasks.filter(t=>!t.owner||known.has(t.id)||!late.has(`worker:${t.id}:${t.owner}`));
+  }
+  return {tasks,events};
+}
+
 // Older snapshots replayed a closed plan in a single batch when logging a new goal.
 // Keep the batch in raw events. Any genuine transition or task reference wins.
-function copiedBatch(feed,goal){
-  if(!goal?.tasks?.length||!goal.tasks.every(isDone))return false;
+function visibleTasks(feed,goal){
+  const {tasks,events}=deliverySnapshot(feed,goal);
+  if(!tasks.length||!tasks.every(isDone))return tasks;
   const prior=feed.objectives.slice(0,feed.objectives.indexOf(goal)).findLast(o=>o.tasks?.length);
-  if(!prior||!['completed','cancelled'].includes(prior.status)||prior.tasks.length!==goal.tasks.length||
-    !prior.tasks.every((t,i)=>{
-      const item=goal.tasks[i];
-      return isDone(t)&&t.id&&t.id===item.id&&t.title===item.title&&t.owner===item.owner&&t.phase===item.phase&&t.reason===item.reason;
-    }))return false;
-  const events=feed.nodes.filter(n=>n.objective_id===goal.id);
-  if(events.some(n=>relevant(n)&&n.task_ids.length))return false;
-  const batch=events.filter(n=>!relevant(n));
-  return batch.length===goal.tasks.length&&batch.every((n,i)=>isDone(n)&&n.at===batch[0].at&&
-    n.task_ids.length===1&&n.task_ids[0]===goal.tasks[i].id&&n.title===goal.tasks[i].title);
+  if(!prior||!['completed','cancelled'].includes(prior.status))return tasks;
+  const before=deliverySnapshot(feed,prior).tasks;
+  if(before.length!==tasks.length||!before.every((t,i)=>{
+    const item=tasks[i];
+    return isDone(t)&&t.id&&t.id===item.id&&t.title===item.title&&t.owner===item.owner&&t.phase===item.phase&&t.reason===item.reason;
+  }))return tasks;
+  if(events.some(n=>relevant(n)&&n.task_ids.length))return tasks;
+  const ids=new Set(tasks.map(t=>t.id));
+  const batch=events.filter(n=>!relevant(n)&&n.task_ids.some(id=>ids.has(id)));
+  const copy=batch.length===tasks.length&&batch.every((n,i)=>isDone(n)&&n.at===batch[0].at&&
+    n.task_ids.length===1&&n.task_ids[0]===tasks[i].id&&n.title===tasks[i].title);
+  return copy?[]:tasks;
 }
 export function visibleNodes(feed, objective, task) {
   return feed.nodes.filter(n => n.objective_id === objective && (!task || n.task_ids.includes(task))).reverse();
@@ -116,7 +133,7 @@ export function timeline(panel, data, t, cx,close) {
   const session = data.context?.session;
   catchUp(s,feed);
   const goal = feed.objectives.find(o=>o.id===(s.goal || feed.current));
-  const tasks = copiedBatch(feed,goal)?[]:(goal?.tasks || (data.tasks || []).map((x,i)=>({...x,id:String(i),title:x.content}))).filter(x=>x.status!=='cancelled');
+  const tasks = (goal?.tasks?visibleTasks(feed,goal): (data.tasks || []).map((x,i)=>({...x,id:String(i),title:x.content}))).filter(x=>x.status!=='cancelled');
   if (!tasks.some(x=>x.id===s.task)) s.task=null;
   const allNodes = visibleNodes(feed,goal?.id,s.task);
   const nodes=s.frozen==null?allNodes:allNodes.filter(n=>n.seq<=s.frozen);
