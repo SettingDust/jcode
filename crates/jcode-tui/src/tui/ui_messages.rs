@@ -598,6 +598,21 @@ pub(crate) fn render_system_message(
     if let Some(lines) = render_kv_cache_footer(msg, width) {
         return lines;
     }
+    // Live announcements arrive without the reminder envelope. Restored
+    // messages may still have it. Keep every skill and its description.
+    let body = msg.content.trim();
+    let body = body
+        .strip_prefix("<system-reminder>")
+        .unwrap_or(body)
+        .trim();
+    if body.starts_with("New skills were installed.") {
+        return render_full_system_content(
+            body.strip_suffix("</system-reminder>")
+                .unwrap_or(body)
+                .trim_end(),
+            width,
+        );
+    }
     // Routine notices occupy one row regardless of compact_notifications.
     // Explicit reports and interactive prompts keep their full layout.
     if let Some(lines) = render_single_line_system_notice(msg, width) {
@@ -617,9 +632,13 @@ pub(crate) fn render_system_message(
         return render_connection_system_message(msg, width);
     }
 
+    render_full_system_content(&msg.content, width)
+}
+
+fn render_full_system_content(content: &str, width: u16) -> Vec<Line<'static>> {
     let centered = markdown::center_code_blocks();
     let wrap_width = centered_wrap_width(width.saturating_sub(4), centered, 96);
-    let display_content = normalize_system_content_for_display(&msg.content);
+    let display_content = normalize_system_content_for_display(content);
     // Authored summaries that use markdown (bold/lists/headings/links) render as
     // markdown so they read cleanly. Plain status/help text keeps the original
     // line-oriented plaintext path, which preserves authored indentation and

@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn installed_skills_wrap_without_losing_descriptions() {
+    let body = "New skills were installed. Invoke with `/skillname`:\n- `/pen-design ` - 在 Pen 画布上新建设计、改版、整理图层、精修或审稿。\n- `/demo ` - 第二个技能说明。";
+    for msg in [
+        DisplayMessage::system(body).with_title("Context notification"),
+        DisplayMessage::system(format!("<system-reminder>\n{body}\n</system-reminder>")),
+    ] {
+        for width in [32, 168] {
+            let lines = render_system_message(&msg, width, crate::config::DiffDisplayMode::Off);
+            let text = lines.iter().map(extract_line_text).collect::<String>();
+            assert!(lines.iter().all(|line| line.width() <= width as usize));
+            assert!(
+                text.contains("/pen-design") && text.contains("/demo"),
+                "{text}"
+            );
+            let compact = text.split_whitespace().collect::<String>();
+            assert!(compact.contains("整理图层、精修或审稿。"), "{text}");
+            assert!(compact.ends_with("第二个技能说明。"), "{text}");
+            assert!(!text.contains("system-reminder") && !text.contains('…'));
+        }
+    }
+}
+
+#[test]
 fn single_line_notice_colors_token_cost_by_severity() {
     let msg = DisplayMessage::system("573 new MCP tools available via mcp (agentcard) · ~3.2k tok")
         .with_title("Context notification");
