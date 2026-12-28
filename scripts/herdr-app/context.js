@@ -106,7 +106,8 @@ function arrow(t,icon,hint,id,action) {
 function blockDetails(t,ctx,state,source,item,step) {
   const color=palette[source.id][1];
   const name=itemName(item);
-  const title=h_flex().items_center().gap(7).h(24)
+  const row=()=>h_flex().items_center().gap(8).h(24);
+  const title=row()
     .child(div().h(16).w(3).rounded(1).bg(color))
     .child(text(name,t.foreground,14).font_semibold().min_w(0).flex_1().truncate().id('ctx-name').tooltip(name))
     .child(text(`≈ ${amount(item.tokens)} token`,t.muted,11));
@@ -127,15 +128,15 @@ function blockDetails(t,ctx,state,source,item,step) {
   if(entry.error || !entry.message)return box.child(text(entry.error || '当前范围内没有已保存的可见内容。',t.muted))
     .child(link('刷新','retry',refresh));
   const {index,count,range,previous,next}=entry;
-  const nav=h_flex().items_center().gap(10)
+  const nav=row()
     .child(text(`消息 ${entry.message} · ${index+1}/${count}`,t.muted,11).flex_1().truncate());
   nav.child(link('刷新','refresh',refresh));
-  if(count>1)nav.child(h_flex().items_center().gap(7)
+  if(count>1)nav.child(row().flex_none()
     .child(arrow(t,'‹','较新','newer',index>0 && (cx=>loadEntry(cx,ctx,state,source,item,index-1,range))))
     .child(arrow(t,'›','较早','older',index+1<count && (cx=>loadEntry(cx,ctx,state,source,item,index+1,range)))));
   box.child(nav).child(rule(t));
   if(next || previous.length) {
-    const pages=h_flex().items_center().gap(12).child(text(`第 ${previous.length+1} 段`,t.muted,11).flex_1());
+    const pages=row().child(text(`第 ${previous.length+1} 段`,t.muted,11).flex_1());
     if(previous.length)pages.child(link('上一段','prev',cx=>loadEntry(cx,ctx,state,source,item,index,range,previous.at(-1),previous.slice(0,-1))));
     if(next)pages.child(link('下一段','next',cx=>loadEntry(cx,ctx,state,source,item,index,range,next,[...previous,entry.offset||0])));
     box.child(pages);
@@ -145,7 +146,7 @@ function blockDetails(t,ctx,state,source,item,step) {
 
 function summary(t, item, ctx, state) {
   const color=palette.summary[1];
-  const box=v_flex().flex_none().gap(9).pt(12);
+  const box=v_flex().flex_none().gap(8).pt(10);
   const link=(label,id,fn)=>button(text(label,color).hover(e=>e.text_color(t.foreground)),id,fn);
   function read(cx,offset=0) {
     const page={loading:true,ref:item.ref};
@@ -165,7 +166,7 @@ function summary(t, item, ctx, state) {
   }
   const page=state.page?.ref===item.ref ? state.page : null;
   const ref=/^\d+:\d+$/.test(item.ref) && /^session_[\w-]+$/.test(ctx.session);
-  const title=h_flex().items_center().gap(8).h(22)
+  const title=h_flex().items_center().gap(8).h(24)
     .child(div().h(16).w(3).rounded(1).bg(color))
     .child(text(itemName(item),t.foreground,14).font_semibold().flex_1().min_w(0).truncate());
   const range=`消息 ${item.label}`;
@@ -184,7 +185,7 @@ function summary(t, item, ctx, state) {
   if(item.originalTokens>0){
     const ratio=item.tokens/item.originalTokens;
     box.child(pair(text(`原文 ${amount(item.originalTokens)}  →  摘要 ${amount(item.tokens)}`,t.muted),
-      text(ratio<=1 ? `节省 ${pct(1-ratio)}` : `增加 ${pct(ratio-1)}`,color)).mt(10))
+      text(ratio<=1 ? `节省 ${pct(1-ratio)}` : `增加 ${pct(ratio-1)}`,color)))
       .child(div().h(3).bg(t.border).child(div().h_full().w(pct(Math.min(1,ratio))).bg(color)));
   }
   return box;
@@ -244,7 +245,7 @@ function tile(t,rect,color,on,history,height) {
     cell.items_center().justify_center().child(text(value,number,10));
   }
   return div().absolute().left(pct(x,5)).top(pct(y,5)).w(pct(w,5)).h(pct(h,5))
-    .p(width<32||size<32?1:2).child(cell)
+    .p(2).child(cell)
     .tooltip(`${title.slice(0,80)} · ${item.tokens} token${note?' · '+note:''}`);
 }
 
