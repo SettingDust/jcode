@@ -175,3 +175,17 @@ test('multi-phase focus survives folding and clearing restores all events',async
   await click('taskb');assert.ok(texts.includes('other')&&!texts.includes('linked'));
   await click('taskb');assert.ok(texts.includes('other')&&texts.includes('linked'));
 });
+
+test('review keeps stale worker snapshots in raw history and shows the submitted evidence',async()=>{
+  const {feed,render,click,texts,state}=fixture();
+  feed.objectives[0].status='needs_review';
+  Object.assign(feed.nodes[1],{kind:'delegation',title:'旧委派',status:'pending',task_ids:['retired']});
+  Object.assign(feed.nodes[2],{kind:'result',title:'已提交',verification:'待手测',metric:'12 项通过'});
+  render();
+  assert.ok(texts.includes('待确认')&&texts.includes('待手测')&&texts.includes('12 项通过'));
+  assert.ok(!texts.includes('旧委派')&&!texts.includes('构建'));
+  await click('review-tasks');assert.ok(texts.includes('构建'));
+  await click('review-tasks');await click('outcome');assert.equal(state.proof,true);
+  await click('back');await click('raw-events');assert.ok(texts.includes('旧委派'));
+  await click('raw-events');assert.ok(!texts.includes('旧委派'));
+});
