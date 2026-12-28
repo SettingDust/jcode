@@ -26,6 +26,7 @@ pub(super) struct Panels {
     documents: Arc<AtomicBool>,
     sender: Option<SyncSender<Option<PanelUpdate>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    live: tree::Live,
     tree_commands: Option<std::sync::mpsc::Receiver<Value>>,
     checked: Option<Instant>,
     session: String,
@@ -103,6 +104,7 @@ impl Panels {
         self.tree_commands = Some(inbox);
         let enabled = self.enabled.clone();
         let documents = self.documents.clone();
+        let watching = self.live.watching.clone();
         let thread = std::thread::Builder::new()
             .name("herdr-panels".into())
             .spawn(move || {
@@ -113,6 +115,8 @@ impl Panels {
                 let marker = directory.join("enabled");
                 let path = directory.join(format!("{id}.json"));
                 let mut previous = Vec::new();
+                let mut watch =
+                    tree::Watch::new(directory.join(format!("{id}.tree-watch.json")), watching);
                 let mut tree = tree::Bridge::new(&directory, &id, commands);
                 let mut history = HistoryParts::default();
                 let mut composition = context::Composition::default();
@@ -124,8 +128,10 @@ impl Panels {
                         cleanup(&path, &mut previous);
                         docs.clear();
                         tree.clear();
+                        watch.clear();
                         history = HistoryParts::default();
                     } else if let Some((mut value, projection, pages, snapshot)) = snapshot {
+                        watch.sync(&mut value);
                         tree.sync(&mut value, snapshot.as_deref());
                         docs.attach(&mut value, pages);
                         composition.attach(&mut value, projection);
@@ -165,6 +171,7 @@ impl Panels {
             self.close();
             self.panel_action = None;
             self.session = session.to_owned();
+            self.live.reset();
         }
         if let Some(tx) = &self.sender {
             let snapshot = self.enabled().then(|| {
@@ -179,6 +186,7 @@ impl Panels {
                     .as_ref()
                     .filter(|t| t["session"] == session)
                     .cloned();
+                self.live.capture(app, session, &mut data);
                 let projection = context::Projection::capture(app, session, &mut data);
                 (
                     data,

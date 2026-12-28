@@ -14,6 +14,8 @@ Jcode 通过 `hc` 将可见 Worker 注册为主会话的子终端。Worker 完�
 - `Timeline` 和 `Context` 标签与 `Files`、`Changes` 并列。默认按 `Alt+X` 切换 Timeline，按 `Alt+M` 切换右栏。
 - 点击加号可选择 Jcode。标签页和 Agents 列表显示动物图标和任务名，暂无任务名时显示「新会话」。
 
+已有布局可运行 `python scripts/herdr-app/install.py --update-tree` 更新会话树。配合新版 Jcode，在空输入框双按 Esc 或输入 `/tree` 打开右栏。回复期间「实时 · 只读」显示本轮最近 128 个事件的预览，每条最多取前 180 个字符，约每秒更新一次。回复结束后自动切回正式记录，才可回溯、切换或删除分支。上滚、选中历史事件或搜索时暂停跟随，退出搜索后点击「定位当前」可恢复。关闭或切走后停止续约，客户端在 7 秒内停止生成实时预览。事件摘录和分片保存在本机 `~/.jcode/herdr-panels/`。
+
 已有 `jcode` 布局可运行 `python scripts/herdr-app/install.py --update-documents` 添加「文档」页签，并使用支持此功能的 Jcode 客户端。`panel` 和 `side_panel` 打开的 Markdown 会显示在 Herdr 右栏。点击标题可切换文档，文档聚焦时按 `Alt+M` 可开关该页签。普通内容更新会保留手选页，也不会重新打开已关闭的右栏。
 
 客户端运行时，文档标题和正文写入本机 `~/.jcode/herdr-panels/<终端编号>.documents.json`。删除 `~/.jcode/herdr-panels/documents` 可恢复终端内查看。PDF、交互式终端页面、SSH 会话和快照超过 Herdr 1 MiB 上限的文档仍在终端中显示。
