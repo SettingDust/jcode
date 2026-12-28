@@ -180,6 +180,18 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             "◉" | "!" | "─" => color,
             _ => Color::Reset,
         };
+        let mark = if mark == "×"
+            && (label.starts_with("阶段 ")
+                || label.starts_with("› 阶段 ")
+                || label.starts_with("⌄ 阶段 ")
+                || label.starts_with("━━")
+                || label.starts_with("──")
+                || label.starts_with("╺━"))
+        {
+            " "
+        } else {
+            mark
+        };
         let prefix = if mark.is_empty() {
             String::new()
         } else {
@@ -283,15 +295,21 @@ pub(super) fn draw(
         expanded,
         follow,
     } = header;
+    // The host paints its dismiss button over the right edge after the rail.
+    let title_width = super::super::side_panel_dismiss_area(area)
+        .map_or(area.width, |close| close.x.saturating_sub(area.x))
+        .saturating_sub(1) as usize;
     let title_line = columns(
         Line::from(format!(" {session}")),
         match view {
-            TimelineView::Live => "Timeline  \u{ebf0} R 报告",
+            TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 报告",
+            TimelineView::Live if title_width >= 30 => "Timeline R 报告",
+            TimelineView::Live => "R 报告",
             TimelineView::Reports => "‹ 定时报告",
             TimelineView::Discussion => "‹ 节点讨论",
         },
         accent_color(),
-        (area.width as usize).saturating_sub(4),
+        title_width,
     );
     let Some(mut body) = super::super::draw_right_rail_chrome(
         frame,

@@ -648,6 +648,8 @@ impl Browser {
             "时间线 · 已交付\tV 原始记录".into()
         } else if delivered {
             "时间线 · 已完成\tV 原始记录".into()
+        } else if goal.status == "needs_review" {
+            "时间线 · 待确认".into()
         } else if let Some(k) = linked {
             format!("时间线 · {}", line(&tasks[k].title))
         } else if parallel {
