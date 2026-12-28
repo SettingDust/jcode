@@ -84,6 +84,7 @@ impl TaskStatusFile {
 }
 
 /// Manages background task execution
+#[derive(Clone)]
 pub struct BackgroundTaskManager {
     tasks: Arc<RwLock<HashMap<String, RunningTask>>>,
     /// Serializes status updates, including completion and delivery flag capture,

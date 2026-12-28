@@ -139,19 +139,37 @@ fn departed_key(swarm: &str, target: &str) -> String {
     request_key("departed", swarm, &[target.to_owned()])
 }
 
-pub(super) fn record_departure(swarm: &str, target: &str, name: Option<&str>, status: &str) {
+pub(super) fn record_departure(
+    swarm: &str,
+    target: &str,
+    name: Option<&str>,
+    status: &str,
+    report: Option<&str>,
+) {
     save_json_state(
         DEPARTED_DIR,
         &departed_key(swarm, target),
-        &(swarm, target, name, status),
+        &(swarm, target, name, status, report),
         "member departure",
     );
 }
 
-pub(super) fn departure(swarm: &str, target: &str) -> Option<(Option<String>, String)> {
-    let (s, id, name, status): (String, String, Option<String>, String) =
+#[derive(serde::Deserialize)]
+struct Departure(
+    String,
+    String,
+    Option<String>,
+    String,
+    #[serde(default)] Option<String>,
+);
+
+pub(super) fn departure(
+    swarm: &str,
+    target: &str,
+) -> Option<(Option<String>, String, Option<String>)> {
+    let Departure(s, id, name, status, report) =
         load_json_state(DEPARTED_DIR, &departed_key(swarm, target), |_| false)?;
-    (s == swarm && id == target).then_some((name, status))
+    (s == swarm && id == target).then_some((name, status, report))
 }
 
 pub(super) fn clear_departure(swarm: &str, target: &str) {

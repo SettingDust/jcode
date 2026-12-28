@@ -153,6 +153,22 @@ impl Shell {
         hc(&["send", &self.address, "--", text]).await?;
         Ok(())
     }
+    async fn retire_if_idle(&self) -> Result<()> {
+        let dir = root()?;
+        if !dir.join(format!("{}.done", self.task)).try_exists()? {
+            return Ok(());
+        }
+        // A focused manual viewer can still hold its lease while Herdr
+        // processes pane.close. A completed command no longer accepts input.
+        // Serialize with the next run using the slot lock, not the viewer.
+        let slot = std::fs::read_to_string(dir.join(format!("{}.retire", self.task)))?;
+        let slot = Uuid::parse_str(&slot)?;
+        let _guard = lock(&dir.join(format!("{slot}.lock")))?;
+        if Self::latest(&self.task)?.task == self.task && self.live().await? {
+            hc(&["kill", &self.address]).await?;
+        }
+        Ok(())
+    }
     pub(super) async fn stop(&self) -> Result<()> {
         let _guard = self.writer()?;
         ensure!(
@@ -227,7 +243,61 @@ fn excerpt(screen: &str, id: &str, done: bool) -> Option<String> {
     Some(body.to_owned())
 }
 
+fn session_slots(dir: &Path, session: &str) -> PathBuf {
+    dir.join(Uuid::new_v5(&Uuid::NAMESPACE_OID, session.as_bytes()).to_string())
+}
+
 impl BackgroundTaskManager {
+    // A worker may have used several working directories. Only retire its
+    // latest command in each slot. A resumed session can acquire a new slot.
+    pub async fn retire_worker_terminals(&self, session: &str) -> Result<()> {
+        let dir = root()?;
+        let slots = session_slots(&dir, session);
+        if !slots.try_exists()? {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(slots)? {
+            let path = entry?.path();
+            // Atomic session storage also keeps the preceding value as .bak.
+            // Only the canonical UUID file names the current assignment.
+            let Some(slot) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !Uuid::parse_str(slot).is_ok_and(|id| id.to_string() == slot) {
+                continue;
+            }
+            let Ok(id) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if !self.owned_by(session, &id).await {
+                continue;
+            }
+            let shell = Shell::record(&id)?;
+            // Never recycle a retiring shell for a new assignment. A running
+            // command keeps its host until the final screen is persisted.
+            crate::storage::write_text_secret(&dir.join(format!("{id}.retire")), slot)?;
+            if let Some(status) = self.status(&id).await {
+                if status.status == BackgroundTaskStatus::Running {
+                    // Detached tasks have no in-process child waiter. Keep polling
+                    // even if the worker has gone and nobody requests its output.
+                    let manager = self.clone();
+                    tokio::spawn(async move {
+                        while let Some(result) =
+                            manager.wait(&id, Duration::from_secs(3600), false).await
+                        {
+                            if result.task.status != BackgroundTaskStatus::Running {
+                                break;
+                            }
+                        }
+                    });
+                } else {
+                    shell.retire_if_idle().await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn terminal_for(&self, session: &str, id: &str) -> Result<Shell> {
         ensure!(self.owned_by(session, id).await, "No such session task");
         let status = self.status(id).await.context("Missing task")?;
@@ -273,7 +343,7 @@ impl BackgroundTaskManager {
                         "Terminal busy, wait for task {last}"
                     );
                 }
-                if shell.live().await? {
+                if !dir.join(format!("{last}.retire")).exists() && shell.live().await? {
                     let receipt = std::fs::read_to_string(dir.join(format!("{last}.done")))
                         .context("Previous command outcome unknown. Do not resubmit")?;
                     shell.cwd = PathBuf::from(
@@ -303,6 +373,9 @@ impl BackgroundTaskManager {
         };
         crate::storage::write_json_secret(&dir.join(format!("{id}.shell")), &shell)?;
         crate::storage::write_text_secret(&path, &id)?;
+        let slots = session_slots(&dir, session);
+        std::fs::create_dir_all(&slots)?;
+        crate::storage::write_text_secret(&slots.join(slot.to_string()), &id)?;
         crate::storage::write_text_secret(&dir.join(format!("{}.latest", shell.token)), &id)?;
         self.register_detached_task(
             &info,
@@ -404,6 +477,11 @@ impl BackgroundTaskManager {
         push_task_event(&mut state, event);
         Self::replace_status_file(path, &state).await?;
         state.publish_completion(file, state.completion_preview(output));
+        if dir.join(format!("{id}.retire")).exists()
+            && let Err(e) = shell.retire_if_idle().await
+        {
+            crate::logging::warn(&format!("Retire worker terminal {id}: {e}"));
+        }
         Ok(state)
     }
 }
@@ -417,6 +495,70 @@ mod tests {
         assert_eq!(excerpt(screen, "17", true).unwrap(), "中文\n");
         assert_eq!(excerpt(screen, "18", true), None);
         assert_eq!(excerpt("JC_BEGIN_17\nworking", "17", true), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local hc, pwsh and disposable JCODE_HOME"]
+    async fn worker_exit_preserves_running_command_until_output_saved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let m = BackgroundTaskManager::with_output_dir(dir.path().to_owned());
+        let sid = Uuid::new_v4().to_string();
+        let (shell, _) = m
+            .start_terminal(
+                &sid,
+                "a",
+                dir.path(),
+                "$x=Read-Host 'continue'; Write-Output ('saved-'+$x)",
+                "worker".into(),
+                |_| Ok(()),
+            )
+            .await?;
+        m.retire_worker_terminals(&sid).await?;
+        assert!(shell.live().await?);
+        shell.input("42").await?;
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while shell.live().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await?;
+        assert_eq!(
+            m.wait(&shell.task, Duration::from_secs(12), false)
+                .await
+                .unwrap()
+                .task
+                .exit_code,
+            Some(0)
+        );
+        assert!(m.output(&shell.task).await.unwrap().contains("saved-42"));
+        assert!(!shell.live().await?);
+        let (idle, created) = m
+            .start_terminal(
+                &sid,
+                "b",
+                dir.path(),
+                "cmd /c exit 7",
+                "fail".into(),
+                |_| Ok(()),
+            )
+            .await?;
+        assert!(created);
+        assert_eq!(
+            m.wait(&idle.task, Duration::from_secs(12), false)
+                .await
+                .unwrap()
+                .task
+                .exit_code,
+            Some(7)
+        );
+        m.retire_worker_terminals("another").await?;
+        assert!(idle.live().await?);
+        m.retire_worker_terminals(&sid).await?;
+        assert!(!idle.live().await?);
+        for shell in [shell, idle] {
+            let _ = hc(&["rm", &shell.address]).await;
+        }
+        Ok(())
     }
 
     #[tokio::test]

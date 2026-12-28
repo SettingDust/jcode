@@ -992,6 +992,9 @@ pub(super) async fn handle_comm_stop(
     let (removed_swarm_id, removed_name) = {
         let mut members = swarm_members.write().await;
         if let Some(member) = members.remove(&target_session) {
+            if member.role != "coordinator" && member.report_back_to_session_id.is_some() {
+                super::swarm::release_worker_resources(&target_session);
+            }
             if let Some(swarm) = &member.swarm_id {
                 super::swarm_mutation_state::record_explicit_stop(
                     swarm,

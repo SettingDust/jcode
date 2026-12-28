@@ -358,6 +358,28 @@ pub(super) async fn cleanup_client_connection(
     }
 
     {
+        // A worker pane closing after its report is not a cancellation. Preserve
+        // that result for owners that await after the client disconnects.
+        let finished = swarm_members
+            .read()
+            .await
+            .get(client_session_id)
+            .and_then(|member| {
+                (member.report_back_to_session_id.is_some()
+                    && member.role != "coordinator"
+                    && matches!(
+                        member.status.as_str(),
+                        "ready" | "completed" | "done" | "failed"
+                    )
+                    && (member.latest_completion_report.is_some()
+                        || member.runtime.elapsed_secs.is_some()))
+                .then(|| {
+                    (
+                        member.status.clone(),
+                        member.latest_completion_report.clone(),
+                    )
+                })
+            });
         let (status, detail) = match disposition {
             DisconnectDisposition::Closed => ("stopped", Some("disconnected".to_string())),
             DisconnectDisposition::Crashed => {
@@ -404,7 +426,8 @@ pub(super) async fn cleanup_client_connection(
                     swarm_id,
                     client_session_id,
                     removed_name.as_deref(),
-                    status,
+                    finished.as_ref().map_or(status, |(s, _)| s.as_str()),
+                    finished.as_ref().and_then(|(_, report)| report.as_deref()),
                 );
             }
             record_swarm_event(

@@ -1184,3 +1184,57 @@ async fn swarm_task_label_redacts_credentials() {
     assert!(!label.contains("abcd1234efgh"), "{label}");
     assert!(label.contains("fix the build"), "{label}");
 }
+
+#[test]
+fn worker_cleanup_only_on_finished_transitions() {
+    for status in [
+        "ready",
+        "done",
+        "completed",
+        "failed",
+        "stopped",
+        "cancelled",
+        "crashed",
+        "closed",
+    ] {
+        assert!(super::finished_worker("running", status, None), "{status}");
+    }
+    for (previous, status) in [
+        ("spawned", "ready"),
+        ("ready", "ready"),
+        ("running", "waiting"),
+        ("running", "queued"),
+        ("streaming", "thinking"),
+    ] {
+        assert!(!super::finished_worker(previous, status, None));
+    }
+    assert!(!super::finished_worker(
+        "running",
+        "stopped",
+        Some("server reload in progress")
+    ));
+}
+
+#[test]
+fn departed_worker_preserves_report_for_late_await() {
+    let _guard = crate::storage::lock_test_env();
+    let id = crate::id::new_id("session");
+    let state = super::super::swarm_mutation_state::record_departure;
+    state(
+        "cleanup-test",
+        &id,
+        Some("worker"),
+        "failed",
+        Some("failure details"),
+    );
+    let result = super::super::swarm_mutation_state::departure("cleanup-test", &id);
+    super::super::swarm_mutation_state::clear_departure("cleanup-test", &id);
+    assert_eq!(
+        result,
+        Some((
+            Some("worker".into()),
+            "failed".into(),
+            Some("failure details".into())
+        ))
+    );
+}

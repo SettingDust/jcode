@@ -121,11 +121,20 @@ impl Tool for Terminal {
                     let session = sid.clone();
                     let address = shell.address.clone();
                     let task = shell.task.clone();
+                    let tracked = crate::terminal_launch::worker_viewer(&session);
                     tokio::task::spawn_blocking(move || {
-                        let owner = crate::session::Session::load_startup_stub(&session)
-                            .ok()
-                            .and_then(|s| s.parent_id)
-                            .unwrap_or(session);
+                        let (owner, worker) = match tracked {
+                            Some((owner, worker)) => (owner, Some(worker)),
+                            None => {
+                                let parent = crate::session::Session::load_startup_stub(&session)
+                                    .ok()
+                                    .and_then(|s| s.parent_id);
+                                let worker = parent
+                                    .as_ref()
+                                    .map(|_| crate::terminal_launch::track_worker_pane(&session));
+                                (parent.unwrap_or(session), worker)
+                            }
+                        };
                         if let Err(e) = crate::terminal_launch::open_herdr_terminal(
                             &env,
                             &owner,
@@ -133,6 +142,7 @@ impl Tool for Terminal {
                             &address,
                             &task,
                             layout == PtyLayout::Separate,
+                            worker,
                         ) {
                             crate::logging::warn(&format!(
                                 "Could not display Herdr terminal {address}: {e}"
@@ -229,6 +239,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires hc, pwsh, isolated temp dir and terminal.pty.enabled"]
     async fn registry_round_trip() -> Result<()> {
+        // The PowerShell driver lives under JCODE_HOME for the whole run.
+        let _guard = crate::storage::lock_test_env();
         let registry = Registry::empty();
         registry
             .register("terminal".into(), std::sync::Arc::new(Terminal))

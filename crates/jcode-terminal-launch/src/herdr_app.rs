@@ -99,14 +99,20 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
         .iter()
         .find(|(k, v)| k == "JCODE_SPAWN_COORDINATOR_SESSION_ID" && !v.is_empty())
         .context("Missing coordinator")?;
-    open(
-        env,
-        cwd,
-        title(&coordinator.1),
-        argv::worker_argv(command, cwd),
-    )
-    .map(|_| true)
+    let name = title(&coordinator.1);
+    let worker = command.session_id.as_deref().map(track_worker_pane);
+    if let Some(handle) = &worker {
+        handle.set_owner(&coordinator.1);
+    }
+    let address = open(env, cwd, name.clone(), argv::worker_argv(command, cwd))?;
+    if let Some(handle) = worker {
+        handle.opened(env, name, address);
+    }
+    Ok(true)
 }
+
+mod cleanup;
+pub use cleanup::{WorkerPane, close_worker_panes, track_worker_pane, worker_viewer};
 
 fn viewer_title(coordinator: &str, separate: bool) -> String {
     let name = title(coordinator);
@@ -125,6 +131,7 @@ pub fn open_herdr_terminal(
     terminal: &str,
     task: &str,
     separate: bool,
+    worker: Option<WorkerPane>,
 ) -> Result<String> {
     ensure!(
         terminal
@@ -137,17 +144,21 @@ pub fn open_herdr_terminal(
         "Invalid task"
     );
     let name = viewer_title(coordinator, separate);
-    open(
+    let address = open(
         env,
         cwd,
-        name,
+        name.clone(),
         vec![
             std::env::current_exe()?.to_string_lossy().into_owned(),
             "__pty-view".into(),
             task.into(),
             std::env::var("JCODE_HOME").unwrap_or_default(),
         ],
-    )
+    )?;
+    if let Some(worker) = worker {
+        worker.opened(env, name, address.clone());
+    }
+    Ok(address)
 }
 
 fn open(env: &[(String, String)], cwd: &Path, name: String, argv: Vec<String>) -> Result<String> {
@@ -217,7 +228,7 @@ mod tests {
         assert_eq!(viewer_title("session_foo_123_abcdef123456", false), a);
         let separate = viewer_title("session_foo_123_abcdef123456", true);
         assert!(separate.starts_with("Terminals · foo · "));
-        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", "", true).is_err());
+        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", "", true, None).is_err());
         let tabs = json!([{"name":"main","terminals":[{"terminal":"t1"}]},{"name":a,"terminals":[{"terminal":"t2","pane":"p2"}]}]);
         assert_eq!(request(tabs.clone(), &separate).unwrap().0, "tab.new");
         let (action, args) = request(tabs.clone(), &b).unwrap();

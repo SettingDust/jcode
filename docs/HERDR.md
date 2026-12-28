@@ -8,6 +8,8 @@ Launch `jcode` in an App terminal. Jcode reports status through OSC 7501 so the 
 
 In Herdr App, the first visible worker opens a background `Workers · <session name> · <ID suffix>` tab in the parent session’s space. Further workers from that session split the same tab, first side by side and then into rows. Other sessions get separate tabs, even in the same project. Keep the generated tab name so Jcode can find it. Explicit headless mode opens no tab.
 
+When a spawned worker finishes, fails, crashes, or is stopped, Jcode closes its pane and its terminal viewers even when focused. Herdr removes the tab when the last pane closes. Waiting for input keeps the worker open. Results still go to the coordinator. On Windows, idle worker shells exit immediately. Running PTY commands keep their hosts until Jcode saves the output and exit status.
+
 From the repository root, run `python scripts/herdr-app/install.py` to copy the `main` layout to `jcode`. Select `jcode` to use the panels. Switch back to `main` to restore the original layout.
 
 - Toggle the floating cards with the top-right button. Use `/workers on` to open the subagent list and `/workers off` to collapse it. Click Changes or the context card to open the matching tab. The chevrons collapse individual lists. Hover over a card header to reveal its drag handle and pin. Drag the handle to move the frameless group. Pin a card to move it independently, then unpin it to return it to the group. Herdr remembers each list’s collapsed state and the positions of the group and pinned cards. The context card stays expanded and shows the session cache hit rate beside the database icon. It divides total cache reads by total prompt tokens across requests with cache data.

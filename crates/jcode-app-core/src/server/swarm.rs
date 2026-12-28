@@ -227,6 +227,36 @@ pub(super) fn member_in_status_broadcast(member: &SwarmMember, retention: Durati
     !member_status_is_terminal(&member.status) || member.last_status_change.elapsed() < retention
 }
 
+fn finished_worker(previous: &str, status: &str, detail: Option<&str>) -> bool {
+    previous != status
+        && detail != Some("server reload in progress")
+        && (member_status_is_terminal(status)
+            || matches!(status, "cancelled" | "canceled")
+            || (status == "ready"
+                && matches!(
+                    previous,
+                    "running" | "streaming" | "thinking" | "running_stale"
+                )))
+}
+
+pub(super) fn release_worker_resources(session: &str) {
+    crate::terminal_launch::close_worker_panes(session);
+    #[cfg(windows)]
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let session = session.to_owned();
+        runtime.spawn(async move {
+            if let Err(e) = crate::background::global()
+                .retire_worker_terminals(&session)
+                .await
+            {
+                crate::logging::warn(&format!(
+                    "Could not retire worker terminals for {session}: {e}"
+                ));
+            }
+        });
+    }
+}
+
 /// Terminal members are historical records, not live agents. They remain
 /// visible temporarily for reports and diagnostics but must not consume the
 /// runaway-prevention spawn budget.
@@ -1619,6 +1649,7 @@ pub(super) async fn update_member_status_with_report_tldr(
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) {
     let completion_report = normalize_completion_report(completion_report);
+    let mut release = false;
     let detail_present = detail.is_some();
     let (
         swarm_id,
@@ -1669,6 +1700,11 @@ pub(super) async fn update_member_status_with_report_tldr(
             let name = member.friendly_name.clone();
             let is_headless = member.is_headless;
             let report_back_to_session_id = member.report_back_to_session_id.clone();
+            release = member.role != "coordinator"
+                && report_back_to_session_id
+                    .as_deref()
+                    .is_some_and(|owner| owner != session_id)
+                && finished_worker(&previous_status, status, detail.as_deref());
             member.status = status.to_string();
             member.detail = detail;
             // Clear any live output tail when the worker reaches a terminal or
@@ -1823,6 +1859,16 @@ pub(super) async fn update_member_status_with_report_tldr(
             }
         }
     }
+    // Publish the result before closing the connection that produced it.
+    if release
+        && swarm_members
+            .read()
+            .await
+            .get(session_id)
+            .is_some_and(|m| m.status == status)
+    {
+        release_worker_resources(session_id);
+    }
 }
 
 /// Inline workers have no entry in the server's live-session map. Clean their
@@ -1831,6 +1877,7 @@ struct InlineWorkerEnv(String);
 
 impl Drop for InlineWorkerEnv {
     fn drop(&mut self) {
+        release_worker_resources(&self.0);
         crate::session_env::remove_session_env(&self.0);
     }
 }

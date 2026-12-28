@@ -1,10 +1,11 @@
 use anyhow::{Result, bail};
 pub use jcode_terminal_launch::{
     HerdrRunUnconfirmed, RUNTIME_ENV_VARS, SpawnAttempt, TerminalCommand,
-    apply_client_terminal_env, apply_runtime_env, build_hook_spawn_command,
+    apply_client_terminal_env, apply_runtime_env, build_hook_spawn_command, close_worker_panes,
     detected_resume_terminal, expand_home, is_herdr_client, is_herdr_worker_client,
     open_herdr_terminal, parse_hook_command, resume_terminal_candidates, sh_escape, shell_command,
     snapshot_client_terminal_env, spawn_command_in_new_terminal_with, spawn_herdr,
+    track_worker_pane, worker_viewer,
 };
 use std::path::Path;
 

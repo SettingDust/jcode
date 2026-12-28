@@ -229,7 +229,7 @@ fn push_unique_terminal(candidates: &mut Vec<String>, term: impl Into<String>) {
 
 mod herdr;
 mod herdr_app;
-pub use herdr_app::open_herdr_terminal;
+pub use herdr_app::{WorkerPane, close_worker_panes, open_herdr_terminal, track_worker_pane, worker_viewer};
 
 /// Only worker launches support Herdr App. Other launches retain the TUI detection rules.
 pub fn is_herdr_worker_client(env: &[(String, String)]) -> bool {
