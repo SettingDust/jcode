@@ -35,6 +35,7 @@ function element() {
 }
 
 function harness(zoom = 1, activePanel = null) {
+  const panel = { id: 'panel', hidden: !activePanel, size: { px: 368 }, children: [{id: 'panel-body', active: activePanel}] };
   const state = new Map();
   const windows = new Map();
   const calls = [];
@@ -53,7 +54,7 @@ function harness(zoom = 1, activePanel = null) {
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
-      layout: () => ({ children: [{ id: 'panel', size: { px: 368 }, children: [{id: 'panel-body', active: activePanel}] }] }),
+      layout: () => ({ children: [panel] }),
       current: () => agent, snapshot: async () => data,
       shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
       run: (action, args) => calls.push([action, { ...args }]),
@@ -119,7 +120,7 @@ function harness(zoom = 1, activePanel = null) {
     };
   }
   return {
-    windows, calls, mount,
+    windows, calls, mount, panel,
     select(address) { agent = { address }; },
     disconnect() { agent = null; },
     update(fields) { data = { ...data, ...fields }; },
@@ -344,4 +345,49 @@ test('closing the last document or using Alt+M hides only the active Documents t
   await stack.tick();
   assert.equal(h.calls.at(-1)[0], 'layout.hide');
   assert.equal(h.calls.length, 2);
+});
+
+for (const zoom of [1, 2]) {
+  test(`sidebar resize preserves dragged stack and pinned positions at ${zoom}x`, async () => {
+    const app = harness(zoom);
+    const { host, stack } = await app.start();
+    const right = 1440 / zoom - 234;
+    stack.drag({ x: right * zoom, y: 120 * zoom, width: 224 * zoom, height: 200 * zoom });
+    stack.hover('header-agents', true);
+    stack.click('pin-agents');
+    await host.tick();
+    const [original, pinned] = app.windows.values();
+    const single = await app.mount(pinned);
+    single.drag({ x: 70 * zoom, y: 100 * zoom, width: 224 * zoom, height: 100 * zoom });
+    await host.tick();
+    assert.ok(app.windows.has(original.id));
+    for (const width of [250, 368, 200, 0]) {
+      app.panel.hidden = !width;
+      app.panel.size.px = width;
+      await host.tick();
+      assert.equal(app.windows.size, 2);
+      assert.ok(app.windows.has(pinned.id));
+      const current = [...app.windows.values()].find(w => !w.props.card);
+      assert.equal(current.at.x / zoom + 28, right - width);
+      assert.equal(current.at.y / zoom + 28, 120);
+      await host.tick();
+      assert.ok(app.windows.has(current.id));
+    }
+  });
+}
+
+test('default stack follows sidebar without replaying a recent toggle', async () => {
+  const app = harness();
+  app.update({ panel: ['panel', Date.now()] });
+  const { host } = await app.start();
+  const [original] = app.windows.values();
+  app.panel.hidden = false;
+  await host.tick();
+  const [moved] = app.windows.values();
+  assert.equal(moved.at.x, original.at.x - 368);
+  await app.mount(moved);
+  assert.equal(app.calls.length, 1);
+  app.panel.hidden = true;
+  await host.tick();
+  assert.equal([...app.windows.values()][0].at.x, original.at.x);
 });

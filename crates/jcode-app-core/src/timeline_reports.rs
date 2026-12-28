@@ -323,7 +323,7 @@ impl State {
                 "waiting" => "等待中",
                 _ => "",
             };
-            let text = [n.title.as_str(), status, n.detail.as_str(), goal]
+            let text = [n.title.as_str(), status, n.description().as_str(), goal]
                 .into_iter()
                 .filter(|x| !x.is_empty())
                 .collect::<Vec<_>>()

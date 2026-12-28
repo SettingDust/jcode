@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
 function fixture(){
-  const calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
+  const timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
   function element(){
     let id;
@@ -30,10 +30,10 @@ function fixture(){
   const feed={current:'g',objectives:[{id:'g',title:'目标',tasks:[{id:'a',title:'构建',status:'completed'}]},{id:'old',title:'旧目标',tasks:[]}],
     nodes:['old','other','linked'].map((id,i)=>({id,at:123,title:id,task_ids:i===2?['a']:[],objective_id:i?'g':'old'})),
     thread:{id:'other',comments:[{role:'user',text:'其他讨论'}]},reports:[{minutes:60,start:1,end:3601,text:'小时报告'}]};
-  const cx={notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
-  function render(){motions.length=0;texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
+  const cx={timer:{after(ms,fn){timers.push(()=>fn(cx));}},notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
+  function render(){motions.length=0;texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed,cx);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
   render();
-  return {texts,motions,calls,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
+  return {timers,texts,motions,calls,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
 }
 test('filter preserves plan, reset, history and report period',async()=>{
   const {click,texts}=fixture();
@@ -92,4 +92,33 @@ test('history stays put until return to current and worker updates do not steal 
   assert.ok(motions.some(([id,k,d])=>id==='rail-a'&&k==='opacity'&&d===150));
   await click('filter');assert.ok(!texts.includes('other'));
   await click('fold');assert.ok(motions.some(([id,k,d])=>id==='timeline-tasks'&&k==='height'&&d===180));
+});
+
+test('current goal resumes after leaving history, preserving explicit browsing until then',async()=>{
+  const {click,texts,render,state}=fixture();
+  await click('goalold');render();assert.ok(texts.includes('正在查看历史目标'));
+  state.away=true;render();assert.equal(state.activeGoal,'g');assert.ok(texts.includes('linked'));
+});
+test('separate result fields survive details and delegation IDs stay private',async()=>{
+  const {feed,texts,render,click}=fixture();
+  Object.assign(feed.nodes[2],{metric:'38 px → 10 px',verification:'缩放通过',evidence:'位置截图',detail:'长说明'.repeat(60)});
+  Object.assign(feed.nodes[1],{kind:'delegation',detail:'session_hog_124_xyz'});render();
+  assert.ok(texts.includes('hog')&&!texts.join('').includes('session_hog'));
+  for(const key of ['38 px','10 px','缩放通过','依据 · 位置截图','长说明'.repeat(60)])assert.ok(texts.includes(key));
+  await click('linked');assert.ok(texts.includes('缩放通过'));
+});
+test('legacy reports have no invented sources, footer returns to live',async()=>{
+  const {click,texts}=fixture();await click('reports');await click('period60');
+  assert.ok(texts.includes('原文 ›')&&!texts.join('').includes('条来源'));
+  await click('return-live');assert.ok(texts.includes('linked'));
+});
+test('fade only for new events, never polling, replay or reduced motion',()=>{
+  const {feed,render,state,timers}=fixture();
+  feed.revision=3;render();
+  feed.nodes.push({...feed.nodes.at(-1),id:'added',kind:'result',seq:4});
+  feed.revision=4;render();render();
+  assert.ok(state.arrivals.has('added'));assert.equal(timers.length,1);
+  timers.pop()();render();assert.equal(state.arrivals,null);
+  state.reduce=true;feed.revision=5;feed.nodes.push({...feed.nodes.at(-1),id:'silent',seq:5});render();
+  assert.equal(timers.length,0);
 });

@@ -88,6 +88,13 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     .add_modifier(ratatui::style::Modifier::BOLD);
             }
         }
+        if row.contains("  ! ") && row.contains(':') {
+            for line in &mut wrapped {
+                for span in &mut line.spans {
+                    span.style = span.style.fg(rgb(242, 185, 97));
+                }
+            }
+        }
         result.extend(wrapped);
     }
     let anchor = anchor.unwrap_or(result.len());

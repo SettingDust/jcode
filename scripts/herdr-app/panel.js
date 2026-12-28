@@ -21,6 +21,7 @@ export default class Panel extends View {
     if (this.kind==='Timeline') {
       const find=(n,key)=>n?.id===key?n:n?.children?.map(c=>find(c,key)).find(Boolean);
       const panel=find(layout(),'panel');
+      this.timelineWidth=panel?.size?.px;
       if (!id || !panel || panel.hidden || find(panel,'panel-body')?.active!=='timeline') {
         if(this.selection)this.selection.away=true;
         return;
@@ -61,7 +62,7 @@ export default class Panel extends View {
           if (this.sessions.size > 32) this.sessions.delete(this.sessions.keys().next().value);
         }
       }
-      if(this.kind==='Timeline'&&this.selection)prepareTimeline(this.selection,data?.timeline);
+      if(this.kind==='Timeline'&&this.selection)prepareTimeline(this.selection,data?.timeline,cx);
       this.id = id;
       this.data = data;
       cx.notify();
@@ -87,7 +88,7 @@ export default class Panel extends View {
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
     if (!isContext && data && agent) return v_flex().size_full().px(15).pb(8).text_size(13).text_color(t.foreground).bg(t.surface)
-      .child(head).child(div().h(1).bg(t.border).flex_none()).child(timeline(this,data,t,cx));
+      .child(timeline(this,data,t,cx,close));
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)
       // The hover scrollbar overlays the rightmost Context actions on long entries.
       .when(isContext, el => el.overflow_y_scroll())

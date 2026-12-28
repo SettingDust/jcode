@@ -130,7 +130,7 @@ impl Journal {
         if let Some(id) = &self.source_node {
             if let Some(n) = feed.nodes.iter().find(|n| n.id == *id) {
                 let _ = writeln!(out, "◆ {} · {}", time(n.at), n.title);
-                prose(&mut out, &n.detail);
+                prose(&mut out, &n.description());
             } else {
                 out.push_str("! 节点已移出历史\n");
             }
@@ -531,7 +531,7 @@ impl App {
                 (
                     n.id.clone(),
                     n.title.clone(),
-                    format!("{} · {}\n{}", n.title, n.status, n.detail),
+                    format!("{} · {}\n{}", n.title, n.status, n.description()),
                 )
             } else if let Some(r) = self.journal.reports.iter().find(|r| r.id == node) {
                 (r.id.clone(), r.id.clone(), r.text.clone())

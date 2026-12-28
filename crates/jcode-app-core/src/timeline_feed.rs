@@ -46,6 +46,12 @@ pub struct Node {
     pub kind: String,
     pub title: String,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verification: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
     pub source: String,
 }
 #[derive(Debug, Default, Deserialize)]
@@ -62,6 +68,9 @@ pub struct Event {
     pub kind: String,
     pub title: String,
     pub detail: String,
+    pub metric: String,
+    pub verification: String,
+    pub evidence: String,
     pub task_ids: Vec<String>,
     pub source: String,
 }
@@ -74,7 +83,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("feed.json");
         let first: Input = serde_json::from_value(
-            serde_json::json!({"objective":"a","title":"Alpha","events":[{"kind":"decision","title":"Keep position","source":"decision1"}]}),
+            serde_json::json!({"objective":"a","title":"Alpha","events":[{"kind":"decision","title":"Keep position","source":"decision1","metric":"38 px → 10 px","verification":"两档缩放通过","evidence":"位置截图"}]}),
         )?;
         update(&path, &first, None)?;
         let rev = read(&path)?.revision;
@@ -93,6 +102,11 @@ mod tests {
         assert_eq!(feed.nodes.len(), 1);
         assert_eq!(feed.nodes[0].objective_id, "a");
         assert_eq!(feed.current, "b");
+        assert_eq!(
+            feed.nodes[0].description(),
+            "38 px → 10 px\n两档缩放通过\n位置截图"
+        );
+        assert_eq!(owner_label("session_hog_124_xyz"), "hog");
         Ok(())
     }
     #[test]
@@ -153,6 +167,28 @@ mod tests {
         Ok(())
     }
 }
+impl Node {
+    pub fn description(&self) -> String {
+        [
+            &self.metric,
+            &self.detail,
+            &self.verification,
+            &self.evidence,
+        ]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+}
+fn owner_label(owner: &str) -> &str {
+    owner
+        .strip_prefix("session_")
+        .and_then(|s| s.split_once('_'))
+        .map(|(name, _)| name)
+        .unwrap_or(owner)
+}
 fn public(s: &str) -> String {
     crate::message::redact_secrets(s.trim())
 }
@@ -202,7 +238,13 @@ fn read(p: &Path) -> Result<Feed> {
     }
 }
 pub fn load(session: &str) -> Result<Feed> {
-    read(&path(session)?)
+    let mut feed = read(&path(session)?)?;
+    for node in &mut feed.nodes {
+        if node.kind == "delegation" && node.detail.starts_with("session_") {
+            node.detail = owner_label(&node.detail).to_owned();
+        }
+    }
+    Ok(feed)
 }
 impl Feed {
     pub fn objective(&self) -> Option<&Objective> {
@@ -294,7 +336,7 @@ impl Feed {
                 if delegated {
                     node.kind = "delegation".into();
                     node.source = format!("worker:{}:{}", task.id, task.owner);
-                    node.detail = task.owner.clone()
+                    node.detail = owner_label(&task.owner).to_owned()
                 }
                 self.push(node);
             }
@@ -330,6 +372,9 @@ impl Feed {
                 kind: event.kind.clone(),
                 title: public(&event.title),
                 detail: public(&event.detail),
+                metric: public(&event.metric),
+                verification: public(&event.verification),
+                evidence: public(&event.evidence),
                 source,
                 task_ids: ids,
                 ..Default::default()
@@ -348,7 +393,10 @@ pub fn schema() -> serde_json::Value {
 "description":"Publish public milestones with or without task edits. Keep the same objective key for follow-ups. No private reasoning or worker internals.",
 "properties":{"objective":{"type":"string","minLength":1},"title":{"type":"string","minLength":1},"status":{"type":"string","enum":["in_progress","completed","needs_review","blocked","cancelled"]},
 "events":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","title"],"properties":{
-"kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1},"detail":{"type":"string"},"source":{"type":"string","description":"Stable event key for retries"},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
+"kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1},"detail":{"type":"string"},
+"metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
+"verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
+"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable event key for retries"},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
 }
 pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem]) -> Result<()> {
     load(session)?.apply(input, Some((plan, items)))

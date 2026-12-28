@@ -167,6 +167,26 @@ impl Browser {
     }
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         let matches = |n: &&Node| {
+            // Keep state changes in the journal, but avoid repeating the visible Todo state.
+            if self.task.is_none()
+                && self.filter == 0
+                && !self.folded
+                && n.kind == "task"
+                && n.detail.is_empty()
+                && n.objective_id == self.feed.current
+                && self.feed.objective().is_some_and(|o| {
+                    o.tasks
+                        .iter()
+                        .filter(|t| t.status != "cancelled")
+                        .skip(self.task_index.saturating_sub(4))
+                        .take(6)
+                        .any(|t| {
+                            n.task_ids.contains(&t.id) && t.status == n.status && t.title == n.title
+                        })
+                })
+            {
+                return false;
+            }
             self.task
                 .as_ref()
                 .is_none_or(|t| n.objective_id == self.feed.current && n.task_ids.contains(t))
@@ -238,6 +258,16 @@ impl Browser {
             _ => "进行中",
         };
         let _ = writeln!(s, "◆ {state}");
+        let mut completed = std::collections::HashMap::new();
+        for n in self.feed.nodes.iter().rev().filter(|n| {
+            n.objective_id == goal.id
+                && matches!(n.kind.as_str(), "task" | "delegation")
+                && n.status == "completed"
+        }) {
+            for id in &n.task_ids {
+                completed.entry(id).or_insert(n.at);
+            }
+        }
         let start = self.task_index.saturating_sub(4);
         let linked = self
             .selected()
@@ -284,9 +314,21 @@ impl Browser {
                 };
                 let _ = writeln!(
                     s,
-                    "{rail}{mark} {} {stage}{}",
+                    "{rail}{mark} {} {stage}{}  {}",
                     icon(&t.status),
-                    line(&t.title)
+                    line(&t.title),
+                    match t.status.as_str() {
+                        "completed" => completed
+                            .get(&t.id)
+                            .and_then(|at| chrono::DateTime::from_timestamp(*at, 0))
+                            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                            .unwrap_or_default(),
+                        "in_progress" => "进行中".into(),
+                        "needs_user" => "需要你".into(),
+                        "waiting" => "等待中".into(),
+                        "pending" => "待开始".into(),
+                        _ => String::new(),
+                    }
                 );
                 if !t.reason.is_empty() {
                     let rail = if linked.is_some_and(|k| k <= i) {
@@ -338,9 +380,14 @@ impl Browser {
                 .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
                 .unwrap_or_default();
             let active = !self.focus_tasks && self.cursor == i;
+            let state_icon = if matches!(n.status.as_str(), "failed" | "blocked" | "needs_user") {
+                "!"
+            } else {
+                icon(&n.status)
+            };
             let _ = writeln!(
                 s,
-                "{}{} {} {time}  {}",
+                "{}{} {time}  {} {}",
                 if linked.is_some() && i == self.cursor {
                     "╰─"
                 } else if linked.is_some() && i < self.cursor {
@@ -349,15 +396,22 @@ impl Browser {
                     "  "
                 },
                 if active { "›" } else { "│" },
-                icon(&n.status),
+                state_icon,
                 line(&n.title)
             );
-            if active && !self.open && !n.detail.is_empty() {
-                let _ = writeln!(
-                    s,
-                    "◉ {}",
-                    line(&n.detail).chars().take(64).collect::<String>()
-                );
+            if active && !self.open {
+                for (prefix, value) in [
+                    ("◉", &n.metric),
+                    ("│", &n.detail),
+                    ("◉", &n.verification),
+                    ("┊", &n.evidence),
+                ] {
+                    if !value.is_empty() {
+                        let _ = writeln!(s, "{prefix} {}", line(value));
+                    }
+                }
+            } else if !active && !n.detail.is_empty() && n.detail != n.title {
+                let _ = writeln!(s, "┊         {}", line(&n.detail));
             }
             if active && !self.open && self.cursor == 0 {
                 s.push_str("┊ 历史进展 · 最新在前\n");
@@ -366,7 +420,9 @@ impl Browser {
                 let _ = writeln!(
                     s,
                     "  {} · {}\n{}\nD 讨论   Ctrl+R 引用",
-                    n.id, n.kind, n.detail
+                    n.id,
+                    n.kind,
+                    n.description()
                 );
             }
         }

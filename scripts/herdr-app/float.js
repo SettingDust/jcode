@@ -57,7 +57,7 @@ export default class Workers extends View {
     if (!this.viewport) return;
     const pins = shared('jcode.cardPins') ?? [];
     const wanted = current() ? ['stack', ...pins] : [];
-    for (const [key,id] of this.windows) {
+    for (const [key,{id}] of this.windows) {
       if (!wanted.includes(key)) {
         closeOverlay(id);
         this.windows.delete(key);
@@ -67,7 +67,6 @@ export default class Workers extends View {
     const width = this.viewport.width/zoom;
     const height = this.viewport.height/zoom;
     for (const key of wanted) {
-      if (this.windows.has(key)) continue;
       const pinned = key !== 'stack';
       const panel = findPanel(layout(),'panel');
       const sidebar = panel && !panel.hidden ? panel.size?.px ?? 368 : 0;
@@ -78,14 +77,24 @@ export default class Workers extends View {
       // Persist the visible top left instead, in logical units without the animation gutter.
       const saved = shared(positionKey(key));
       const place = (value, limit, size) => Math.max(0,Math.min(value,limit-size-10));
-      const left = place(saved?.x ?? x,width,cardWidth);
+      const left = place(saved?.x ?? x,width-sidebar,cardWidth);
       const top = place(saved?.y ?? y,height,saved?.height ?? 82);
+      const live = this.windows.get(key);
+      if (live) {
+        // A drag already moved the native frame. Reopen only for a layout correction.
+        if (saved && (live.savedX !== saved.x || live.savedY !== saved.y)) {
+          live.left = live.savedX = saved.x;
+          live.top = live.savedY = saved.y;
+        }
+        if (live.left === left && live.top === top && live.zoom === zoom) continue;
+        closeOverlay(live.id);
+      }
       const frameX = Math.max(0,left-snapRange);
       const frameY = Math.max(0,top-snapRange);
       const offset = {x:left-frameX-snapRange,y:top-frameY-snapRange};
       const id = openOverlay({mod:'jcode-float',kind:'window',frame:'none',
         at:{x:frameX*zoom,y:frameY*zoom},props:{card:pinned ? key : null,offset}});
-      this.windows.set(key,id);
+      this.windows.set(key,{id,left,top,zoom,savedX:saved?.x,savedY:saved?.y});
       setShared(ownerKey(key),id);
     }
   }
@@ -101,7 +110,9 @@ export default class Workers extends View {
       const [action, at] = data?.panel ?? [];
       const focus = JSON.stringify(data?.documentFocus ?? null);
       const focusChanged = focus !== JSON.stringify(this.data?.documentFocus ?? null);
-      const explicit = !this.single && at && at !== this.data?.panel?.[1] && Date.now() - at < 3000;
+      const panelRequest = 'jcode.lastPanelRequest.' + id;
+      const explicit = !this.single && at && at !== shared(panelRequest) && Date.now() - at < 3000;
+      if (explicit) setShared(panelRequest,at);
       if (!this.single && (explicit || (data && focusChanged))) {
         const panel = findPanel(layout(), 'panel');
         const active = panel && !panel.hidden ? findPanel(panel, 'panel-body')?.active : null;
