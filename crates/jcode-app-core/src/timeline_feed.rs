@@ -86,6 +86,111 @@ mod tests {
     }
 
     #[test]
+    fn stale_plan_stays_out_until_referenced() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut task = build_task("a")?;
+        task.status = "completed".into();
+        let items = [task];
+        let snapshot = Some((&plan, items.as_slice()));
+        feed.apply(
+            &Input {
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            snapshot,
+        )?;
+        let mut next = Input {
+            objective: Some("next".into()),
+            ..Default::default()
+        };
+        feed.apply(&next, snapshot)?;
+        let revision = feed.revision;
+        feed.apply(&next, snapshot)?;
+        feed.apply(&Input::default(), snapshot)?;
+        assert_eq!(feed.revision, revision);
+        assert!(feed.objective().unwrap().tasks.is_empty());
+        assert_eq!(feed.nodes.len(), 1);
+        next.events.push(Event {
+            kind: "progress".into(),
+            title: "Reuse".into(),
+            task_ids: vec!["Build".into()],
+            ..Default::default()
+        });
+        feed.apply(&next, snapshot)?;
+        feed.merge_legacy_plans();
+        assert_eq!(feed.objective().unwrap().tasks.len(), 1);
+        assert_eq!(feed.nodes.last().unwrap().task_ids, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_completed_copy_requires_exact_mirrors() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut task = build_task("a")?;
+        task.status = "completed".into();
+        let mut other = build_task("b")?;
+        other.status = "completed".into();
+        let items = [task, other];
+        for key in ["first", "second"] {
+            feed.apply(
+                &Input {
+                    objective: Some(key.into()),
+                    events: vec![Event {
+                        kind: "request".into(),
+                        title: key.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Some((&plan, &items)),
+            )?;
+        }
+        feed.objectives[0].status = "cancelled".into();
+        for node in &mut feed.nodes {
+            node.at = 100;
+        }
+        feed.nodes.insert(
+            3,
+            Node {
+                objective_id: "second".into(),
+                kind: "progress".into(),
+                at: 50,
+                ..Default::default()
+            },
+        );
+        let mut later = feed.clone();
+        later
+            .nodes
+            .iter_mut()
+            .rev()
+            .find(|n| !n.task_ids.is_empty())
+            .unwrap()
+            .at += 1;
+        later.merge_legacy_plans();
+        assert_eq!(later.objective().unwrap().tasks.len(), 2);
+        let mut independent = feed.clone();
+        independent.objectives[1].tasks[0].phase += 1;
+        independent.merge_legacy_plans();
+        assert_eq!(independent.objective().unwrap().tasks.len(), 2);
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("feed.json");
+        storage::write_json_secret(&file, &feed)?;
+        let original = std::fs::read(&file)?;
+        let loaded = read(&file)?;
+        assert_eq!(std::fs::read(&file)?, original);
+        assert!(loaded.objective().unwrap().tasks.is_empty());
+        assert_eq!(loaded.objectives[0].tasks.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&loaded.nodes)?,
+            serde_json::to_value(&feed.nodes)?
+        );
+        assert_eq!(loaded.nodes.last().unwrap().title, "second");
+        Ok(())
+    }
+
+    #[test]
     fn explicit_key_adopts_plan_and_worker_history() -> Result<()> {
         let mut feed = Feed::default();
         let plan = TodoPlan::default();
@@ -111,6 +216,26 @@ mod tests {
             feed.nodes.iter().find(|n| n.id == worker).unwrap().status,
             "completed"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn late_delegations_only_update_existing_closed_tasks() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut tasks = [build_task("a")?, build_task("b")?, build_task("c")?];
+        feed.apply(
+            &Input {
+                objective: Some("release".into()),
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            Some((&plan, &tasks[..1])),
+        )?;
+        tasks[0].status = "completed".into();
+        feed.apply(&Input::default(), Some((&plan, &tasks)))?;
+        assert_eq!(feed.objective().unwrap().tasks, [Task::from(&tasks[0])]);
+        assert_eq!(feed.nodes.len(), 3);
         Ok(())
     }
 
@@ -395,6 +520,22 @@ impl Objective {
     }
 }
 
+// Empty activity-only objectives can intervene while the todo store still
+// contains the last closed plan. Stop at the first independent plan.
+fn stale_plan(before: &[Objective], tasks: &[Task]) -> bool {
+    !tasks.is_empty()
+        && tasks
+            .iter()
+            .all(|t| t.status == "completed" && !t.id.is_empty())
+        && before
+            .iter()
+            .rev()
+            .find(|o| !o.tasks.is_empty())
+            .is_some_and(|o| {
+                matches!(o.status.as_str(), "completed" | "cancelled") && o.tasks == tasks
+            })
+}
+
 impl Feed {
     fn rename_plan(&mut self, from: &str, to: &str) {
         if self.current == from {
@@ -508,6 +649,51 @@ impl Feed {
             self.rename_plan(&from, &to);
             i += 1;
         }
+        // A legacy copy generated exactly one completed mirror per task.
+        // Keep the entire snapshot if any task has other history or references.
+        for i in 1..self.objectives.len() {
+            let (before, after) = self.objectives.split_at_mut(i);
+            let obj = &mut after[0];
+            if implicit_id(&obj.id) || obj.id.is_empty() || !stale_plan(before, &obj.tasks) {
+                continue;
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut timestamps = self
+                .nodes
+                .iter()
+                .filter(|n| n.objective_id == obj.id && !n.task_ids.is_empty())
+                .map(|n| n.at);
+            let Some(batch) = timestamps.next() else {
+                continue;
+            };
+            if timestamps.any(|at| at != batch) {
+                continue;
+            }
+            let mirrors_only = self
+                .nodes
+                .iter()
+                .filter(|n| n.objective_id == obj.id && !n.task_ids.is_empty())
+                .all(|n| {
+                    let [id] = n.task_ids.as_slice() else {
+                        return false;
+                    };
+                    let Some(task) = obj.tasks.iter().find(|t| &t.id == id) else {
+                        return false;
+                    };
+                    seen.insert(id.clone())
+                        && n.status == "completed"
+                        && n.title == task.title
+                        && if task.owner.is_empty() {
+                            n.kind == "task" && n.source.is_empty() && n.detail == task.reason
+                        } else {
+                            n.kind == "delegation"
+                                && n.source == format!("worker:{}:{}", id, task.owner)
+                        }
+                });
+            if mirrors_only && seen.len() == obj.tasks.len() {
+                obj.tasks.clear();
+            }
+        }
     }
     pub fn objective(&self) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.id == self.current)
@@ -596,7 +782,20 @@ impl Feed {
             obj.status = status.clone()
         }
         if let Some((_, items)) = plan {
-            let tasks: Vec<_> = items.iter().map(Task::from).collect();
+            let mut tasks: Vec<_> = items.iter().map(Task::from).collect();
+            if obj.tasks.is_empty()
+                && !implicit_id(&obj.id)
+                && input.events.iter().all(|e| e.task_ids.is_empty())
+            {
+                let index = self
+                    .objectives
+                    .iter()
+                    .position(|o| o.id == obj.id)
+                    .unwrap_or(self.objectives.len());
+                if stale_plan(&self.objectives[..index], &tasks) {
+                    tasks.clear();
+                }
+            }
             for task in &tasks {
                 let prev = obj.tasks.iter().find(|t| t.id == task.id);
                 if prev == Some(task) {
@@ -620,6 +819,16 @@ impl Feed {
                     node.detail = owner_label(&task.owner).to_owned()
                 }
                 self.push(node);
+            }
+            // A late worker notification still belongs in the event log, but
+            // cannot expand a completed delivery's task list.
+            if input.objective.is_none()
+                && obj.status == "completed"
+                && old.as_ref().is_some_and(|o| o.status == "completed")
+            {
+                tasks.retain(|task| {
+                    task.owner.is_empty() || obj.tasks.iter().any(|t| t.id == task.id)
+                });
             }
             obj.tasks = tasks;
         }
