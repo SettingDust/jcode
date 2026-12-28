@@ -597,7 +597,8 @@ impl App {
             }
             TimelineView::Reports => {
                 body.clear();
-                let reports = self.journal.report_text(self.timeline.expanded);
+                self.timeline.title = "定时报告".into();
+                let reports = self.journal.report_text(&self.timeline.browser.feed);
                 if !reports.is_empty() {
                     body.push('\n');
                     body.push_str(&reports);
@@ -681,7 +682,12 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
         "expand" | "collapse" | "live" => {
             match arg {
                 "live" => app.timeline.view = TimelineView::Live,
-                _ => app.timeline.expanded = arg == "expand",
+                _ => {
+                    app.timeline.expanded = arg == "expand";
+                    if app.timeline.view == TimelineView::Live {
+                        app.timeline.browser.open = app.timeline.expanded;
+                    }
+                }
             }
             app.set_todos_view_enabled(true, true);
             app.diff_pane_auto_scroll = true;

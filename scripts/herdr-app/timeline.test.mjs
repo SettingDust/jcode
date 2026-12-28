@@ -5,12 +5,13 @@ import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
 function fixture(){
-  const calls=[], jobs=[], buttons=new Map(), texts=[];
+  const calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
   function element(){
     let id;
     const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
       if(name==='id')id=a;
+      if(name==='transition')motions.push([id,a,b.duration]);
       if(name==='child'&&typeof a==='string')texts.push(a);
       if(name==='on_click')buttons.set(id,b??a);
       if(name==='when'&&a)b(proxy);
@@ -22,7 +23,7 @@ function fixture(){
   const {timeline,prepareTimeline}=runInNewContext(source+'\n;({timeline,prepareTimeline})',{
     div:element,svg:element,h_flex:element,v_flex:element,
     checking:()=>false,current:()=>({address:terminal}),home:()=>'/tmp',
-    ScrollHandle:{new:()=>{assert.ok(!rendering);return {};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
+    ScrollHandle:{new:()=>{assert.ok(!rendering);return {scroll_to_item(i){this.index=i;},offset(){return {y:this.y||0};}};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
     writeTextFile:async(path,body)=>calls.push(JSON.parse(body))
   });
   const panel={id:'t1',selection:{away:false}};
@@ -30,9 +31,9 @@ function fixture(){
     nodes:['old','other','linked'].map((id,i)=>({id,at:123,title:id,task_ids:i===2?['a']:[],objective_id:i?'g':'old'})),
     thread:{id:'other',comments:[{role:'user',text:'其他讨论'}]},reports:[{minutes:60,start:1,end:3601,text:'小时报告'}]};
   const cx={notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
-  function render(){texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
+  function render(){motions.length=0;texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
   render();
-  return {texts,calls,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
+  return {texts,motions,calls,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
 }
 test('filter preserves plan, reset, history and report period',async()=>{
   const {click,texts}=fixture();
@@ -59,4 +60,36 @@ test('return distinguishes routine events from important updates and supports di
   feed.revision=3;feed.nodes.push({...feed.nodes.at(-1),seq:3,id:'choice',kind:'decision',title:'回访判断'});render();
   assert.ok(texts.includes('离开期间 · 新增 1 条'));assert.equal(state.brief.important[0].id,'choice');
   await click('catch-up');render();assert.equal(state.brief,null);
+});
+test('reading stays anchored through rollups, sources, node discussion and back',async()=>{
+  const {click,feed,state,texts,render,motions}=fixture();
+  feed.reports=[
+    {id:'a',minutes:15,start:0,end:900,text:'旧报告。后续内容'},
+    {id:'b',minutes:15,start:900,end:1800,text:'正文',progress:['已提交，未部署。'],userActions:['选一个窗口'],nodeIds:['old']},
+    {id:'h',minutes:60,start:0,end:3600,text:'小时报告',childReportIds:['a','b']}
+  ];
+  await click('reports');assert.ok(texts.indexOf('已提交，未部署。')<texts.indexOf('旧报告。'));
+  assert.ok(!texts.includes('正文')&&texts.includes('需要你'));
+  assert.ok(motions.some(([id,k,d])=>id==='report-pointer'&&k==='left'&&d===210));
+  await click('period60');assert.equal(state.anchor,1350);
+  await click('report-h');const scroll=state.reader;
+  await click('child-b');assert.ok(texts.includes('选一个窗口'));
+  await click('source-old');assert.equal(state.node,'old');await click('back');assert.equal(state.report,'b');
+  await click('raw');assert.ok(texts.includes('正文'));await click('return');assert.equal(state.reader,scroll);
+  await click('return');await click('period15');assert.equal(state.anchor,1350);
+  feed.reports.push({id:'c',minutes:15,start:1800,end:2700,text:'新报告'});render();
+  await click('period60');await click('period15');assert.equal(state.reportScroll.index,1);
+  await click('period240');assert.ok(texts.includes('当前粒度暂无报告'));
+  await click('settings');await click('reduce');await click('return');assert.equal(motions.length,0);
+  await click('return');await click('fold');assert.equal(motions.length,0);
+});
+test('history stays put until return to current and worker updates do not steal focus',async()=>{
+  const {feed,state,click,render,texts,motions}=fixture();
+  feed.nodes.forEach((n,i)=>n.seq=i+1);feed.revision=3;render();state.events.y=22;
+  feed.nodes.push({...feed.nodes.at(-1),seq:4,title:'新结果',kind:'result',id:'new'});feed.revision=4;render();
+  assert.ok(!texts.includes('新结果')&&texts.includes('新增 1 条 · 返回当前'));
+  await click('now');assert.ok(texts.includes('新结果'));
+  assert.ok(motions.some(([id,k,d])=>id==='rail-a'&&k==='opacity'&&d===150));
+  await click('filter');assert.ok(!texts.includes('other'));
+  await click('fold');assert.ok(motions.some(([id,k,d])=>id==='timeline-tasks'&&k==='height'&&d===180));
 });

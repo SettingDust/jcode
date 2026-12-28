@@ -13,6 +13,7 @@ pub(super) struct Browser {
     pub focus_tasks: bool,
     pub task_index: usize,
     pub folded: bool,
+    filter: usize,
     away: Option<u64>,
     brief: String,
 }
@@ -165,11 +166,46 @@ impl Browser {
         self.cursor = pos.unwrap_or(0);
     }
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        self.feed.nodes.iter().rev().filter(|n| {
+        let matches = |n: &&Node| {
             self.task
                 .as_ref()
                 .is_none_or(|t| n.objective_id == self.feed.current && n.task_ids.contains(t))
-        })
+                && match self.filter {
+                    1 => {
+                        matches!(n.kind.as_str(), "verification" | "result" | "decision")
+                            || n.status == "completed"
+                    }
+                    2 => matches!(
+                        n.status.as_str(),
+                        "failed" | "needs_user" | "blocked" | "needs_review"
+                    ),
+                    _ => true,
+                }
+        };
+        let mut current = self
+            .feed
+            .nodes
+            .iter()
+            .rev()
+            .filter(matches)
+            .filter(|n| n.objective_id == self.feed.current);
+        let hero = current
+            .clone()
+            .find(|n| {
+                matches!(
+                    n.kind.as_str(),
+                    "decision" | "verification" | "result" | "progress" | "discovery"
+                )
+            })
+            .or_else(|| current.next());
+        hero.into_iter().chain(
+            self.feed
+                .nodes
+                .iter()
+                .rev()
+                .filter(matches)
+                .filter(move |n| hero.is_none_or(|h| !std::ptr::eq(h, *n))),
+        )
     }
     fn selected(&self) -> Option<&Node> {
         self.nodes().nth(self.cursor)
@@ -187,6 +223,21 @@ impl Browser {
         if !self.brief.is_empty() {
             let _ = writeln!(s, "{}", self.brief);
         }
+        let state = match goal.status.as_str() {
+            "completed"
+                if tasks.iter().any(|t| {
+                    matches!(t.status.as_str(), "in_progress" | "pending" | "waiting")
+                }) =>
+            {
+                "目标已完成 · 仍有关联任务"
+            }
+            "completed" => "已完成",
+            "cancelled" => "已取消",
+            "blocked" => "受阻",
+            "needs_review" => "待确认",
+            _ => "进行中",
+        };
+        let _ = writeln!(s, "◆ {state}");
         let start = self.task_index.saturating_sub(4);
         let linked = self
             .selected()
@@ -251,13 +302,20 @@ impl Browser {
             s,
             "{} {}",
             if linked.is_some() { "│" } else { " " },
-            if self.task.is_some() {
+            if self.filter == 1 {
+                "时间线 · 结果  F 切换"
+            } else if self.filter == 2 {
+                "时间线 · 需关注  F 切换"
+            } else if self.task.is_some() {
                 "时间线 · 已筛选  Esc 清除"
             } else {
-                "时间线 · 最新在前"
+                "时间线 · 当前结果"
             }
         );
-        let mut last = "";
+        let mut last = goal.id.as_str();
+        if self.nodes().next().is_none() {
+            s.push_str("│ 暂无对应进展\n");
+        }
         for (i, n) in self
             .nodes()
             .enumerate()
@@ -297,9 +355,12 @@ impl Browser {
             if active && !self.open && !n.detail.is_empty() {
                 let _ = writeln!(
                     s,
-                    "  {}",
+                    "◉ {}",
                     line(&n.detail).chars().take(64).collect::<String>()
                 );
+            }
+            if active && !self.open && self.cursor == 0 {
+                s.push_str("┊ 历史进展 · 最新在前\n");
             }
             if active && self.open {
                 let _ = writeln!(
@@ -309,11 +370,9 @@ impl Browser {
                 );
             }
         }
-        s.push_str(if self.focus_tasks {
-            "\nSpace 筛选  Enter 折叠  Tab 返回"
-        } else {
-            "\nTab 切区  Enter 详情  R 报告"
-        });
+        if self.focus_tasks {
+            s.push_str("\nSpace 筛选  Enter 折叠  Tab 返回");
+        }
         s
     }
 }
@@ -393,6 +452,15 @@ impl App {
                 b.open = false
             }
             KeyCode::Esc if b.open => b.open = false,
+            KeyCode::Char('f') if !b.focus_tasks => {
+                b.filter = (b.filter + 1) % 3;
+                b.cursor = 0;
+                b.open = false;
+            }
+            KeyCode::Esc if b.filter != 0 => {
+                b.filter = 0;
+                b.cursor = 0;
+            }
             KeyCode::Esc if b.task.is_some() => {
                 b.task = None;
                 b.cursor = 0

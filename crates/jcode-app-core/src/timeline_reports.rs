@@ -21,12 +21,60 @@ pub struct Report {
     pub end: i64,
     pub text: String,
     pub model: String,
+    #[serde(flatten)]
+    pub summary: Summary,
+    #[serde(default, rename = "nodeIds")]
+    pub node_ids: Vec<String>,
+    #[serde(default, rename = "childReportIds")]
+    pub child_report_ids: Vec<String>,
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Summary {
+    pub progress: Vec<String>,
+    pub uncertainties: Vec<String>,
+    pub user_actions: Vec<String>,
+    pub next: Vec<String>,
+}
+impl Summary {
+    pub fn groups(&self) -> [(&'static str, &[String]); 4] {
+        [
+            ("进展", &self.progress),
+            ("仍待确认", &self.uncertainties),
+            ("需要你", &self.user_actions),
+            ("下一步", &self.next),
+        ]
+    }
+    fn parse(text: &str) -> Option<Self> {
+        let text = text
+            .trim()
+            .trim_start_matches("```json")
+            .trim_matches('`')
+            .trim();
+        let mut summary: Self = serde_json::from_str(text).ok()?;
+        for group in [
+            &mut summary.progress,
+            &mut summary.uncertainties,
+            &mut summary.user_actions,
+            &mut summary.next,
+        ] {
+            group.retain(|v| !v.trim().is_empty());
+            group.truncate(3);
+            for v in group {
+                *v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+        }
+        (!summary.progress.is_empty()).then_some(summary)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Window {
     start: i64,
     input: String,
+    #[serde(default)]
+    sources: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -109,7 +157,7 @@ impl Window {
     }
 }
 
-async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String) {
+async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String, Summary) {
     let label = if model.is_empty() {
         "local".to_owned()
     } else {
@@ -119,11 +167,19 @@ async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String) {
         )
         .await;
         if let Ok(Ok(text)) = result
-            && !text.trim().is_empty()
+            && text.len() <= TEXT_BYTES
+            && let Some(summary) = Summary::parse(&crate::message::redact_secrets(&text))
         {
             return (
-                tail(text.trim(), TEXT_BYTES).to_owned(),
+                summary
+                    .groups()
+                    .into_iter()
+                    .filter(|(_, v)| !v.is_empty())
+                    .map(|(name, v)| format!("{name} · {}", v.join("\n")))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 tail(model, 256).to_owned(),
+                summary,
             );
         }
         format!("local (fallback: {})", tail(model, 256))
@@ -134,7 +190,16 @@ async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String) {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
     lines.dedup();
-    (tail(&lines.join("\n"), TEXT_BYTES).to_owned(), label)
+    let text = tail(&lines.join("\n"), TEXT_BYTES).to_owned();
+    let progress = text.lines().rev().take(3).map(str::to_owned).collect();
+    (
+        text,
+        label,
+        Summary {
+            progress,
+            ..Default::default()
+        },
+    )
 }
 
 impl State {
@@ -151,14 +216,23 @@ impl State {
             if window.input.is_empty() || end > now {
                 continue;
             }
-            let Window { start, input } = std::mem::take(&mut self.pending[level]);
-            let (text, model) = summarize(model, minutes, &input).await;
+            let Window {
+                start,
+                input,
+                sources,
+            } = std::mem::take(&mut self.pending[level]);
+            let (text, model, summary) = summarize(model, minutes, &input).await;
+            let id = format!("r{minutes}-{start}");
             if level + 1 < LEVELS.len() {
                 let parent = &mut self.pending[level + 1];
                 parent.append(&text);
+                parent.sources.push(id.clone());
             }
             self.history.push(Report {
-                id: format!("r{minutes}-{start}"),
+                id,
+                summary,
+                node_ids: if level == 0 { sources.clone() } else { vec![] },
+                child_report_ids: if level > 0 { sources } else { vec![] },
                 minutes,
                 start,
                 end,
@@ -238,11 +312,27 @@ impl State {
                 .find(|o| o.id == n.objective_id)
                 .map(|o| o.title.as_str())
                 .unwrap_or_default();
-            let text = format!(
-                "[{} · {}] {} {} {}",
-                goal, n.id, n.status, n.title, n.detail
-            );
+            let status = match n.status.as_str() {
+                "completed" => "已完成",
+                "failed" => "失败",
+                "cancelled" => "已取消",
+                "blocked" => "受阻",
+                "needs_user" => "需要你",
+                "needs_review" => "待确认",
+                "in_progress" => "进行中",
+                "waiting" => "等待中",
+                _ => "",
+            };
+            let text = [n.title.as_str(), status, n.detail.as_str(), goal]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             self.advance(n.at, &text, model).await?;
+            let leaf = &mut self.pending[0];
+            if !leaf.input.is_empty() && n.at >= leaf.start && !leaf.sources.contains(&n.id) {
+                leaf.sources.push(n.id.clone());
+            }
             self.through = n.seq;
             changed = true;
         }
@@ -348,6 +438,21 @@ pub fn schedule(session: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn summary_and_legacy_storage() -> Result<()> {
+        let mut r: Report = serde_json::from_str(
+            r#"{"id":"r","minutes":15,"start":1,"end":901,"text":"原文","model":"local"}"#,
+        )?;
+        assert!(r.summary.progress.is_empty());
+        r.summary =
+            Summary::parse(r#"{"progress":[" ","已提交，未部署"],"userActions":["选择窗口"]}"#)
+                .unwrap();
+        let value = serde_json::to_value(r)?;
+        assert_eq!(value["progress"][0], "已提交，未部署");
+        assert_eq!(value["userActions"][0], "选择窗口");
+        assert!(Summary::parse("{} ").is_none());
+        Ok(())
+    }
     #[tokio::test]
     async fn reconnect_replays_only_new_public_nodes() -> Result<()> {
         let mut state = State::default();
@@ -364,7 +469,8 @@ mod tests {
         state.ingest(&feed, 920, "").await?;
         assert!(!state.ingest(&feed, 1820, "").await?);
         assert_eq!(state.history.len(), 1);
-        assert!(state.history[0].text.contains("n1"));
+        assert_eq!(state.history[0].node_ids, ["n1"]);
+        assert_eq!(state.history[0].summary.progress, ["验证通过"]);
         Ok(())
     }
     #[tokio::test]
@@ -383,6 +489,8 @@ mod tests {
         assert_eq!(hour.text, "sample-0\nsample-1\nsample-2\nsample-3");
         let full = &state.history[20];
         assert_eq!(full.id, "r240-71");
+        assert_eq!(hour.child_report_ids.len(), 4);
+        assert_eq!(full.child_report_ids[0], hour.id);
         assert_eq!(
             full.text,
             (0..16)

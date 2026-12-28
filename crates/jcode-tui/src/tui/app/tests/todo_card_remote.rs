@@ -81,7 +81,7 @@ fn ssh_timeline_todos_arrive_before_history_and_survive_it() {
 }
 
 #[test]
-fn timeline_reuses_session_digests_and_clears_on_session_reset() {
+fn timeline_only_shows_public_nodes_and_clears_on_session_reset() {
     let mut app = create_test_app();
     app.is_remote = false;
     let hierarchy = serde_json::json!({"version":2,"covered":1,"tree":{"roots":["n1"],"nodes":{
@@ -95,14 +95,31 @@ fn timeline_reuses_session_digests_and_clears_on_session_reset() {
         original_turn_count: 1,
         compacted_count: 1,
     }));
-    for (command, wanted) in [
-        ("/timeline on", "Brief outcome"),
-        ("/timeline expand", "Detailed result"),
-        ("/timeline collapse", "Brief outcome"),
-    ] {
+    assert!(super::commands::handle_session_command(&mut app, "/timeline on"));
+    let page = app.side_panel.focused_page().unwrap();
+    for private in ["context", "prompt", "Detailed result", "Brief outcome"] {
+        assert!(!page.content.contains(private));
+    }
+    let feed = &mut app.timeline.browser.feed;
+    feed.current = "release".into();
+    feed.objectives.push(crate::timeline_feed::Objective {
+        id: feed.current.clone(),
+        title: "Release".into(),
+        ..Default::default()
+    });
+    feed.nodes.push(crate::timeline_feed::Node {
+        id: "n2".into(),
+        objective_id: feed.current.clone(),
+        title: "Public result".into(),
+        detail: "Public evidence".into(),
+        kind: "result".into(),
+        ..Default::default()
+    });
+    for (command, expanded) in [("/timeline expand", true), ("/timeline collapse", false)] {
         assert!(super::commands::handle_session_command(&mut app, command));
         let page = app.side_panel.focused_page().unwrap();
-        assert!(page.content.contains(wanted), "{}", page.content);
+        assert!(page.content.contains("Public result"));
+        assert_eq!(page.content.contains("Ctrl+R"), expanded);
         assert!(!page.content.contains("context") && !page.content.contains("prompt"));
     }
     super::commands_review::clear_side_panel_for_new_session(&mut app);

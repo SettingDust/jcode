@@ -20,6 +20,13 @@ pub(super) struct Journal {
     model: String,
     reports: Vec<Report>,
     filter: Option<u32>,
+    anchor: Option<i64>,
+    reading: Option<String>,
+    parents: Vec<(String, usize)>,
+    source: usize,
+    source_node: Option<String>,
+    settings: bool,
+    raw: bool,
     tick: Option<Receiver<ReportResult>>,
     checked: Option<Instant>,
     was_active: bool,
@@ -55,7 +62,7 @@ impl Journal {
         }
         serde_json::json!({"id":self.thread,"comments":self.comments,"busy":self.reply.is_some(),"error":self.error})
     }
-    fn report_model(&self) -> &str {
+    pub(super) fn report_model(&self) -> &str {
         match self.model.as_str() {
             "local" => "",
             "" => crate::config::config()
@@ -88,42 +95,152 @@ impl Journal {
         out.push_str("│ /timeline reply <message>");
         out
     }
-    pub(super) fn report_text(&self, expanded: bool) -> String {
+    fn rows(&self) -> Vec<&Report> {
+        self.reports
+            .iter()
+            .rev()
+            .filter(|r| self.filter.is_none_or(|m| r.minutes == m))
+            .collect()
+    }
+    fn position(&self, rows: &[&Report]) -> Option<usize> {
+        if let Some(t) = self.anchor {
+            rows.iter().position(|r| r.start <= t && t < r.end)
+        } else {
+            (!rows.is_empty()).then_some(0)
+        }
+    }
+    pub(super) fn report_text(&self, feed: &crate::timeline_feed::Feed) -> String {
         let mut out = String::new();
         if let Some(e) = &self.report_error {
             let _ = writeln!(out, "! {e}");
         }
-        for r in self
-            .reports
+        if self.settings {
+            let model = self.report_model();
+            let _ = writeln!(
+                out,
+                "◆ 自动报告 · 已开启\n│ 15 分钟 / 1 小时 / 4 小时\n│ 无新增进展时跳过\n│ 模型 · {}\n│ /timeline model 修改模型\n│ Esc 返回",
+                if model.is_empty() {
+                    "本地摘要"
+                } else {
+                    model
+                }
+            );
+            return out;
+        }
+        if let Some(id) = &self.source_node {
+            if let Some(n) = feed.nodes.iter().find(|n| n.id == *id) {
+                let _ = writeln!(out, "◆ {} · {}", time(n.at), n.title);
+                prose(&mut out, &n.detail);
+            } else {
+                out.push_str("! 节点已移出历史\n");
+            }
+            out.push_str("│ Esc 返回报告");
+            return out;
+        }
+        if let Some(id) = &self.reading {
+            let Some(r) = self.reports.iter().find(|r| r.id == *id) else {
+                return "! 该报告已移出历史记录 · Esc 返回".into();
+            };
+            let _ = writeln!(out, "◆ {} – {}", time(r.start), time(r.end));
+            if self.raw || r.summary.progress.is_empty() {
+                prose(&mut out, &r.text);
+                let _ = writeln!(out, "│ {} · {}", r.id, r.model);
+            } else {
+                for (label, items) in r.summary.groups() {
+                    if !items.is_empty() {
+                        let _ = writeln!(out, "◆ {label}");
+                        for item in items {
+                            prose(&mut out, item);
+                        }
+                    }
+                }
+            }
+            if !r.node_ids.is_empty() || !r.child_report_ids.is_empty() {
+                let count = r.node_ids.len() + r.child_report_ids.len();
+                let _ = writeln!(
+                    out,
+                    "◆ 来源 {}/{} · ←→ 选择 Tab 打开",
+                    self.source + 1,
+                    count
+                );
+                if let Some(id) = r.node_ids.get(self.source) {
+                    if let Some(n) = feed.nodes.iter().find(|n| n.id == *id) {
+                        let _ = writeln!(out, "◉ {} {}", time(n.at), n.title);
+                    } else {
+                        out.push_str("│ 节点已移出历史\n");
+                    }
+                } else if let Some(id) = r.child_report_ids.get(self.source - r.node_ids.len()) {
+                    if let Some(child) = self.reports.iter().find(|n| n.id == *id) {
+                        let _ = writeln!(out, "◉ {} {}", time(child.start), headline(child));
+                    } else {
+                        out.push_str("│ 子报告已移出历史\n");
+                    }
+                }
+            }
+            out.push_str("◆ Enter 切换原文 · Esc 返回");
+            return out;
+        }
+        let rows = self.rows();
+        let pos = self.position(&rows);
+        for (m, name) in [(15, "15 分钟"), (60, "1 小时"), (240, "4 小时")] {
+            let _ = write!(
+                out,
+                "{}{}  ",
+                if self.filter == Some(m) { "●" } else { "○" },
+                name
+            );
+        }
+        out.push('\n');
+        if let Some(i) = pos {
+            let r = rows[i];
+            let t = self.anchor.unwrap_or(r.start + (r.end - r.start) / 2);
+            let tick = (t - r.start) * 15 / (r.end - r.start).max(1);
+            let _ = writeln!(
+                out,
+                "◉ 阅读时刻  {}\n│ {}",
+                time(t),
+                (0..16)
+                    .map(|k| if k == tick { "┃" } else { "┊" })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        } else {
+            out.push_str(if rows.is_empty() {
+                "│ 当前粒度暂无报告\n"
+            } else {
+                "│ 此时刻没有报告，↓ 选择其他区间\n"
+            });
+        }
+        for (i, r) in rows
             .iter()
-            .filter(|r| self.filter.is_none_or(|n| n == r.minutes))
+            .enumerate()
+            .skip(pos.unwrap_or(0).saturating_sub(1))
+            .take(8)
         {
-            let level = match r.minutes {
-                15 => "15m",
-                60 => "1h",
-                _ => "4h",
+            let end = time(r.end);
+            let start = time(r.start);
+            let to = if start.get(..5) == end.get(..5) {
+                end.get(6..).unwrap_or(&end)
+            } else {
+                &end
+            };
+            let count = r.child_report_ids.len() + r.node_ids.len();
+            let source = if count > 0 {
+                format!(" · {count} 来源")
+            } else {
+                String::new()
             };
             let _ = writeln!(
                 out,
-                "◆ {level} · {} – {}",
-                time(r.start),
-                &time(r.end).get(6..).unwrap_or_default()
-            );
-            let _ = writeln!(out, "│ {} · {}", r.id, r.model);
-            if expanded {
-                prose(&mut out, &r.text);
-            } else {
-                let brief = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut it = brief.chars();
-                let mut text: String = it.by_ref().take(160).collect();
-                if it.next().is_some() {
-                    text.push('…');
+                "{} {start} – {to}{source}{}",
+                if pos == Some(i) { "◉" } else { "◆" },
+                if r.summary.user_actions.is_empty() {
+                    ""
+                } else {
+                    " · 需要你"
                 }
-                prose(&mut out, &text);
-            }
-        }
-        if out.is_empty() && self.filter.is_some() {
-            out.push_str("◆ No reports for this interval yet");
+            );
+            prose(&mut out, &headline(r));
         }
         out
     }
@@ -185,6 +302,7 @@ impl App {
         let session = session.to_owned();
         self.timeline.browser = Default::default();
         self.journal = Journal {
+            filter: Some(15),
             model: reports::load_model(&session).unwrap_or_default(),
             reports: reports::load(&session).unwrap_or_default(),
             due: reports::next_due(&session).unwrap_or_default(),
@@ -352,7 +470,8 @@ impl App {
         }
         if cmd == "reports" {
             self.journal.filter = match rest {
-                "" | "all" => None,
+                "" => Some(15),
+                "all" => None,
                 "15m" => Some(15),
                 "1h" => Some(60),
                 "4h" => Some(240),
@@ -361,6 +480,12 @@ impl App {
                     return true;
                 }
             };
+            self.journal.reading = None;
+            self.journal.parents.clear();
+            self.journal.source_node = None;
+            self.journal.source = 0;
+            self.journal.settings = false;
+            self.journal.anchor = None;
             self.timeline.view = TimelineView::Reports;
         } else {
             if self.journal.reply.is_some() {
@@ -469,5 +594,173 @@ impl App {
         self.diff_pane_auto_scroll = true;
         self.diff_pane_scroll = usize::MAX;
         true
+    }
+}
+
+fn headline(r: &Report) -> String {
+    let mut sentences = r
+        .text
+        .trim()
+        .split_inclusive(['。', '！', '？', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let first = sentences.next().unwrap_or("");
+    let legacy = if first.starts_with("目标：") || first.starts_with("目标是") {
+        sentences.next().unwrap_or(first)
+    } else {
+        first
+    };
+    let line = r
+        .summary
+        .progress
+        .first()
+        .map(String::as_str)
+        .unwrap_or(legacy);
+    let mut chars = line.chars();
+    let mut result: String = chars.by_ref().take(32).collect();
+    if chars.next().is_some() {
+        if let Some((clause, _)) = result.rsplit_once(['，', '；'])
+            && clause.chars().count() >= 12
+        {
+            result = clause.to_owned();
+        }
+        result.push('…');
+    }
+    result
+}
+impl App {
+    pub(super) fn report_key(&mut self, code: crossterm::event::KeyCode) -> bool {
+        use crossterm::event::KeyCode::*;
+        if self.timeline.view != TimelineView::Reports {
+            return false;
+        }
+        let j = &mut self.journal;
+        if j.source_node.is_some() {
+            if code != Esc {
+                return false;
+            }
+            j.source_node = None;
+        } else if j.settings || j.reading.is_some() {
+            match code {
+                Esc => {
+                    j.settings = false;
+                    j.raw = false;
+                    if let Some((id, index)) = j.parents.pop() {
+                        j.reading = Some(id);
+                        j.source = index;
+                    } else {
+                        j.reading = None;
+                        j.source = 0;
+                    }
+                }
+                Left | Right | Tab if !j.settings => {
+                    let Some(r) = j.reports.iter().find(|r| Some(&r.id) == j.reading.as_ref())
+                    else {
+                        return false;
+                    };
+                    let count = r.node_ids.len() + r.child_report_ids.len();
+                    if count == 0 {
+                        return false;
+                    }
+                    if code == Left {
+                        j.source = (j.source + count - 1) % count;
+                    } else if code == Right {
+                        j.source = (j.source + 1) % count;
+                    } else if let Some(id) = r.node_ids.get(j.source) {
+                        j.source_node = Some(id.clone());
+                    } else if let Some(id) = r.child_report_ids.get(j.source - r.node_ids.len()) {
+                        j.parents.push((r.id.clone(), j.source));
+                        j.reading = Some(id.clone());
+                        j.source = 0;
+                        j.raw = false;
+                    }
+                }
+                Enter if !j.settings => j.raw = !j.raw,
+                _ => return false,
+            }
+        } else {
+            let rows = j.rows();
+            let pos = j.position(&rows);
+            match code {
+                Left | Right => {
+                    let levels = [15, 60, 240];
+                    let i = levels
+                        .iter()
+                        .position(|m| Some(*m) == j.filter)
+                        .unwrap_or(0);
+                    let anchor = j
+                        .anchor
+                        .or_else(|| pos.map(|p| rows[p].start + (rows[p].end - rows[p].start) / 2));
+                    j.anchor = anchor;
+                    j.filter = Some(
+                        levels[if code == Left {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(2)
+                        }],
+                    );
+                }
+                Up | Down | Char('j' | 'k') | End if !rows.is_empty() => {
+                    let i = match (code, pos) {
+                        (End, _) | (_, None) => 0,
+                        (Up | Char('k'), Some(i)) => i.saturating_sub(1),
+                        (_, Some(i)) => (i + 1).min(rows.len() - 1),
+                    };
+                    let r = rows[i];
+                    j.anchor = Some(r.start + (r.end - r.start) / 2);
+                }
+                Enter => {
+                    if let Some(i) = pos {
+                        let r = rows[i];
+                        let id = r.id.clone();
+                        j.anchor.get_or_insert(r.start + (r.end - r.start) / 2);
+                        j.reading = Some(id);
+                        j.raw = false;
+                    }
+                }
+                Char('s') => j.settings = true,
+                _ => return false,
+            }
+        }
+        self.refresh_todos_view_now();
+        self.diff_pane_auto_scroll = false;
+        self.diff_pane_scroll = 0;
+        true
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+    #[test]
+    fn timeline_report_anchor_survives_rollup_and_refresh() {
+        let report = |minutes: u32, start: i64, text: &str| -> Report {
+            serde_json::from_value(serde_json::json!({"id":format!("r{minutes}-{start}"),"minutes":minutes,"start":start,"end":start+60*i64::from(minutes),"text":text,"model":"local"})).unwrap()
+        };
+        assert_eq!(
+            headline(&report(15, 0, "目标：构建。尚未部署。")),
+            "尚未部署。"
+        );
+        let mut j = Journal {
+            reports: vec![
+                report(15, 0, "旧报告"),
+                report(15, 900, "新报告。附录"),
+                report(60, 0, "小时"),
+            ],
+            filter: Some(15),
+            ..Default::default()
+        };
+        let feed = crate::timeline_feed::Feed::default();
+        let view = j.report_text(&feed);
+        assert!(view.find("新报告").unwrap() < view.find("旧报告").unwrap());
+        assert!(!view.contains("附录"));
+        j.anchor = Some(900);
+        j.filter = Some(60);
+        assert_eq!(j.position(&j.rows()), Some(0));
+        j.filter = Some(15);
+        j.reports.push(report(15, 1800, "新增"));
+        assert_eq!(j.position(&j.rows()), Some(1));
+        j.anchor = Some(2700);
+        assert_eq!(j.position(&j.rows()), None);
     }
 }

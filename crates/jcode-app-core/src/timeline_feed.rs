@@ -96,6 +96,28 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn replacement_plan_preserves_closed_goal() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut task: TodoItem = serde_json::from_value(
+            serde_json::json!({"id":"a","content":"Build","priority":"high","status":"completed"}),
+        )?;
+        feed.apply(
+            &Input {
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            Some((&plan, &[task.clone()])),
+        )?;
+        task.id = "b".into();
+        task.status = "in_progress".into();
+        feed.apply(&Input::default(), Some((&plan, &[task])))?;
+        assert_eq!(feed.objectives[0].tasks[0].id, "a");
+        assert_eq!(feed.objective().unwrap().status, "in_progress");
+        assert_eq!(feed.objectives.len(), 2);
+        Ok(())
+    }
+    #[test]
     fn worker_is_atomic_and_invalid_reference_does_not_publish() -> Result<()> {
         let mut feed = Feed::default();
         let mut task: TodoItem = serde_json::from_value(
@@ -215,6 +237,18 @@ impl Feed {
             .objective
             .clone()
             .unwrap_or_else(|| self.current.clone());
+        // An implicit replacement plan after a closed goal must not rewrite its history.
+        if input.objective.is_none()
+            && let Some(previous) = self.objective()
+            && matches!(previous.status.as_str(), "completed" | "cancelled")
+            && let Some((_, items)) = plan
+            && !items.is_empty()
+            && !items
+                .iter()
+                .any(|item| previous.tasks.iter().any(|t| t.id == item.id))
+        {
+            id = format!("plan-{}", self.revision + 1);
+        }
         if id.is_empty() {
             id = "main".into()
         }

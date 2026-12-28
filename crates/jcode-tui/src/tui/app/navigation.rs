@@ -529,6 +529,13 @@ impl App {
     ) -> bool {
         if self.diff_pane_focus
             && self.timeline_visible()
+            && modifiers.is_empty()
+            && self.report_key(code)
+        {
+            return true;
+        }
+        if self.diff_pane_focus
+            && self.timeline_visible()
             && code == KeyCode::Esc
             && self.timeline.view != crate::tui::TimelineView::Live
         {

@@ -79,7 +79,6 @@ export default class Panel extends View {
         .on_click((_,cx)=>{this.selection.folded=!this.selection.folded;cx.notify();})))
       .when(Boolean(agent), el => {
         const color=t[agent.status] ?? t.muted;
-        if (!isContext) return el.child(div().text_size(11.5).text_color(color).child(agent.status));
         const status={working:'工作中', idle:'空闲', done:'已完成', blocked:'等待中'}[agent.status];
         return el.child(h_flex().items_center().gap(6)
           .child(div().size(6).rounded(3).bg(agent.status==='idle'?t.ansi6:color))

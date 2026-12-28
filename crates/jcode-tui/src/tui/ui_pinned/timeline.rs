@@ -34,7 +34,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         {
             result.push(Line::default());
         }
-        if row == "─ NOW" {
+        if row == "─ NOW" || row.contains("时间线 ·") {
             anchor = Some(result.len());
         }
         let (mark, label) = row.split_once(' ').unwrap_or(("", row));
@@ -76,6 +76,17 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                 0,
                 Span::styled(format!("{symbol} "), Style::default().fg(color)),
             );
+        }
+        if row.starts_with("◉ ")
+            || row.starts_with("╰─›")
+            || row.starts_with("  ›")
+            || row.starts_with("╭─")
+        {
+            for line in &mut wrapped {
+                line.style = Style::default()
+                    .fg(accent_color())
+                    .add_modifier(ratatui::style::Modifier::BOLD);
+            }
         }
         result.extend(wrapped);
     }
@@ -126,8 +137,8 @@ pub(super) fn draw(
     let w = body.width as usize;
     if body.height >= 5 {
         let tabs = [
-            (TimelineView::Live, "1 Live"),
-            (TimelineView::Reports, "2 Reports"),
+            (TimelineView::Live, "1 实时"),
+            (TimelineView::Reports, "2 报告"),
         ];
         let mut head = vec![fit(
             &Line::from(
@@ -150,10 +161,12 @@ pub(super) fn draw(
             w,
         )];
         if view == TimelineView::Discussion {
-            head[0] = Line::from("Discussion · 1 Live  2 Reports");
+            head[0] = Line::from("讨论 · 1 实时  2 报告");
         }
         head.push(fit(&Line::from(title.to_owned()), w));
-        if let Some(p) = percent {
+        if let Some(p) = percent
+            && view == TimelineView::Live
+        {
             let suffix = format!(" {p}%");
             let cells = w.saturating_sub(suffix.len());
             let mut end = 0;
@@ -186,7 +199,23 @@ pub(super) fn draw(
     }
     if body.height >= 5 {
         body.height -= 1;
-        let hint = if !follow {
+        let hint = if view == TimelineView::Reports {
+            if content.contains("Esc 返回报告") {
+                "↑↓ 滚动 Esc 返回报告"
+            } else if content.contains("切换原文") {
+                "↑↓ 滚动 Enter 原文 Esc 返回"
+            } else if content.contains("/timeline model") {
+                "Esc 返回"
+            } else {
+                "←→ 粒度 ↑↓ 选择 Enter 读 S 设置 Esc 退"
+            }
+        } else if view == TimelineView::Live && content.contains("时间线 ·") {
+            if content.contains("Space 筛选") {
+                "Space 筛选  Enter 折叠  Tab 返回"
+            } else {
+                "Tab 切区 Enter 详情 F 筛选 R 报告"
+            }
+        } else if !follow {
             "End · resume live"
         } else if focused {
             if expanded {
@@ -245,7 +274,8 @@ fn draw_body(
     let start = if follow {
         match view {
             Some(TimelineView::Live) => anchor.saturating_sub(h.saturating_sub(3).min(h / 3)),
-            Some(TimelineView::Reports | TimelineView::Discussion) => max,
+            Some(TimelineView::Reports) => 0,
+            Some(TimelineView::Discussion) => max,
             None => 0,
         }
     } else {

@@ -172,6 +172,7 @@ impl Panels {
                 data["panel"] = json!(self.panel_action);
                 data["timelineLabel"] = json!(super::timeline_agents::session_label(app));
                 data["timelineThread"] = app.journal.panel_thread(session);
+                data["timelineModel"] = json!(app.journal.report_model());
                 data["treeNumber"] = json!(app.tree_number);
                 let tree = app
                     .tree_snapshot
@@ -357,6 +358,7 @@ fn attach_timeline(
     timeline["thread"] = value["timelineThread"].take();
     timeline["label"] = value["timelineLabel"].take();
     timeline["reports"] = json!(reports);
+    timeline["reportModel"] = value["timelineModel"].take();
     value["timeline"] = timeline;
 }
 
