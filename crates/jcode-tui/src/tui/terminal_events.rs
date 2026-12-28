@@ -61,6 +61,7 @@ struct ColorReports {
     expecting_until: Option<Instant>,
     split_escape: bool,
     windows_console: bool,
+    herdr_bel: bool,
     // Win32 can deliver ST as a plain backslash after dropping ESC.
     pending_st_until: Option<Instant>,
 }
@@ -93,7 +94,8 @@ impl ColorReports {
 
     fn expire(&mut self, now: Instant) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
-            if self.windows_console
+            if !self.herdr_bel
+                && self.windows_console
                 && self.expecting_until.is_some()
                 && parse_background_report(&self.body).is_some()
             {
@@ -104,12 +106,64 @@ impl ColorReports {
             // Replay an ordinary Alt+] chord, but never replay half a report.
             self.reset(!self.recognized());
         }
+        if self.herdr_bel
+            && self.started.is_none()
+            && self.expecting_until.is_some_and(|end| now >= end)
+        {
+            self.expecting_until = None;
+        }
+    }
+
+    // ConPTY drops ESC and BEL. Herdr emits exactly ]11;rgb:hhhh/hhhh/hhhh,
+    // so finish at the last digit and never consume a typed backslash.
+    fn push_herdr(&mut self, event: Event, now: Instant) {
+        let Event::Key(key) = &event else {
+            unreachable!()
+        };
+        let plain = key.modifiers.is_empty();
+        if self.started.is_none() {
+            if plain && key.code == KeyCode::Char(']') && self.expecting_until.is_some() {
+                self.started = Some(now);
+                self.held.push(event);
+            } else {
+                self.ready.push_back(event);
+            }
+            return;
+        }
+        const FORMAT: &[u8] = b"11;rgb:####/####/####";
+        let expected = FORMAT[self.body.len()];
+        if let KeyCode::Char(ch) = key.code
+            && plain
+            && (if expected == b'#' {
+                ch.is_ascii_hexdigit()
+            } else {
+                ch == char::from(expected)
+            })
+        {
+            self.body.push(ch);
+            self.held.push(event);
+            if self.body.len() == FORMAT.len() {
+                self.mode = parse_background_report(&self.body);
+                self.expecting_until = None;
+                self.reset(false);
+            }
+        } else if self.recognized() {
+            // Deliver unrelated input immediately and continue the color reply.
+            self.ready.push_back(event);
+        } else {
+            self.reset(true);
+            self.push_herdr(event, now);
+        }
     }
 
     fn push(&mut self, event: Event, now: Instant) {
-        self.expire(now);
+        // For Herdr, expire only after draining queued console input. A pause
+        // in the renderer does not mean the terminal stopped sending bytes.
+        if !self.herdr_bel {
+            self.expire(now);
+        }
         let Event::Key(key) = &event else {
-            if !self.recognized() {
+            if !self.herdr_bel && !self.recognized() {
                 self.reset(true);
             }
             self.ready.push_back(event);
@@ -117,6 +171,10 @@ impl ColorReports {
         };
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
             self.ready.push_back(event);
+            return;
+        }
+        if self.herdr_bel {
+            self.push_herdr(event, now);
             return;
         }
         // Only the very next press can finish an interrupted, valid reply.
@@ -331,6 +389,9 @@ impl RuntimeTheme {
         let input_idle = self
             .last_input
             .is_none_or(|at| now.saturating_duration_since(at) >= INPUT_IDLE_AFTER);
+        if !self.unfocused && self.reports.herdr_bel {
+            return QUERY_INTERVAL;
+        }
         if self.unfocused || input_idle {
             UNFOCUSED_QUERY_INTERVAL
         } else {
@@ -451,6 +512,11 @@ fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
     if !state.queries_enabled {
         return;
     }
+    // Drain a late Win32 reply before sending another one. Otherwise a
+    // stalled UI could receive two reports for a single outstanding query.
+    if state.reports.herdr_bel && state.reports.expecting_until.is_some() {
+        return;
+    }
     if state.cache_query_at.is_some_and(|at| now >= at) {
         state.cache_query_at = None;
         // tmux consumes outer-terminal color replies to update its cache.
@@ -480,7 +546,12 @@ fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
 
 fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: bool) {
     // Query only the background. No stdin read and no blocking response wait.
-    let query = background_query(passthrough);
+    let herdr_bel = super::theme_detect::windows_herdr() && !passthrough;
+    let query = if herdr_bel {
+        &b"\x1b]11;?\x07"[..]
+    } else {
+        background_query(passthrough)
+    };
     let mut stdout = io::stdout().lock();
     if stdout
         .write_all(query)
@@ -488,6 +559,7 @@ fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: b
         .is_ok()
     {
         state.reports.windows_console = cfg!(windows);
+        state.reports.herdr_bel = herdr_bel;
         state.reports.expecting_until = Some(now + REPORT_TIMEOUT);
     }
 }
@@ -587,6 +659,9 @@ impl EventStream {
                 }
                 #[cfg(windows)]
                 Poll::Pending => {
+                    if state.reports.herdr_bel {
+                        state.reports.expire(Instant::now());
+                    }
                     state.paste.idle(Instant::now());
                     return match take_event(state) {
                         Some(event) => Poll::Ready(Some(Ok(event))),
@@ -612,7 +687,9 @@ impl Stream for EventStream {
         let fired = this.tick.as_mut().poll(cx).is_ready();
         if fired {
             let now = Instant::now();
-            state.reports.expire(now);
+            if !state.reports.herdr_bel {
+                state.reports.expire(now);
+            }
             query_if_due(&mut state, now, false);
         }
         let result = this.poll_events(&mut state, cx);
@@ -709,6 +786,59 @@ mod tests {
         let bracket = key(']', KeyModifiers::NONE);
         state.push_event(bracket.clone());
         assert_eq!(state.reports.ready.pop_front(), Some(bracket));
+    }
+
+    #[test]
+    fn herdr_bel_updates_without_consuming_a_typed_backslash() {
+        let now = Instant::now();
+        let mut filter = ColorReports {
+            windows_console: true,
+            herdr_bel: true,
+            ..Default::default()
+        };
+        for (body, mode) in [
+            ("ffff/ffff/ffff", ThemeMode::Light),
+            ("2828/2c2c/3434", ThemeMode::Dark),
+        ] {
+            filter.expecting_until = Some(now + REPORT_TIMEOUT);
+            for ch in "]11;rgb:".chars() {
+                filter.push(key(ch, KeyModifiers::NONE), now);
+            }
+            let late = now + REPORT_TIMEOUT * 3;
+            for ch in format!("中{body}\\").chars() {
+                filter.push(key(ch, KeyModifiers::NONE), late);
+            }
+            assert_eq!(filter.mode.take(), Some(mode));
+            assert_eq!(
+                filter.ready.pop_front(),
+                Some(key('中', KeyModifiers::NONE))
+            );
+            assert_eq!(
+                filter.ready.pop_front(),
+                Some(key('\\', KeyModifiers::NONE))
+            );
+            assert!(filter.ready.is_empty() && filter.expecting_until.is_none());
+        }
+    }
+
+    #[test]
+    fn herdr_bel_preserves_unrequested_input_and_partial_prefix() {
+        let now = Instant::now();
+        let mut filter = ColorReports {
+            windows_console: true,
+            herdr_bel: true,
+            ..Default::default()
+        };
+        for text in ["]11;rgb:ffff/ffff/ffff", "]1", "]C:\\foo"] {
+            let keys: Vec<_> = text.chars().map(|ch| key(ch, KeyModifiers::NONE)).collect();
+            for event in &keys {
+                filter.push(event.clone(), now);
+            }
+            filter.expire(now + PREFIX_TIMEOUT);
+            assert_eq!(filter.ready.drain(..).collect::<Vec<_>>(), keys);
+            assert_eq!(filter.mode, None);
+            filter.expecting_until = Some(now + REPORT_TIMEOUT);
+        }
     }
 
     fn windows_body(now: Instant, body: &str) -> ColorReports {
