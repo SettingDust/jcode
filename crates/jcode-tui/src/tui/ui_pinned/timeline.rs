@@ -23,6 +23,104 @@ fn layout(content: &str, width: usize) -> std::rc::Rc<Layout> {
     })
 }
 
+fn columns(left: Line<'static>, right: &str, color: Color, width: usize) -> Line<'static> {
+    if right.is_empty() || width < 12 {
+        return fit(&left, width);
+    }
+    let suffix = fit(
+        &Line::from(Span::styled(right.to_owned(), Style::default().fg(color))),
+        width.saturating_sub(9).min(width / 2),
+    );
+    let mut line = fit(&left, width.saturating_sub(suffix.width() + 1));
+    line.spans.push(Span::raw(
+        " ".repeat(width.saturating_sub(line.width() + suffix.width())),
+    ));
+    line.spans.extend(suffix.spans);
+    line
+}
+
+fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<'static>> {
+    let offset = left.char_indices().nth(4)?.0;
+    let (rail, body) = left.split_at(offset);
+    if !matches!(
+        rail.trim(),
+        "" | "╭─" | "╭─›" | "╰─›" | "╰─│" | "│" | "│ ›" | "│ │" | "›" | "╭─│"
+    ) {
+        return None;
+    }
+    let mut spans = vec![Span::styled(
+        rail.to_owned(),
+        Style::default().fg(accent_color()),
+    )];
+    let mut rest = body;
+    let mut lane = None;
+    let mut status = dim_color();
+    let palette = [
+        accent_color(),
+        rgb(197, 161, 255),
+        rgb(103, 220, 185),
+        rgb(247, 153, 184),
+    ];
+    for (i, color) in palette.into_iter().enumerate() {
+        let Some((symbol, tail)) = rest.split_once(' ') else {
+            break;
+        };
+        let ink = match symbol {
+            "│" => color,
+            "\u{eba4}" => rgb(103, 220, 185),
+            "\u{ea87}" => rgb(255, 129, 139),
+            "\u{ea6c}" | "\u{f4e3}" => rgb(242, 185, 97),
+            "\u{eabc}" | "\u{ea76}" => dim_color(),
+            "\u{f192}" | "\u{f101d}" | "◇" => color,
+            _ => break,
+        };
+        if symbol != "│" {
+            lane = Some(i);
+            status = ink;
+        }
+        spans.push(Span::styled(format!("{symbol} "), Style::default().fg(ink)));
+        rest = tail;
+    }
+    let lane = lane?;
+    let tint = if spans.len() > 2 {
+        palette[lane]
+    } else {
+        status
+    };
+    if let Some((num, title)) = rest.split_once(' ')
+        && num.len() == 2
+        && num.bytes().all(|b| b.is_ascii_digit())
+    {
+        spans.push(Span::styled(format!("{num} "), Style::default().fg(tint)));
+        rest = title;
+    }
+    let alert = body.contains(['\u{ea87}', '\u{ea6c}']);
+    spans.push(Span::styled(
+        rest.to_owned(),
+        Style::default().fg(if alert { status } else { Color::Reset }),
+    ));
+    let mut line = columns(
+        Line::from(spans),
+        right,
+        if right.contains(':') {
+            dim_color()
+        } else {
+            tint
+        },
+        width,
+    );
+    if active {
+        line.style = Style::default()
+            .bg(if alert {
+                rgb(55, 40, 39)
+            } else {
+                rgb(36, 50, 71)
+            })
+            .add_modifier(ratatui::style::Modifier::BOLD);
+    }
+    Some(line)
+}
+
 fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
     let mut result = Vec::new();
     let mut anchor = None;
@@ -36,17 +134,35 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         {
             result.push(Line::default());
         }
-        let selected = row.starts_with("╭─›")
+        if row.starts_with("Space 筛选") {
+            continue;
+        }
+        let selected = row.starts_with("◉ › Todo")
+            || row.starts_with("╭─›")
             || row.starts_with("╰─›")
             || row.starts_with("  ›")
             || row.starts_with("│ ›");
         let active = selected || (!focus_tasks && row.starts_with("╭─"));
-        if selected || row.starts_with("◉ ") && row.contains(" 来源") {
+        if selected || row.starts_with("◉ ") && row.contains(" – ") {
             anchor = Some(result.len());
         } else if anchor.is_none() && (row == "─ NOW" || row.contains("时间线 ·")) {
             anchor = Some(result.len());
         }
         let (left, right) = row.split_once('\t').unwrap_or((row, ""));
+        if let Some(line) = node_row(left, right, active, width) {
+            result.push(line);
+            continue;
+        }
+        if left.starts_with("┊         ") {
+            result.push(fit(
+                &Line::from(Span::styled(
+                    left.to_owned(),
+                    Style::default().fg(dim_color()),
+                )),
+                width,
+            ));
+            continue;
+        }
         let (mark, label) = left
             .split_once(' ')
             .filter(|(m, _)| matches!(*m, "◉" | "─" | "!" | "●" | "◆" | "×" | "┊" | "│" | "◇"))
@@ -122,28 +238,8 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     span.style = span.style.fg(rgb(242, 185, 97));
                 }
             }
-            // Keep parallel lanes in the same color on task and event rows.
-            if n == 0
-                && (left.starts_with("  ")
-                    || left.starts_with("╭─")
-                    || left.starts_with("╰─")
-                    || left.starts_with("│ "))
-                && let Some(first) = line.spans.first()
-                && let Some((offset, _)) = first.content.char_indices().nth(4)
-            {
-                let (prefix, rest) = first.content.split_at(offset);
-                let count = rest.len() - rest.trim_start_matches("│ ").len();
-                if count > 0 {
-                    let mut spans = vec![Span::styled(prefix.to_owned(), first.style)];
-                    for color in [accent_color(), rgb(197, 161, 255), rgb(103, 220, 185)]
-                        .into_iter()
-                        .take(count / "│ ".len())
-                    {
-                        spans.push(Span::styled("│ ", Style::default().fg(color)));
-                    }
-                    spans.push(Span::styled(rest[count..].to_owned(), first.style));
-                    line.spans.splice(..1, spans);
-                }
+            if mark == "!" {
+                line.style = line.style.bg(rgb(49, 40, 30));
             }
             if n == 0 && reserve > 0 {
                 let pad = width.saturating_sub(line.width() + right_width);
@@ -187,15 +283,16 @@ pub(super) fn draw(
         expanded,
         follow,
     } = header;
-    let title_line = Line::from(vec![
-        Span::styled(
-            " Timeline ",
-            Style::default()
-                .fg(accent_color())
-                .add_modifier(ratatui::style::Modifier::BOLD),
-        ),
-        Span::raw(format!("· {session} ")),
-    ]);
+    let title_line = columns(
+        Line::from(format!(" {session}")),
+        match view {
+            TimelineView::Live => "Timeline  \u{ebf0} R 报告",
+            TimelineView::Reports => "‹ 定时报告",
+            TimelineView::Discussion => "‹ 节点讨论",
+        },
+        accent_color(),
+        (area.width as usize).saturating_sub(4),
+    );
     let Some(mut body) = super::super::draw_right_rail_chrome(
         frame,
         area,
@@ -208,44 +305,48 @@ pub(super) fn draw(
         return;
     }
     super::super::clear_area(frame, body);
+    let mut content = content;
     let w = body.width as usize;
     if body.height >= 5 {
-        let tabs = [
-            (TimelineView::Live, "1 实时"),
-            (TimelineView::Reports, "2 报告"),
-        ];
-        let mut head = vec![fit(
-            &Line::from(
-                tabs.into_iter()
-                    .map(|(tab, label)| {
-                        Span::styled(
-                            format!("{label} "),
-                            if view == tab {
-                                Style::default().fg(accent_color()).add_modifier(
-                                    ratatui::style::Modifier::BOLD
-                                        | ratatui::style::Modifier::UNDERLINED,
-                                )
-                            } else {
-                                Style::default().fg(dim_color())
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            w,
-        )];
-        if view == TimelineView::Discussion {
-            head[0] = Line::from("讨论 · 1 实时  2 报告");
-        }
+        let mut head = Vec::new();
         if view == TimelineView::Live {
-            head.push(fit(&Line::from(title.to_owned()), w));
-        } else if view == TimelineView::Reports {
-            head[0] = Line::from("‹ 定时报告                S 设置");
-        } else {
-            head[0] = Line::from("‹ 节点讨论");
+            let state = content
+                .lines()
+                .next()
+                .and_then(|r| r.strip_prefix("◆ "))
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "进行中"
+                            | "已完成"
+                            | "待确认"
+                            | "受阻"
+                            | "已取消"
+                            | "目标已完成 · 仍有关联任务"
+                    )
+                });
+            if state.is_some() {
+                content = content.split_once('\n').map_or("", |(_, tail)| tail);
+            }
+            let ink = match state {
+                Some("已完成") => rgb(103, 220, 185),
+                Some("受阻" | "待确认") => rgb(242, 185, 97),
+                _ => accent_color(),
+            };
+            head.push(columns(
+                Line::from(Span::styled(
+                    title.to_owned(),
+                    Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+                )),
+                state.unwrap_or_default(),
+                ink,
+                w,
+            ));
         }
         if let Some(p) = percent
             && view == TimelineView::Live
+            && content.contains(" Todo")
+            && !content.contains("━━ ")
         {
             let suffix = format!(" {p}%");
             let cells = w.saturating_sub(suffix.len());
@@ -293,11 +394,13 @@ pub(super) fn draw(
             } else if content.contains("/timeline model") {
                 "Esc 返回"
             } else {
-                "←→ 区间 ↑↓ 选择 Enter 读 Tab 切区 Esc 退"
+                "←→ 区间 ↑↓ 选择 Enter 阅读 S 设置"
             }
-        } else if view == TimelineView::Live && content.contains("时间线 ·") {
+        } else if view == TimelineView::Live
+            && (content.contains("时间线 ·") || content.contains(" Todo"))
+        {
             if content.contains("Space 筛选") {
-                "↑↓ 选择  Space 筛选  Enter 折叠/展开  Tab"
+                "Tab 切区 ↑↓ 选择 Space 筛选 Enter 展开"
             } else if content.contains("Esc 清除") {
                 "↑↓ 选择  Esc 清除并返回原位  End 最新"
             } else if content.contains("回看中") {
@@ -305,7 +408,7 @@ pub(super) fn draw(
             } else if !content.contains(" Todo") {
                 "↑↓ 选择  Enter 详情  End 最新  R 报告"
             } else {
-                "↑↓ 选择 Tab 切区 Enter 详情 D 讨论 R 报告"
+                "Tab 切区 ↑↓ 选择 Enter 详情 D 讨论"
             }
         } else if !follow {
             "End · resume live"
@@ -384,6 +487,17 @@ fn draw_body(
     super::super::set_last_diff_pane_effective_scroll(start);
     record_side_pane_snapshot(lines, start, end, body);
     let mut visible = lines[start..end].to_vec();
+    if view == Some(TimelineView::Live)
+        && follow
+        && h >= 8
+        && start > 0
+        && *anchor > start
+        && let Some(todo) = lines[..start]
+            .iter()
+            .find(|line| line.spans.iter().any(|s| s.content.contains(" Todo")))
+    {
+        visible[0] = todo.clone();
+    }
     apply_side_selection_highlight(app, &mut visible, start);
     frame.render_widget(Paragraph::new(visible), body);
 }
@@ -391,6 +505,28 @@ fn draw_body(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn parallel_tracks_keep_time_and_color_at_42_columns() {
+        let text = "  › │ │ │ \u{f192} 04 很长的验证任务名称需要为右侧时间留出位置\t16:22\n  │ │ │ │ ◇ 04 回归\t16:23";
+        let (lines, anchor) = rows(text, 42);
+        assert_eq!(anchor, 0);
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            assert_eq!(line.width(), 42);
+            assert_eq!(line.spans.last().unwrap().content.len(), 5);
+        }
+    }
+    #[test]
+    fn report_without_sources_and_collapsed_todo_have_anchors() {
+        for text in [
+            "◆ 报告\n◉ 12-28 16:15 – 16:30",
+            "◆ 任务\n◉ › Todo\t4/4\nSpace 筛选",
+        ] {
+            let (lines, anchor) = rows(text, 42);
+            assert_eq!(anchor, 1);
+            assert_eq!(lines.len(), 2);
+        }
+    }
     #[test]
     fn selected_task_is_anchor_and_time_stays_in_bounds() {
         let text = "◆ Todo\t2/4\n╭─› 验证缩放和吸附位置\t16:22\n│ 时间线 · 实时\nSpace 筛选";

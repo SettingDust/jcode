@@ -191,6 +191,13 @@ fn icon(s: &str) -> &'static str {
         _ => "\u{f101d}",
     }
 }
+fn track(lane: Option<usize>, count: usize, glyph: &str) -> String {
+    let Some(index) = lane.filter(|&i| i < 4) else {
+        return glyph.to_owned();
+    };
+    let trailing = count.min(4).saturating_sub(index + 1);
+    format!("{}{glyph}{}", "│ ".repeat(index), " │".repeat(trailing))
+}
 fn line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -406,9 +413,7 @@ impl Browser {
             "needs_review" => "待确认",
             _ => "进行中",
         };
-        if state != "已完成" || tasks.is_empty() {
-            let _ = writeln!(s, "◆ {state}");
-        }
+        let _ = writeln!(s, "◆ {state}");
         let mut completed = std::collections::HashMap::new();
         for n in self.feed.nodes.iter().rev().filter(|n| {
             n.objective_id == goal.id
@@ -422,9 +427,8 @@ impl Browser {
         let selected = self.selected();
         let history = selected.is_some_and(|n| n.objective_id != goal.id);
         let delivered = goal.status == "completed" && tasks.iter().all(|t| t.status == "completed");
-        let compact = !self.focus_tasks
-            && (history
-                || ((delivered || goal.status == "needs_review") && !self.expand_completed));
+        let compact = history && !self.focus_tasks
+            || ((delivered || goal.status == "needs_review") && !self.expand_completed);
         let lanes = tasks
             .iter()
             .enumerate()
@@ -456,11 +460,16 @@ impl Browser {
             let done = tasks.iter().filter(|t| t.status == "completed").count();
             let _ = writeln!(
                 s,
-                "◆ {} Todo\t{done}/{}",
+                "{} {} Todo\t{done}/{}",
+                if self.focus_tasks && compact {
+                    "◉"
+                } else {
+                    "◆"
+                },
                 if compact || self.folded { "›" } else { "⌄" },
                 tasks.len()
             );
-            if phases.len() > 1 || delivered {
+            if !history && tasks.len() <= 12 && (phases.len() > 1 || delivered) {
                 let segments = tasks
                     .iter()
                     .take(12)
@@ -473,7 +482,16 @@ impl Browser {
                     .join(" ");
                 let _ = writeln!(s, "{} {segments}", if delivered { "●" } else { "×" });
             }
-            if compact {
+            if compact && history {
+                if let Some(t) = tasks.get(self.task_index) {
+                    let _ = writeln!(
+                        s,
+                        "× {:02} {}\tHome 定位",
+                        self.task_index + 1,
+                        line(&t.title)
+                    );
+                }
+            } else if compact {
                 let summary = phases
                     .keys()
                     .map(|p| format!("阶段 {p:02}"))
@@ -542,11 +560,10 @@ impl Browser {
                         st if intervention(st) => "需要你".into(),
                         _ => line(&t.status),
                     };
-                    let tracks = "│ ".repeat(lane.unwrap_or(0).min(3));
+                    let tracks = track(lane, lanes.len(), icon(&t.status));
                     let _ = writeln!(
                         s,
-                        "{rail}{mark} {tracks}{} {:02} {}\t{status}",
-                        icon(&t.status),
+                        "{rail}{mark} {tracks} {:02} {}\t{status}",
                         i + 1,
                         line(&t.title)
                     );
@@ -554,8 +571,13 @@ impl Browser {
                         let _ = writeln!(s, "│   └ {}", line(&t.reason));
                     }
                 }
-                if lanes.len() > 4 && !self.expanded_tracks && !self.folded {
-                    let _ = writeln!(s, "◉ 另有 {} 项并行 · Enter 展开", lanes.len() - 4);
+                let hidden = lanes
+                    .iter()
+                    .skip(4)
+                    .filter(|&&index| index != self.task_index)
+                    .count();
+                if hidden > 0 && !self.expanded_tracks && !self.folded {
+                    let _ = writeln!(s, "◆ 另有 {hidden} 项并行\tTab 任务");
                 }
             }
             for (i, t) in tasks
@@ -584,15 +606,15 @@ impl Browser {
             .enumerate()
             .find(|(_, t)| Some(&t.id) == self.task.as_ref())
         {
-            format!("时间线 · {:02} {}  Esc 清除", i + 1, line(&t.title))
+            format!("时间线 · {:02} {}\tEsc 清除", i + 1, line(&t.title))
         } else if self.cursor > 0 {
             "时间线 · 回看中  End 回到当前".into()
         } else if self.raw_events {
-            "原始记录\tV 关键进展".into()
+            "时间线 · 原始记录\tV 关键进展".into()
         } else if delivered && selected.is_some_and(|n| n.kind == "result") {
             "时间线 · 已交付\tV 原始记录".into()
         } else if delivered {
-            "已完成\tV 原始记录".into()
+            "时间线 · 已完成\tV 原始记录".into()
         } else if let Some(k) = linked {
             format!("时间线 · {}", line(&tasks[k].title))
         } else if parallel {
@@ -639,11 +661,25 @@ impl Browser {
             let task = tasks
                 .iter()
                 .position(|t| n.objective_id == goal.id && n.task_ids.contains(&t.id));
-            let number = task.map(|i| format!("{:02} ", i + 1)).unwrap_or_default();
-            let tracks = task
-                .and_then(|i| lanes.iter().position(|k| *k == i))
-                .map(|l| "│ ".repeat(l.min(3)))
+            let old_task = if n.objective_id != goal.id {
+                self.feed
+                    .objectives
+                    .iter()
+                    .find(|o| o.id == n.objective_id)
+                    .and_then(|o| {
+                        o.tasks
+                            .iter()
+                            .filter(|t| t.status != "cancelled")
+                            .position(|t| n.task_ids.contains(&t.id))
+                    })
+            } else {
+                None
+            };
+            let number = task
+                .or(old_task)
+                .map(|i| format!("{:02} ", i + 1))
                 .unwrap_or_default();
+            let lane = task.and_then(|i| lanes.iter().position(|k| *k == i));
             let active = !self.focus_tasks && self.cursor == i;
             let result_card = delivered
                 && active
@@ -652,10 +688,10 @@ impl Browser {
                 && !self.raw_events
                 && self.task.is_none()
                 && !self.focus_tasks;
-            let state_icon = if matches!(n.status.as_str(), "failed" | "blocked" | "needs_user") {
-                "!"
-            } else {
-                icon(&n.status)
+            let state_icon = match n.status.as_str() {
+                "failed" | "blocked" | "needs_user" | "needs_review" => icon(&n.status),
+                _ if n.kind == "decision" => "◇",
+                _ => icon(&n.status),
             };
             if result_card && !self.open {
                 if n.title != "已交付" && n.title != "已完成" {
@@ -684,7 +720,7 @@ impl Browser {
             } else {
                 let _ = writeln!(
                     s,
-                    "{}{} {tracks}{} {number}{}\t{time}",
+                    "{}{} {} {number}{}\t{time}",
                     if linked.is_some() && i == self.cursor {
                         "╰─"
                     } else if linked.is_some() && i < self.cursor {
@@ -693,7 +729,7 @@ impl Browser {
                         "  "
                     },
                     if active { "›" } else { "│" },
-                    state_icon,
+                    track(lane, lanes.len(), state_icon),
                     line(&n.title)
                 );
             }
@@ -785,6 +821,7 @@ impl App {
         match key {
             KeyCode::Tab if !tasks.is_empty() => {
                 b.focus_tasks = !b.focus_tasks;
+                b.expand_completed = b.focus_tasks;
                 b.open = false;
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
@@ -794,6 +831,9 @@ impl App {
                 } else {
                     b.nodes().count()
                 };
+                if b.focus_tasks {
+                    b.expand_completed = true;
+                }
                 let pos = if b.focus_tasks {
                     &mut b.task_index
                 } else {
@@ -807,12 +847,15 @@ impl App {
                 b.open = false
             }
             KeyCode::Char(' ') if b.focus_tasks => {
+                b.expand_completed = true;
                 let id = tasks.get(b.task_index).map(|t| t.id.clone());
                 let next = id.filter(|id| Some(id) != b.task.as_ref());
                 b.filter_task(next);
             }
             KeyCode::Enter if b.focus_tasks => {
-                if matches!(obj.status.as_str(), "completed" | "needs_review") {
+                if obj.status == "needs_review"
+                    || obj.status == "completed" && tasks.iter().all(|t| t.status == "completed")
+                {
                     b.expand_completed = !b.expand_completed;
                 } else if tasks.iter().filter(|t| running(&t.status)).count() > 4 {
                     b.expanded_tracks = !b.expanded_tracks;
@@ -823,6 +866,7 @@ impl App {
             KeyCode::Enter => b.open = !b.open,
             KeyCode::Home if !tasks.is_empty() => {
                 b.focus_tasks = true;
+                b.expand_completed = true;
                 b.task_index = tasks
                     .iter()
                     .position(|t| t.status == "in_progress")
@@ -834,7 +878,10 @@ impl App {
                 b.cursor = 0;
                 b.open = false;
             }
-            KeyCode::Esc if b.focus_tasks => b.focus_tasks = false,
+            KeyCode::Esc if b.focus_tasks => {
+                b.focus_tasks = false;
+                b.expand_completed = false;
+            }
             KeyCode::Esc if b.open => b.open = false,
             KeyCode::Char('v')
                 if !b.focus_tasks

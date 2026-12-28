@@ -89,7 +89,7 @@ impl Journal {
         if !self.evidence.is_empty() {
             let _ = writeln!(
                 out,
-                "◉ {} 证据  Enter",
+                "◉ {} 证据\tEnter",
                 if self.evidence_open { "⌄" } else { "›" }
             );
             if self.evidence_open {
@@ -116,13 +116,9 @@ impl Journal {
         }
         out.push_str("× 追问仅在此节点可见，引用后可继续编辑。\n");
         if self.composing {
-            let _ = writeln!(
-                out,
-                "◉ {}▏\n│ Enter 追问  Ctrl+R 追加到主输入栏",
-                self.draft
-            );
+            let _ = writeln!(out, "◉ {}▏", self.draft);
         } else {
-            out.push_str("│ Tab 输入  Ctrl+R 引用到输入栏");
+            out.push_str("│ Tab 补充要求");
         }
         out
     }
@@ -240,7 +236,7 @@ impl Journal {
             let tick = (t - r.start) * 15 / (r.end - r.start).max(1);
             let _ = writeln!(
                 out,
-                "◉ 阅读时刻  {}\n│ {}",
+                "◉ 阅读时刻  {}\tEnd 最新\n│ {}",
                 time(t),
                 (0..16)
                     .map(|k| if k == tick { "┃" } else { "┊" })
@@ -286,12 +282,12 @@ impl Journal {
             };
             let _ = writeln!(
                 out,
-                "{} {start} – {to}{source}{}",
+                "{} {start} – {to}{}{source}",
                 if pos == Some(i) { "◉" } else { "◆" },
                 if r.summary.user_actions.is_empty() {
                     ""
                 } else {
-                    " · 需要你"
+                    " 需要你"
                 }
             );
             prose(&mut out, &headline(r));
@@ -793,6 +789,7 @@ impl App {
             let pos = j.position(&rows);
             match code {
                 Tab => j.interval_focus = !j.interval_focus,
+                Up | Down if j.interval_focus => j.interval_focus = false,
                 Enter | Esc if j.interval_focus => j.interval_focus = false,
                 Char('r') => self.timeline.view = TimelineView::Live,
                 Left | Right => {
