@@ -112,7 +112,34 @@ fn main() -> Result<()> {
     run_main()
 }
 
+#[cfg(windows)]
+mod pty_view;
+
 fn run_main() -> Result<()> {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        let action = args.next();
+        match action.as_deref().and_then(|a| a.to_str()) {
+            Some("__pty-host") => {
+                return jcode::background::terminal::native::serve(
+                    &args.next().unwrap_or_default().to_string_lossy(),
+                    &std::env::current_dir()?,
+                );
+            }
+            Some("__pty-view") => {
+                let task = args.next().unwrap_or_default();
+                if let Some(home) = args.next().filter(|h| !h.is_empty()) {
+                    jcode_env::set_var("JCODE_HOME", home);
+                }
+                return tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(pty_view::view(&task.to_string_lossy()));
+            }
+            _ => (),
+        }
+    }
     #[cfg(not(feature = "jemalloc"))]
     jcode_tui::serverless::alloc_meter::mark_installed();
     configure_system_allocator();

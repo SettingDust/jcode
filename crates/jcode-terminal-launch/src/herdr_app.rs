@@ -123,6 +123,7 @@ pub fn open_herdr_terminal(
     coordinator: &str,
     cwd: &Path,
     terminal: &str,
+    task: &str,
     separate: bool,
 ) -> Result<String> {
     ensure!(
@@ -131,16 +132,20 @@ pub fn open_herdr_terminal(
             .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())),
         "Expected local Core terminal address"
     );
+    ensure!(
+        task.len() == 32 && task.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid task"
+    );
     let name = viewer_title(coordinator, separate);
     open(
         env,
         cwd,
         name,
         vec![
-            "hc".into(),
-            "attach".into(),
-            "--observe".into(),
-            terminal.into(),
+            std::env::current_exe()?.to_string_lossy().into_owned(),
+            "__pty-view".into(),
+            task.into(),
+            std::env::var("JCODE_HOME").unwrap_or_default(),
         ],
     )
 }
@@ -212,7 +217,7 @@ mod tests {
         assert_eq!(viewer_title("session_foo_123_abcdef123456", false), a);
         let separate = viewer_title("session_foo_123_abcdef123456", true);
         assert!(separate.starts_with("Terminals · foo · "));
-        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", true).is_err());
+        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", "", true).is_err());
         let tabs = json!([{"name":"main","terminals":[{"terminal":"t1"}]},{"name":a,"terminals":[{"terminal":"t2","pane":"p2"}]}]);
         assert_eq!(request(tabs.clone(), &separate).unwrap().0, "tab.new");
         let (action, args) = request(tabs.clone(), &b).unwrap();

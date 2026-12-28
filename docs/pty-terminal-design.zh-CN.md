@@ -2,7 +2,7 @@
 
 ## Windows 预览版
 
-本机 Windows 会话可选择使用 Herdr Core 托管的 PowerShell 7。运行环境需要 `hc` 和 `pwsh`，分屏另外需要 `herdr-app`。启用前应确认三者都能从 Jcode 的运行环境启动。在 `$JCODE_HOME/config.toml`（默认 `~/.jcode/config.toml`）添加以下配置，使用包含此改动的构建新建会话。
+Windows 在 PATH 中有 PowerShell 7 (`pwsh.exe`) 时默认启用。Herdr 内由 Core 托管，需要 `hc`，分屏还需 `herdr-app`。没有 Herdr 时 Jcode 通过本地独立进程持有 ConPTY。在 `$JCODE_HOME/config.toml`（默认 `~/.jcode/config.toml`）添加以下配置，使用包含此改动的构建新建会话。
 
 ```toml
 [terminal.pty]
@@ -10,7 +10,7 @@ enabled = true
 layout = "workers"
 ```
 
-默认关闭。`workers` 复用协调会话的 Workers 分组，`separate` 创建 Terminals 分组，`hidden` 不自动开窗。模型原本同时可用本机 `bash` 和 `bg` 时，工具列表改为 `terminal`。旧工具仍可处理历史请求。远程执行、受管沙箱和非 Windows 会话保留原工具。
+设置 `enabled = false` 可恢复原工具。`workers` 复用协调会话的 Workers 分组，`separate` 创建 Terminals 分组，`hidden` 不自动开窗。模型原本同时可用本机 `bash` 和 `bg` 时，工具列表改为 `terminal`。旧工具仍可处理历史请求。远程执行、受管沙箱和非 Windows 会话保留原工具。
 
 | 操作 | 当前行为 |
 |---|---|
@@ -21,11 +21,11 @@ layout = "workers"
 | `list` | 列出当前会话后台任务，包括非终端任务。 |
 | `cancel` | 指定 `task_id`。取消 PTY 任务会终止整台 Shell，下一条命令使用新终端，临时环境丢失。 |
 
-Core 持有进程。`terminal.ps1` 在同一作用域执行脚本，命令正文通过本地临时文件提交。Jcode 按任务读取原子写入的完成回执，按屏幕标记截取输出。`$JCODE_HOME/pty` 存放驱动、实例映射和回执。`BackgroundTaskManager` 的 detached 记录负责等待、通知和重载后恢复。不可通过静默推断成功。命令结束时输出最多从 Core 读取屏幕及 2000 行历史，重绘、清屏和全屏应用可能造成文本缺失。
+宿主持有进程。`terminal.ps1` 在同一作用域执行脚本，命令正文通过本地临时文件提交。Jcode 按任务读取原子写入的完成回执，按屏幕标记截取输出。`$JCODE_HOME/pty` 存放驱动、实例映射和回执。`BackgroundTaskManager` 的 detached 记录负责等待、通知和重载后恢复。不可通过静默推断成功。命令结束时输出最多读取约 2000 行，重绘、清屏和全屏应用可能造成文本缺失。
 
-查看器使用 `hc attach --observe`。关闭 pane 不结束任务，重新观察可执行 `hc attach --observe <terminal_id>`。无法确认客户端来源或布局失败时命令仍可后台运行。当前没有用户接管、自动回收空闲 Shell、独立的非 Herdr 后端或多终端并行。通用危险命令检查额外处理常见 PowerShell 删除别名，不能替代执行隔离。仅用于受信任的本地工作区。
+Herdr 查看器在运行中的任务上按 `F6` 或直接打字接管，按回车提交一行，`Esc` 丢弃未发送输入并交还，再按 `Esc` 关闭。接管期间阻止模型输入、取消和读取实时屏幕。提交人工输入后，该命令的完整输出不会发给模型。终端自身可能回显输入，后续命令仍可访问同一个 Shell 的状态。关闭 pane 释放控制权，保留后台进程。在本地还可使用 `jcode __pty-view <task_id>` 打开查看器。暂不支持全屏程序逐键接管、自动回收空闲 Shell 或同一初始目录下的多终端并行。通用危险命令检查额外处理常见 PowerShell 删除别名，不能替代执行隔离。仅用于受信任的本地工作区。
 
-以下为原始方案与参考资料，包含未来设想。上方列出的接口与配置是预览版支持的范围。第一版已采用 Herdr Core 加只读查看器，暂缓建设下文的独立宿主。
+以下为原始方案与参考资料，包含未来设想。上方列出的接口与配置是预览版支持的范围。
 
 ## 用户体验
 
@@ -58,7 +58,7 @@ DSH 指 DeepSeek Harness 官方仓库，核对版本为 [`a27af8b`](https://gith
 |---|---|---|
 | [DSH 常驻 Bash](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/shell/tool-bash-persistent/src/index.ts) | 每个 Agent 一个串行 Bash。将多行命令转义成一行，在当前 shell 中执行，用每次生成的起止标记和 `$?` 提取结果。取消、超时或退出会重置 shell。 | 借用每个 Agent 的默认终端和命令边界。PowerShell 要有自己的适配器。放弃等待保留进程，只有执行期限或明确取消才中断。 |
 | [DSH 终端注册表](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/terminal/terminal) 与 [交互工具](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/experimental/tool-terminal) | 按创建者隔离，同一终端最多一次活跃 send。工具分 open、send、read、signal、close、list。后台 send 交给通用 jobs 管理。注册表在进程内，Harness 重启会丢失。 | 保留工具、终端、任务三层，模型只见一个 `terminal`。单独持有 PTY，允许 Jcode server 重载重连。 |
-| [DSH 侧栏实验包](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/experimental/terminal-bundle) 和 [控制器](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/terminal-controller) | Web 和 Desktop 默认关闭。Agent 创建的终端自动出现，人首次打字或粘贴即接管。接管后 Agent 仍能读，不能写或发信号。用户可交还。普通用户终端另有只读工具。 | 采用自动接管和明确交还。首版只展示 Jcode 创建的终端，不枚举用户私人终端。人工接管期间暂停向模型暴露新增屏幕内容。 |
+| [DSH 侧栏实验包](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/experimental/terminal-bundle) 和 [控制器](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/api/terminal-controller) | Web 和 Desktop 设置 `enabled = false` 可恢复原工具。Agent 创建的终端自动出现，人首次打字或粘贴即接管。接管后 Agent 仍能读，不能写或发信号。用户可交还。普通用户终端另有只读工具。 | 采用自动接管和明确交还。首版只展示 Jcode 创建的终端，不枚举用户私人终端。人工接管期间暂停向模型暴露新增屏幕内容。 |
 | [DSH 侧栏后端](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/experimental/terminal-panel/src/backend.ts) | 子代理在用户当前会话中不可见，因此拒绝子代理打开这个后端。 | Jcode 已有协调会话级 Workers 分屏，允许可见 worker 挂载自己的终端。分组共享，输入权限独立。 |
 | [Codex Unified Exec](https://github.com/openai/codex/blob/main/codex-rs/core/src/unified_exec/process_manager.rs) | `yield_time_ms` 控制何时返回，运行中的进程保留句柄，`write_stdin` 可继续输入或通过空输入轮询。 | 复用等待预算与执行期限分离的做法，查询明确用 `read` 或 `wait`。进程句柄和跨命令复用的 shell 是两种生命周期。 |
 | [VS Code PtyHost](https://github.com/microsoft/vscode/blob/main/src/vs/platform/terminal/node/ptyHostMain.ts) | 独立入口注册 PTY 服务和心跳，配置重连窗口。 | 将进程存活、输出留存、查看器挂载拆开。具体重载恢复保证由 Jcode 自己实现并验证。 |

@@ -899,7 +899,21 @@ pub enum PtyLayout {
     Hidden,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl Default for PtyConfig {
+    fn default() -> Self {
+        let enabled = cfg!(windows)
+            && std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path)
+                    .any(|p| p.is_absolute() && p.join("pwsh.exe").is_file())
+            });
+        Self {
+            enabled,
+            layout: PtyLayout::Workers,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PtyConfig {
     pub enabled: bool,
@@ -914,7 +928,7 @@ pub struct PtyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TerminalConfig {
-    /// Opt in to Herdr Core managed persistent PowerShell terminals on Windows.
+    /// Use persistent terminals by default on Windows with PowerShell 7.
     pub pty: PtyConfig,
     /// External command that takes over headed session spawns (new terminal
     /// windows for swarm agents, resume-in-new-terminal, self-dev, restarts).

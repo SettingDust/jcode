@@ -1,4 +1,4 @@
-//! Local Windows preview. Remote and sandboxed sessions keep their own executors.
+//! Persistent Windows terminals. Remote and sandboxed sessions keep their own executors.
 use super::{Tool, ToolContext, ToolOutput, bg::BgTool};
 use crate::{background, bus::BackgroundTaskStatus, config::PtyLayout};
 use anyhow::{Context, Result, ensure};
@@ -22,7 +22,7 @@ impl Tool for Terminal {
         "terminal"
     }
     fn description(&self) -> &str {
-        "Persistent PowerShell 7 in Herdr. run preserves cwd and variables. One command at a time per session. Use input to submit a line to an interactive task. read, wait, list and cancel use background task IDs. Cancelling ends the shell."
+        "Persistent PowerShell 7 PTY. run preserves cwd and variables. One command at a time per session. Use input to submit a line to an interactive task. read, wait, list and cancel use background task IDs. Cancelling ends the shell."
     }
     fn parameters_schema(&self) -> Value {
         let mut schema = BgTool::new().parameters_schema();
@@ -113,9 +113,14 @@ impl Tool for Terminal {
                     .await?;
                 let layout = cfg.terminal.pty.layout;
                 let env = crate::hooks::client_terminal_env();
-                if created && layout != PtyLayout::Hidden && !env.is_empty() {
+                if created
+                    && !shell.address.starts_with("local-")
+                    && layout != PtyLayout::Hidden
+                    && !env.is_empty()
+                {
                     let session = sid.clone();
                     let address = shell.address.clone();
+                    let task = shell.task.clone();
                     tokio::task::spawn_blocking(move || {
                         let owner = crate::session::Session::load_startup_stub(&session)
                             .ok()
@@ -126,6 +131,7 @@ impl Tool for Terminal {
                             &owner,
                             &cwd,
                             &address,
+                            &task,
                             layout == PtyLayout::Separate,
                         ) {
                             crate::logging::warn(&format!(

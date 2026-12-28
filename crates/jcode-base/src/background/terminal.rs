@@ -1,4 +1,5 @@
-//! Herdr Core holds the PTY across server reloads. Never reap its PID as a task.
+//! Herdr Core or a standalone ConPTY host holds the PTY across server reloads. Never reap its PID as a task.
+pub mod native;
 use super::*;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,9 @@ fn lock(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 async fn hc(args: &[&str]) -> Result<Value> {
+    if let Some(token) = args.get(1).and_then(|a| a.strip_prefix("local-")) {
+        return native::request(token, args).await;
+    }
     let mut cmd = tokio::process::Command::new("hc");
     let out = tokio::time::timeout(
         Duration::from_secs(10),
@@ -70,6 +74,19 @@ impl Shell {
         let driver = dir.join("driver-v1.ps1");
         crate::storage::write_text_secret(&driver, include_str!("terminal.ps1"))?;
         let token = Uuid::new_v4().simple().to_string();
+        let herdr = crate::hooks::client_terminal_env()
+            .iter()
+            .any(|(k, v)| k == "HC_TERMINAL_ID" && !v.is_empty())
+            || std::env::var_os("HC_TERMINAL_ID").is_some();
+        if !herdr {
+            let address = native::launch(&token, cwd, dir).await?;
+            return Ok(Self {
+                address,
+                token,
+                cwd: cwd.to_owned(),
+                task: String::new(),
+            });
+        }
         let result = hc(&[
             "run",
             "--bg",
@@ -99,7 +116,21 @@ impl Shell {
             task: String::new(),
         })
     }
+    fn writer(&self) -> Result<std::fs::File> {
+        lock(&root()?.join(format!("{}.lock", self.token)))
+            .context("Terminal in use or under manual control")
+    }
     pub async fn read(&self) -> Result<String> {
+        let _guard = self.writer()?;
+        ensure!(!self.private()?, "Output withheld after manual input");
+        self.view().await
+    }
+    fn private(&self) -> Result<bool> {
+        Ok(root()?
+            .join(format!("{}.private", self.task))
+            .try_exists()?)
+    }
+    pub async fn view(&self) -> Result<String> {
         ensure!(self.live().await?, "Terminal ended");
         let screen = hc(&["read", &self.address, "--json", "--lines", "2000"]).await?;
         Ok(excerpt(
@@ -114,7 +145,7 @@ impl Shell {
             !text.contains(['\r', '\n']) && !text.is_empty(),
             "Expected one input line"
         );
-        let _guard = lock(&root()?.join(format!("{}.lock", self.token)))?;
+        let _guard = self.writer()?;
         ensure!(
             self.live().await? && !root()?.join(format!("{}.done", self.task)).exists(),
             "Terminal task ended"
@@ -123,7 +154,7 @@ impl Shell {
         Ok(())
     }
     pub(super) async fn stop(&self) -> Result<()> {
-        let _guard = lock(&root()?.join(format!("{}.lock", self.token)))?;
+        let _guard = self.writer()?;
         ensure!(
             !root()?.join(format!("{}.done", self.task)).exists(),
             "Task already finished"
@@ -132,6 +163,46 @@ impl Shell {
             hc(&["kill", &self.address]).await?;
         }
         Ok(())
+    }
+}
+
+/// The OS releases this lease even if the viewer is forcibly closed.
+pub struct Manual {
+    shell: Shell,
+    _lease: std::fs::File,
+}
+impl Manual {
+    pub async fn submit(&self, text: &str) -> Result<()> {
+        let s = &self.shell;
+        ensure!(!text.contains(['\n', '\r']), "Submit one line at a time");
+        ensure!(
+            s.live().await? && !root()?.join(format!("{}.done", s.task)).try_exists()?,
+            "Task ended"
+        );
+        crate::storage::write_text_secret(&root()?.join(format!("{}.private", s.task)), "manual")?;
+        hc(&["send", &s.address, "--", text]).await?;
+        Ok(())
+    }
+}
+impl Shell {
+    pub fn latest(initial: &str) -> Result<Self> {
+        let initial = Self::record(initial)?;
+        let id = std::fs::read_to_string(root()?.join(format!("{}.latest", initial.token)))?;
+        let latest = Self::record(&id)?;
+        ensure!(latest.token == initial.token, "Terminal has changed");
+        Ok(latest)
+    }
+    pub fn take(&self) -> Result<Manual> {
+        let lease = self.writer()?;
+        ensure!(
+            Self::latest(&self.task)?.task == self.task
+                && !root()?.join(format!("{}.done", self.task)).try_exists()?,
+            "No running task"
+        );
+        Ok(Manual {
+            shell: self.clone(),
+            _lease: lease,
+        })
     }
 }
 
@@ -223,7 +294,7 @@ impl BackgroundTaskManager {
             Some(s) => s,
             None => Shell::launch(cwd, &dir).await?,
         };
-        let _input = lock(&dir.join(format!("{}.lock", shell.token)))?;
+        let _input = shell.writer()?;
         shell.task = id.clone();
         let info = BackgroundTaskInfo {
             task_id: id.clone(),
@@ -232,6 +303,7 @@ impl BackgroundTaskManager {
         };
         crate::storage::write_json_secret(&dir.join(format!("{id}.shell")), &shell)?;
         crate::storage::write_text_secret(&path, &id)?;
+        crate::storage::write_text_secret(&dir.join(format!("{}.latest", shell.token)), &id)?;
         self.register_detached_task(
             &info,
             "terminal",
@@ -304,7 +376,11 @@ impl BackgroundTaskManager {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let output = text.unwrap_or_else(|| "[terminal output unavailable]".into());
+        let output = if shell.private()? {
+            "[output withheld after manual input]".into()
+        } else {
+            text.unwrap_or_else(|| "[terminal output unavailable]".into())
+        };
         let file = self.output_path_for(id);
         fs::write(&file, &output).await?;
         state.exit_code = code;
@@ -430,6 +506,12 @@ mod tests {
                 |_| Ok(()),
             )
             .await?;
+        let lease = last.take()?;
+        assert!(last.take().is_err());
+        assert!(last.input("late").await.is_err());
+        assert!(last.read().await.is_err());
+        assert!(last.stop().await.is_err());
+        drop(lease);
         assert!(m.cancel(&last.task).await?);
         assert!(!last.live().await?);
         let (replacement, created) = m
