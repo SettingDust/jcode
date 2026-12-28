@@ -73,7 +73,7 @@ export default class Panel extends View {
         if (!isContext) return el.child(div().text_size(11.5).text_color(color).child(agent.status));
         const status={working:'工作中', idle:'空闲', done:'已完成', blocked:'等待中'}[agent.status];
         return el.child(h_flex().items_center().gap(6)
-          .child(div().size(6).rounded(3).bg(agent.status==='idle'?'#6DDBB8':color))
+          .child(div().size(6).rounded(3).bg(agent.status==='idle'?t.ansi6:color))
           .child(div().text_size(11).text_color(t.muted).child(status || agent.status)));
       })
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()

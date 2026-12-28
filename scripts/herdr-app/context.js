@@ -2,11 +2,11 @@ import { div, PathBuilder, Background } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
 import { exec, home } from 'herdr';
 
-const palette = {
-  results: ['工具结果', '#EBB975'], chat: ['对话', '#83B0FF'], summary: ['历史摘要', '#C3A6FF'],
-  tools: ['工具定义', '#60CCDB'], files: ['文件', '#6DD1A9'], system: ['系统提示词', '#EA9EAB'],
-  other: ['其他', '#A4A8B5'],
-};
+const sourcePalette = t => ({
+  results: ['工具结果', t.working], chat: ['对话', t.ansi4], summary: ['历史摘要', t.accent],
+  tools: ['工具定义', t.ansi6], files: ['文件', t.ansi2], system: ['系统提示词', t.ansi1],
+  other: ['其他', t.dim],
+});
 const labels = {Other:'其他', User:'用户', Assistant:'助手', 'Tool definitions':'工具定义', 'Tool calls':'工具调用',
   'Tool results':'工具结果', 'System prompt':'系统提示词', Session:'会话', Overlays:'附加提示',
   'Preferred tools':'工具偏好', Skills:'技能', Memory:'记忆'};
@@ -45,7 +45,7 @@ function capacity(t, data) {
   const box=v_flex().flex_none().pt(6)
     .child(pair(text('窗口占用',t.muted),text('缓存命中率',t.muted)).h(19))
     .child(pair(text(ratio==null?'—':pct(ratio),t.foreground,30).font_semibold(),
-      text(cache==null?'—':pct(cache,2),green,20).font_semibold()).h(40));
+      text(cache==null?'—':pct(cache,2),t.ansi6,20).font_semibold()).h(40));
   if(ratio==null)return box.child(text('等待模型上报窗口用量',t.muted).h(59));
   // 68 marks at 272K. Scale the unit for larger windows to keep gaps legible.
   const unit=Math.max(1,Math.ceil(data.limit/80000))*1000;
@@ -53,7 +53,7 @@ function capacity(t, data) {
   const ruler=h_flex().h(13).mt(5).flex_none().id('ctx-ruler')
     .tooltip(`${data.used} / ${data.limit} token · 每格约 ${amount(unit)}`);
   for(let i=0;i<count;i++)ruler.child(div().flex_1().h_full().mr(1.3).rounded(0.8)
-    .bg(i<Math.round(ratio*count)?'#E2E6EF':'#383C45'));
+    .bg(i<Math.round(ratio*count)?t.accent:t.border));
   return box.child(ruler).child(pair(text(`${amount(data.used)} / ${amount(data.limit)}`,t.foreground),
     text(`剩余 ${amount(Math.max(0,data.limit-data.used))}`,t.muted)).h(34)).child(div().h(10));
 }
@@ -104,7 +104,7 @@ function arrow(t,icon,hint,id,action) {
 }
 
 function blockDetails(t,ctx,state,source,item,step) {
-  const color=palette[source.id][1];
+  const color=sourcePalette(t)[source.id][1];
   const name=itemName(item);
   const row=()=>h_flex().items_center().gap(8).h(24);
   const title=row()
@@ -145,7 +145,7 @@ function blockDetails(t,ctx,state,source,item,step) {
 }
 
 function summary(t, item, ctx, state) {
-  const color=palette.summary[1];
+  const color=sourcePalette(t).summary[1];
   const box=v_flex().flex_none().gap(8).pt(10);
   const link=(label,id,fn)=>button(text(label,color).hover(e=>e.text_color(t.foreground)),id,fn);
   function read(cx,offset=0) {
@@ -228,8 +228,9 @@ function tile(t,rect,color,on,history,height) {
   const title=itemName(item), value=amount(item.tokens);
   const note=history?item.label:item.count?`${item.count} 次`:'';
   const big=size>=96 && width>82;
-  const ink=history?'#21182F':'#271C11';
-  const fg=on?ink:t.foreground, number=on?ink:'#D5DAE3';
+  const [r,g,b]=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16));
+  const ink=(r*299+g*587+b*114)>145000?'#11111b':'#eff1f5';
+  const fg=on?ink:t.foreground, number=fg;
   const cell=v_flex().size_full().relative().overflow_hidden().rounded(5)
     .bg(on?color:`${color}${big?'48':size>=60?'38':'22'}`).hover(e=>e.border_1().border_color(color));
   if(on && history && big)cell.child(div().absolute().right(3).bottom(3).w('30%').h('24%')
@@ -238,7 +239,7 @@ function tile(t,rect,color,on,history,height) {
     cell.px(width<80?5:9).py(size<68?4:7)
       .child(text(title,fg,12).font_semibold().truncate())
       .child(text(value,number,big?(history?24:26):16).font_semibold().truncate());
-    if(history && big)cell.child(div().flex_1()).child(text(note,on?'#443558':t.muted,11).truncate());
+    if(history && big)cell.child(div().flex_1()).child(text(note,on?ink:t.muted,11).truncate());
   }else if(width>=88 && size>=28){
     cell.justify_center().px(8).child(pair(text(title,fg,12).font_medium(),text(value,number).font_semibold()));
   }else if(size>=19 && width>=value.length*6+6){
@@ -250,7 +251,7 @@ function tile(t,rect,color,on,history,height) {
 }
 
 function detail(t,ctx,state,source,total) {
-  const [label,color]=palette[source.id], history=source.id==='summary';
+  const [label,color]=sourcePalette(t)[source.id], history=source.id==='summary';
   const items=source.items.filter(i=>i.tokens>0);
   const unit=history?'块':source.id==='results'?'种':'项';
   const box=v_flex().flex_none().child(div().h(1).bg(color));
@@ -294,6 +295,7 @@ function detail(t,ctx,state,source,total) {
 }
 
 function usage(t,data,state) {
+  const palette=sourcePalette(t);
   const ctx=data.context;
   const sources=portions((ctx?.sources||[]).filter(s=>s.tokens>0 && Object.hasOwn(palette,s.id))
     .sort((a,b)=>Object.keys(palette).indexOf(a.id)-Object.keys(palette).indexOf(b.id)),.025);
@@ -328,7 +330,6 @@ function usage(t,data,state) {
     .child(detail(t,ctx,state,source,total));
 }
 
-const green='#6DD9B4';
 const metric=n=>n==null?'—':amount(n);
 export function context(t,data,state) {
   const header=h_flex().items_center().gap(9).h(31).flex_none()
@@ -343,8 +344,8 @@ export function context(t,data,state) {
     const cache=data.context?.cache;
     box.child(button(header,'usage',()=>{state.folded=false;}));
     box.child(div().h(4).rounded(2).bg(t.border).mt(6)
-      .child(div().h_full().rounded(2).bg('#D7DAE1').w(pct(Math.min(1,ratio??0)))))
-      .child(pair(text('提示缓存命中率',t.muted,11),text(cache==null?'—':pct(cache,2),green)).h(45));
+      .child(div().h_full().rounded(2).bg(t.accent).w(pct(Math.min(1,ratio??0)))))
+      .child(pair(text('提示缓存命中率',t.muted,11),text(cache==null?'—':pct(cache,2),t.ansi6)).h(45));
   } else box.child(usage(t,data,state));
   return box;
 }

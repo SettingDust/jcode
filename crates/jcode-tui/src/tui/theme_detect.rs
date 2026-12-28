@@ -59,11 +59,12 @@ pub fn init_theme_mode_for_resume(inherited_theme: Option<&str>) -> ThemeMode {
 pub fn init_palette() {
     let config = crate::config::config();
     let mut configured = config.display.colors.clone();
-    if config.display.palette.eq_ignore_ascii_case("nord") {
-        for &(key,dark,light) in NORD {
-            let color = if jcode_tui_style::theme_mode() == ThemeMode::Light {light} else {dark};
-            configured.entry(key.to_owned()).or_insert_with(||color.to_owned());
-        }
+    let light = jcode_tui_style::theme_mode() == ThemeMode::Light;
+    for &(key, dark_color, light_color) in role_palette(&config.display.palette) {
+        let color = if light { light_color } else { dark_color };
+        configured
+            .entry(key.to_owned())
+            .or_insert_with(|| color.to_owned());
     }
     let (palette, errors) = jcode_tui_style::Palette::from_pairs(
         configured
@@ -401,6 +402,58 @@ mod tests {
         assert!(!silent_terminal_is_cached_at(None, "xterm||"));
         // Must not panic when there is nowhere to write.
         cache_silent_terminal_at(None, "xterm||");
+    }
+}
+
+fn role_palette(name: &str) -> &'static [(&'static str, &'static str, &'static str)] {
+    if name.eq_ignore_ascii_case("catppuccin") {
+        CATPPUCCIN
+    } else if name.eq_ignore_ascii_case("nord") {
+        NORD
+    } else {
+        &[]
+    }
+}
+
+// Catppuccin Mocha (dark) and Latte (light), https://catppuccin.com/palette/.
+const CATPPUCCIN: &[(&str, &str, &str)] = &[
+    ("user", "#89b4fa", "#1e66f5"),
+    ("ai", "#a6e3a1", "#40a02b"),
+    ("tool", "#b4befe", "#7287fd"),
+    ("file_link", "#89dceb", "#04a5e5"),
+    ("dim", "#a6adc8", "#6c6f85"),
+    ("accent", "#cba6f7", "#8839ef"),
+    ("system", "#f9e2af", "#df8e1d"),
+    ("queued", "#89b4fa", "#1e66f5"),
+    ("asap", "#fab387", "#fe640b"),
+    ("pending", "#f9e2af", "#df8e1d"),
+    ("user_text", "#cdd6f4", "#4c4f69"),
+    ("user_bg", "#313244", "#e6e9ef"),
+    ("ai_text", "#cdd6f4", "#4c4f69"),
+    ("header_icon", "#cba6f7", "#8839ef"),
+    ("header_name", "#cdd6f4", "#4c4f69"),
+    ("header_session", "#bac2de", "#5c5f77"),
+    ("success", "#a6e3a1", "#40a02b"),
+    ("warning", "#f9e2af", "#df8e1d"),
+    ("error", "#f38ba8", "#d20f39"),
+    ("info", "#89b4fa", "#1e66f5"),
+    ("border", "#585b70", "#9ca0b0"),
+    ("selection_bg", "#45475a", "#ccd0da"),
+];
+
+#[test]
+fn catppuccin_covers_both_appearances() {
+    let colors = role_palette("Catppuccin");
+    for light in [false, true] {
+        let (palette, errors) = jcode_tui_style::Palette::from_pairs(
+            colors
+                .iter()
+                .map(|&(role, d, l)| (role, if light { l } else { d })),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        for &role in jcode_tui_style::palette::ALL_ROLES {
+            assert!(palette.is_overridden(role), "{role:?}");
+        }
     }
 }
 

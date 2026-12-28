@@ -158,7 +158,7 @@ export default class Workers extends View {
     const data = agent.address === this.id ? this.data : null;
     if (!data) return div();
     const t = theme();
-    const cacheColor = '#6DD9B4';
+    const cacheColor = t.ansi6;
     const pins = shared('jcode.cardPins') ?? [];
     const visible = key => this.single ? key === this.single : !pins.includes(key);
     const overview = data.overview;
@@ -209,7 +209,7 @@ export default class Workers extends View {
       run('layout.show', {id:'panel'});
     };
     const icon = (name, color=t.muted) => svg('mods/jcode-float/'+name+'.svg').size(15).flex_none().text_color(color);
-    const colors = {agents:'#C5A5FF',changes:'#EBB66B',commits:'#6DD9B4',context:'#88B4F7'};
+    const colors = {agents:t.accent,changes:t.working,commits:t.ansi2,context:t.ansi4};
     const heading = (key,title,summary,action,toggle) => {
       const hot = this.hover === key;
       const timing = hot ? motion(120) : motion(100,'ease-in-out');
