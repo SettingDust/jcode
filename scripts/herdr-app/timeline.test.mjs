@@ -189,3 +189,19 @@ test('review keeps stale worker snapshots in raw history and shows the submitted
   await click('back');await click('raw-events');assert.ok(texts.includes('旧委派'));
   await click('raw-events');assert.ok(!texts.includes('旧委派'));
 });
+
+test('archived delivery has a compact count and preserves navigation and raw evidence',async()=>{
+  const {feed,render,click,texts,state}=fixture();
+  Object.assign(feed.objectives[1],{status:'completed',tasks:[{id:'b',title:'核查',status:'completed'}]});
+  Object.assign(feed.nodes[0],{kind:'result',metric:'12 项通过',verification:'待手测'});
+  render();await click('goalold');
+  assert.ok(texts.includes('1 / 1 项完成')&&texts.includes('12 项通过'));
+  await click('review-evidence');assert.equal(state.proof,true);assert.ok(texts.includes('待手测'));
+  await click('back');await click('now');assert.equal(state.activeGoal,'g');
+});
+test('review separates measured counts and explicit checks without inferring passes',()=>{
+  const {feed,render,texts}=fixture();feed.objectives[0].status='needs_review';
+  Object.assign(feed.nodes[2],{kind:'result',title:'请试用拖动手感',detail:'位置恢复已通过，可选快 / 慢',metric:'92 项定向测试通过，16 个原生场景，11 个终端状态检查'});
+  render();for(const part of ['位置恢复','已通过','拖动手感','请试用','快 / 慢','定向测试','92 项通过','原生场景','16 个','终端状态检查','11 个'])assert.ok(texts.includes(part),part);
+  assert.ok(!texts.includes('16 个通过'));
+});

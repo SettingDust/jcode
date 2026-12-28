@@ -37,6 +37,30 @@ const measuredPair=n=>{
   const match=text.match(/目标\s*[:：]?\s*(\d+(?:\.\d+)?)\s*([a-zA-Z%]+).*?实测\s*[:：]?\s*(\d+(?:\.\d+)?)\s*\2/);
   return match?[match[1],match[3],match[2]]:null;
 };
+// Results written before structured acceptance rows use a few common forms.
+// Preserve unmatched prose verbatim and never infer a pass from a count.
+function acceptanceRows(n){
+  const rows=[];
+  const add=(name,value,passed=false)=>rows.push({name,value,passed});
+  if(!n)return rows;
+  const request=n.title.match(/^请(试用|确认|检查)(.+)$/);
+  for(const clause of (n.detail||'').split(/[，。\n]/).filter(Boolean)){
+    const check=clause.match(/^([^未不否]{1,16})已通过$/);
+    if(check)add(check[1],'已通过',true);
+    else if(/^可选[^：]+：.+/.test(clause))add(clause.slice(0,clause.indexOf('：')),clause.slice(clause.indexOf('：')+1).trim());
+    else if(clause.startsWith('可选')&&request)add('可选项',clause.slice(2).trim());
+    else add('说明',clause);
+  }
+  if(request)rows.splice(Math.min(1,rows.length),0,{name:request[2],value:'请'+request[1]});
+  for(const metric of (n.metric||'').split(/[，\n]/).filter(Boolean)){
+    const count=metric.match(/^(\d+)\s*(项|个)\s*(.+?)(通过)?$/);
+    if(count&&count[3]==='通过')add('指标',metric,true);
+    else if(count&&!/未|不|失败|没有/.test(count[3])&&/^[\p{L}]+$/u.test(count[3]))add(count[3],count[1]+' '+count[2]+(count[4]?'通过':''),!!count[4]);
+    else add(metric.includes('→')?'变化':'指标',metric);
+  }
+  if(!rows.length&&n.title!=='待确认')add('成果',n.title);
+  return rows;
+}
 export function visibleNodes(feed, objective, task) {
   return feed.nodes.filter(n => n.objective_id === objective && (!task || n.task_ids.includes(task))).reverse();
 }
@@ -318,17 +342,30 @@ export function timeline(panel, data, t, cx,close) {
   const reportButton=()=>click(row().px(4).h(28).child(glyph('report',accent)).child(label('报告',accent)),'reports',()=>{
     s.reports=true;s.reportScroll=ScrollHandle.new();s.report=null;s.anchor=null;s.settings=false;
   });
+  const countText=done+' / '+tasks.length;
+  const reviewing=finished&&(review||historical)&&!chosen&&!s.rawEvents;
+  const compactResult=reviewing&&!s.showTasks;
   const head=row().h(tracks?32:40).child(one(feed.label||'Timeline').font_semibold().text_size(13));
   if(!tracks){
     if(feed.label)head.child(label('Timeline',muted).pr(10));
     head.child(reportButton());
   }else if(minutes>0)head.child(small((finished?'耗时 ':'已用 ')+minutes+' 分钟'));
   if(close)head.child(button('close','×',close).text_color(muted));
-  root.gap(0).py(0).pt(tracks?10:6).child(head);
+  root.gap(0).py(0);
+  if(compactResult){
+    const icon=feed.label?.split(' ')[0];
+    const bar=row().h(59).gap(5);
+    if(icon&&icon!==feed.label&&!/^[a-z0-9]/i.test(icon))bar.child(label(icon).text_size(15).tooltip(feed.label));
+    bar.child(glyph(review?'pending':'done',review?muted:t.done));
+    bar.child(one(review?'待确认':'已交付',review?t.foreground:t.done).font_semibold().text_size(13).tooltip(title));
+    bar.child(small(review?'等待体验反馈':tasks.length?countText+' 项完成':'已完成'));
+
+    root.child(bar).child(divider());
+  }else root.pt(tracks?10:6).child(head);
   const heading=row().pb(tracks?10:16).pt(4).child(label(title).text_size(tracks?15:17).font_semibold().flex_1().min_w(0).max_h(56).overflow_hidden().tooltip(title));
   if(!tracks)heading.child(small(state==='in_progress'?'进行中':names[state]||'',accent).pr(14));
-  root.child(heading).child(divider());
-  if(historical)root.child(row().bg(selectedBg).child(one('正在查看历史目标',accent)).child(button('now','返回当前',()=>choose(feed.current))));
+  if(!compactResult)root.child(heading).child(divider());
+  if(historical&&!compactResult)root.child(row().bg(selectedBg).child(one('正在查看历史目标',accent)).child(button('now','返回当前',()=>choose(feed.current))));
   const banner=motion(v_flex().id('timeline-brief').flex_none().overflow_hidden().h(s.brief?26+s.brief.important.length*21:0),'height',180);
   if(s.brief){
     const {count,important}=s.brief;
@@ -339,7 +376,6 @@ export function timeline(panel, data, t, cx,close) {
   root.child(banner);
   const taskColor=id=>[accent,t.ansi5,t.done,t.ansi1][Math.max(0,active.findIndex(t=>t.id===id))%4]||accent;
   const issues=task=>waitingForUser(task)||task.status==='failed';
-  const countText=done+' / '+tasks.length;
   const segments=()=>{
     const strip=row().gap(3).h(5);
     for(const task of tasks.slice(0,36))strip.child(div().flex_1().rounded(1).h(4).bg(isDone(task)?t.done:issues(task)?t.ansi3:isRunning(task)?taskColor(task.id):t.border));
@@ -351,7 +387,7 @@ export function timeline(panel, data, t, cx,close) {
       s.tasks=ScrollHandle.new();
     });
   const historyFooter=list=>{
-    const others=feed.objectives.filter(o=>o.id!==goal?.id).reverse();
+    const others=feed.objectives.filter(o=>o.id!==goal?.id&&(!compactResult||o.id!==feed.current)).reverse();
     if(!others.length)return;
     const amount=s.goalsOpen?others.length:1;
     for(const o of others.slice(0,amount))list.child(button('goal'+o.id,'›  '+(o.id===feed.current?'当前目标':'上一目标')+' · '+o.title,()=>choose(o.id)).text_color(muted).py(14).truncate());
@@ -363,6 +399,7 @@ export function timeline(panel, data, t, cx,close) {
     const bar=row().h(38).child(one(text,color).text_size(11));
     if(!historical&&(unseen||s.frozen!=null))bar.child(button('now',unseen?'新增 '+unseen+' 条 · 返回当前':'返回当前',backNow));
     else if(action)bar.child(action);
+    if(compactResult&&close)bar.child(button('close','×',close).text_color(muted).tooltip('关闭侧栏'));
     return root.child(bar);
   };
   const continueChat=()=>{if(close)close();};
@@ -416,8 +453,7 @@ export function timeline(panel, data, t, cx,close) {
       return click(row().h(22).gap(4).child(rail).child(small(number(task.id),color)).child(one(task.title,isDone(task)?muted:t.foreground).tooltip(task.title))
         .child(small(tag,color).max_w(85).truncate().pr(3)).when(isSelected,e=>e.bg(tint(color,'26'))),'task'+task.id,()=>chosen===task?reset():focus(task.id));
     };
-    const reviewing=review&&!chosen&&!s.rawEvents;
-    if(tasks.length&&(!reviewing||s.showTasks)){
+    if(tasks.length&&!compactResult){
       root.child(todoHead()).child(segments());
       if(finished&&!s.showTasks){
         root.child(button('expand-tasks','›  '+phases.map(phaseName).join('   /   '),()=>{s.showTasks=true;s.folded=false;}).text_color(muted).py(10).truncate());
@@ -450,24 +486,33 @@ export function timeline(panel, data, t, cx,close) {
     }
     const delivered=nodes.find(n=>n.kind==='result');
     if(reviewing){
-      const summary=v_flex().flex_none().pt(16).gap(12);
-      summary.child(row().child(glyph('pending',muted)).child(one('待确认').font_semibold().text_size(14)).child(small('等待体验反馈'))).child(divider());
-      const field=(name,text,color=t.foreground)=>{
-        if(text)summary.child(row().items_start().py(5).child(small(name,muted).w(64)).child(label(text,color).flex_1().min_w(0).when([...text].length<=12,e=>e.text_right())));
-      };
-      if(delivered){
-        if(delivered.title!=='待确认')field('成果',delivered.title);
-        field('说明',detailOf(delivered));
-        field('指标',delivered.metric,attention(delivered)&&delivered.status!=='needs_review'?t.ansi3:t.foreground);
-        field('验证',delivered.verification);
-        field('证据',delivered.evidence,accent);
-        list.child(click(summary,'outcome',cx=>{openNode(delivered.id,cx);s.proof=true;}));
-      }else list.child(summary);
-      for(const check of nodes.filter(n=>n.kind==='verification'&&(!delivered||n.seq>delivered.seq))){
-        list.child(click(row().py(6).child(label(check.title).flex_1().min_w(0)).child(small('查看证据 ↗',accent)),'proof-'+check.id,cx=>{openNode(check.id,cx);s.proof=true;}));
+      const summary=v_flex().flex_none().pt(10).pb(9);
+      const entries=acceptanceRows(delivered);
+      if(!compactResult)summary.child(row().h(40).child(one(review?'待确认':'已交付').font_semibold()).child(small(review?'等待体验反馈':countText+' 项完成')));
+      for(const {name,value,passed} of entries){
+        const line=row().min_h(40).py(5).gap(12);
+        line.child(label(name).flex_1().min_w(0));
+        line.child(label(value,passed?t.done:muted).max_w(176).text_right());
+        summary.child(line);
       }
-      list.child(divider()).child(row().h(48).child(button('feedback','前往主对话反馈 ↗',continueChat)).child(div().flex_1())
-        .when(tasks.length>0,el=>el.child(button('review-tasks',(s.showTasks?'收起':'展开')+' Todo  '+countText,()=>{s.showTasks=!s.showTasks;s.folded=false;}))));
+      if(delivered){
+        list.child(click(summary,'outcome',cx=>{openNode(delivered.id,cx);s.proof=true;}));
+      }else list.child(summary.child(label(title)));
+      for(const check of nodes.filter(n=>n.kind==='verification'&&(!delivered||n.seq>delivered.seq))){
+        list.child(click(row().py(6).child(label(check.title).flex_1().min_w(0)).child(small('详情 ↗',accent)),'proof-'+check.id,cx=>{openNode(check.id,cx);s.proof=true;}));
+      }
+      const actions=row().h(60);
+      if(review)actions.child(button('feedback','前往主对话反馈 ↗',continueChat).px(0)).child(div().flex_1());
+      if(delivered&&(!review||delivered.evidence||delivered.verification))actions.child(button('review-evidence','查看证据 ›',cx=>{openNode(delivered.id,cx);s.proof=true;}).px(0));
+      list.child(divider()).child(actions);
+      if(compactResult){
+        list.child(divider()).child(row().h(44).child(one(title).font_semibold().tooltip(title))
+          .when(tasks.length>0,el=>el.child(button('review-tasks','展开 Todo  '+countText,()=>{s.showTasks=true;s.folded=false;}))));
+        if(historical)list.child(row().h(32).child(one('正在查看历史目标',muted)).child(button('now','返回当前',()=>choose(feed.current))));
+      }else if(tasks.length)list.child(button('review-tasks','收起 Todo  '+countText,()=>s.showTasks=false));
+      if(delivered&&delivered.title!=='待确认'&&!entries.some(r=>r.value===delivered.title||r.value+r.name===delivered.title))list.child(label(delivered.title).py(6));
+      if(delivered?.verification)list.child(label(delivered.verification,muted).text_size(12).py(8));
+      if(delivered?.evidence)list.child(label(delivered.evidence,muted).text_size(11).truncate().tooltip(delivered.evidence).pb(8));
     }else if(finished&&!chosen&&!s.rawEvents){
       const result=delivered||nodes.find(n=>relevant(n)&&n.kind!=='verification');
       const color=t.done;
@@ -550,7 +595,7 @@ export function timeline(panel, data, t, cx,close) {
     if(!chosen)historyFooter(list);
     root.child(list);
     if(chosen)return footer('仅看 '+number(chosen.id),button('clear','清除筛选 ×',reset));
-    if(finished)return footer(review?'待确认':'已完成',reportButton(),muted);
+    if(finished)return footer(compactResult?feed.label||'Timeline':review?'待确认':'已完成',reportButton(),muted);
     if(!tasks.length)return footer('实时',null,t.done);
     if(waiting)return footer(tasks.filter(waitingForUser).length+' 项等待确认',small(active.filter(isRunning).length+' 项仍在运行',accent));
     return footer(reading?'回看中':'点击任务只看相关记录',button('locate','定位当前 ↑',()=>{reset();s.tasks.scroll_to_item(Math.max(0,tasks.indexOf(liveTask)));}));
