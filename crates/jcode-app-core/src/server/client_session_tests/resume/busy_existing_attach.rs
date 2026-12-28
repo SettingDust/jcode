@@ -24,7 +24,7 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
     let existing_registry = Registry::new(provider.clone()).await;
     let existing_agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
-        existing_registry,
+        existing_registry.clone(),
         target_session_id,
         vec![persisted_message],
     )));
@@ -254,6 +254,20 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         other => panic!("expected history event, got {other:?}"),
     }
 
+    assert!(!new_registry.tool_names().await.iter().any(|n| n == "mcp"));
+    drop(_busy_guard);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !existing_registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|n| n == "mcp")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("MCP must reach the live agent after the turn releases its lock");
     restore_runtime_dir(prev_runtime);
     Ok(())
 }

@@ -812,7 +812,7 @@ async fn sdk_socket_cancel_workflow(
         "sdk_other_session".into(),
         Arc::new(Mutex::new(Agent::new_with_session(
             provider_template.clone(),
-            other_registry,
+            other_registry.clone(),
             other_session,
             None,
         ))),
@@ -910,6 +910,16 @@ async fn sdk_socket_cancel_workflow(
         matches!(e, ServerEvent::Tools { id: 25, .. })
     })
     .await;
+
+    // The follow-up request is a barrier: Done precedes MCP registration.
+    assert!(
+        other_registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name == "mcp"),
+        "live resume must populate the target agent registry"
+    );
 
     // A new owner can configure retained A after the prior owner switches.
     send(

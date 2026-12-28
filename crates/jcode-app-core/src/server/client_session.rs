@@ -541,6 +541,48 @@ fn apply_or_defer_subscribe_selfdev(agent: &Arc<Mutex<Agent>>, session_id: &str)
     });
 }
 
+// A live attach keeps the original agent, not the provisional connection's
+// registry. Resolve the same directory as the subsequent Subscribe.
+async fn register_live_mcp(
+    agent: &Arc<Mutex<Agent>>,
+    requested_dir: Option<String>,
+    session_id: String,
+    tx: mpsc::UnboundedSender<ServerEvent>,
+    pool: Arc<crate::mcp::SharedMcpPool>,
+) {
+    let register = |mut target: tokio::sync::OwnedMutexGuard<Agent>| async move {
+        if target.session_id() != session_id {
+            return;
+        }
+        let registry = target.registry();
+        let dir = match requested_dir {
+            Some(dir) => Some(PathBuf::from(effective_subscribe_working_dir(
+                target.working_dir(),
+                &dir,
+                jcode_env::home_dir().as_deref(),
+            ))),
+            None => target.working_dir().map(PathBuf::from),
+        };
+        let missing = !registry.tool_names().await.iter().any(|name| name == "mcp");
+        registry
+            .register_mcp_tools_for_dir(Some(tx), Some(pool), Some(session_id), dir)
+            .await;
+        if missing {
+            target.invalidate_sdk_tools();
+        }
+    };
+    // Busy agents hold their lock for the turn. Never block client attachment.
+    match Arc::clone(agent).try_lock_owned() {
+        Ok(target) => register(target).await,
+        Err(_) => {
+            let agent = Arc::clone(agent);
+            crate::runtime_activity::spawn(async move {
+                register(agent.lock_owned().await).await;
+            });
+        }
+    }
+}
+
 /// Apply to the bound agent, not the connection's temporary registry. Like
 /// working-dir updates, a busy live target must not block client attachment.
 pub(super) async fn apply_or_defer_desktop_response_capability(
@@ -1455,35 +1497,14 @@ pub(super) async fn handle_resume_session(
             client_event_tx,
         );
         let _ = client_event_tx.send(ServerEvent::Done { id });
-        // Resolve project-local MCP config against the resumed session's
-        // working dir, not the server process cwd (issue #420).
-        // Do not block on the agent lock here: the target agent may be busy
-        // mid-turn (lock held), and awaiting it would deadlock the resume.
-        let mcp_working_dir = working_dir_override.map(PathBuf::from).or_else(|| {
-            live_target_agent
-                .try_lock()
-                .ok()
-                .and_then(|agent_guard| agent_guard.working_dir().map(PathBuf::from))
-                .or_else(|| {
-                    crate::session::Session::load_startup_stub(&session_id)
-                        .map(Some)
-                        .unwrap_or_else(|error| {
-                            crate::logging::warn(&format!(
-                                "Failed to load MCP session fallback for {session_id}: {error}"
-                            ));
-                            None
-                        })
-                        .and_then(|session| session.working_dir.map(PathBuf::from))
-                })
-        });
-        registry
-            .register_mcp_tools_for_dir(
-                Some(client_event_tx.clone()),
-                Some(Arc::clone(mcp_pool)),
-                Some(session_id.clone()),
-                mcp_working_dir,
-            )
-            .await;
+        register_live_mcp(
+            live_target_agent,
+            working_dir_override.map(str::to_owned),
+            session_id.clone(),
+            client_event_tx.clone(),
+            Arc::clone(mcp_pool),
+        )
+        .await;
         spawn_model_prefetch_update(Arc::clone(provider), Arc::clone(live_target_agent));
         crate::logging::event_info(
             "SESSION_LIFECYCLE",
