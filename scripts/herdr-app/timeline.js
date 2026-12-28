@@ -55,6 +55,22 @@ function acceptanceRows(n){
   if(!rows.length&&n.title!=='待确认')add('成果',n.title);
   return rows;
 }
+// Older snapshots replayed a closed plan in a single batch when logging a new goal.
+// Keep the batch in raw events. Any genuine transition or task reference wins.
+function copiedBatch(feed,goal){
+  if(!goal?.tasks?.length||!goal.tasks.every(isDone))return false;
+  const prior=feed.objectives.slice(0,feed.objectives.indexOf(goal)).findLast(o=>o.tasks?.length);
+  if(!prior||!['completed','cancelled'].includes(prior.status)||prior.tasks.length!==goal.tasks.length||
+    !prior.tasks.every((t,i)=>{
+      const item=goal.tasks[i];
+      return isDone(t)&&t.id&&t.id===item.id&&t.title===item.title&&t.owner===item.owner&&t.phase===item.phase&&t.reason===item.reason;
+    }))return false;
+  const events=feed.nodes.filter(n=>n.objective_id===goal.id);
+  if(events.some(n=>relevant(n)&&n.task_ids.length))return false;
+  const batch=events.filter(n=>!relevant(n));
+  return batch.length===goal.tasks.length&&batch.every((n,i)=>isDone(n)&&n.at===batch[0].at&&
+    n.task_ids.length===1&&n.task_ids[0]===goal.tasks[i].id&&n.title===goal.tasks[i].title);
+}
 export function visibleNodes(feed, objective, task) {
   return feed.nodes.filter(n => n.objective_id === objective && (!task || n.task_ids.includes(task))).reverse();
 }
@@ -100,7 +116,7 @@ export function timeline(panel, data, t, cx,close) {
   const session = data.context?.session;
   catchUp(s,feed);
   const goal = feed.objectives.find(o=>o.id===(s.goal || feed.current));
-  const tasks = (goal?.tasks || (data.tasks || []).map((x,i)=>({...x,id:String(i),title:x.content}))).filter(x=>x.status!=='cancelled');
+  const tasks = copiedBatch(feed,goal)?[]:(goal?.tasks || (data.tasks || []).map((x,i)=>({...x,id:String(i),title:x.content}))).filter(x=>x.status!=='cancelled');
   if (!tasks.some(x=>x.id===s.task)) s.task=null;
   const allNodes = visibleNodes(feed,goal?.id,s.task);
   const nodes=s.frozen==null?allNodes:allNodes.filter(n=>n.seq<=s.frozen);
@@ -500,9 +516,10 @@ export function timeline(panel, data, t, cx,close) {
 
     const viewport=scroll(s.events).gap(0);
     const list=delivery?v_flex().flex_none().px(7):viewport;
+    if(delivery&&!tasks.length)viewport.pt(18);
 
     const tintFor=task=>issues(task)?t.ansi3:lanes.includes(task)?taskColor(task.id):muted;
-    const gutter=!tasks.length?26:Math.min(78,Math.max(55,lanes.length*16+23));
+    const gutter=!tasks.length&&!delivery?26:Math.min(78,Math.max(55,lanes.length*16+23));
     const taskLine=(task,indent=true)=>{
       const isSelected=task===liveTask;
       const color=issues(task)?t.ansi3:chosen&&task!==chosen?muted:tintFor(task);
@@ -633,9 +650,22 @@ export function timeline(panel, data, t, cx,close) {
         for(const text of [...new Set(proof)].sort((a,b)=>Number(pending(a))-Number(pending(b)))){
           if(structured&&text===n.metric)continue;
           const caution=/未|失败|不通过/.test(text.replace(/\b0\s*(次|项|个)?[^，。；、,\d]{0,6}失败/g,''));
-          if(linked&&text===n.verification&&text.length>24&&!caution)continue;
+          if(text===n.verification&&text.length>24){
+            const check=text.match(/^(\d+\s*项(?:测试|回归)?通过)[，,](.+)$/);
+            if(check){
+              const first=row().child(one(check[1],t.done));
+              if(!linked)first.child(link());
+              rows.child(first).child(label(check[2],muted));
+              linked=true;continue;
+            }
+            if(linked&&structured&&!caution)continue;
+            rows.child(label(text,muted));
+            if(!linked)rows.child(link());
+            linked=true;continue;
+          }
           const shade=caution?muted:attention(n)?t.ansi3:text===n.metric?t.done:t.foreground;
-          const entry=row().child(one(text,shade).tooltip(text));
+          const caption=text===n.evidence&&/^[0-9a-f]{7,40}$/i.test(text)?'版本  '+text:text;
+          const entry=row().child(one(caption,shade).tooltip(text));
           if(!linked)entry.child(link());
           linked=true;rows.child(entry);
         }
@@ -650,7 +680,7 @@ export function timeline(panel, data, t, cx,close) {
     if(finished&&!chosen)tools.child(button('raw-events',s.rawEvents?'关键进展 ↗':'原始记录 ↗',()=>{s.rawEvents=!s.rawEvents;resetHistory();}));
     else tools.child(reportButton());
 
-    const controls=v_flex().flex_none().pl(tasks.length&&!condensed?gutter:0);
+    const controls=v_flex().flex_none().pl((tasks.length||delivery)&&!condensed?gutter:0);
     if(delivery){list.child(divider());tools.mb(3);}else if(tasks.length)controls.child(divider());
     controls.child(tools);
     if(chosen)controls.child(click(row().h(28).px(8).mb(32).bg(selectedBg).child(glyph('filter',accent)).child(label(number(chosen.id)+'  '+chosen.title,accent).truncate()).child(small('×',accent)),'focus-chip',reset));
@@ -687,7 +717,8 @@ export function timeline(panel, data, t, cx,close) {
     const meaningful=nodes.filter(n=>{
       if(!keyProgress)return relevant(n)||attention(n)||n.kind==='delegation';
       // A finished goal can contain superseded worker snapshots. Keep those in raw history.
-      if(!relevant(n)||n===delivered)return false;
+      if(n===delivered)return delivery&&!tasks.length&&nodes.some(other=>other.seq<n.seq&&relevant(other));
+      if(!relevant(n))return false;
       return !(delivered&&n.kind==='verification'&&n.seq>delivered.seq);
     });
     // Keep chronological milestones when a result has only goal-level updates.
@@ -737,12 +768,14 @@ export function timeline(panel, data, t, cx,close) {
       const rail=div().relative().h_full().flex_none().w(gutter-6);
       const laneIndex=t=>Math.max(0,lanes.indexOf(t));
       const x=t=>lanes.includes(t)?5+16*laneIndex(t):finished&&t?21-16*([...span.keys()].indexOf(t)%2):gutter-18;
-      const long=finished&&!task&&!objectiveRail&&!starts.size&&n.title.length>15;
+      const goalEvent=delivery&&!tasks.length;
+      const endpoint=goalEvent&&n===delivered;
+      const long=finished&&!task&&(goalEvent||!objectiveRail)&&!starts.size&&n.title.length>15;
       const hasDetail=!!(n.detail||n.metric||n.verification);
       const next=page[i+1]&&related(page[i+1]);
       const branchGap=task&&next&&next!==task&&isRunning(task)&&isRunning(next);
       const pendingCheck=hasDetail&&i<=lastIssue;
-      const height=delivery&&starts.size?52:objectiveRail?(hasDetail?68:44):long?90:finished?(next&&next!==task||i>0&&related(page[i-1])!==task?80:60):chosen||!tasks.length?60:
+      const height=goalEvent?(long?80:60):delivery&&starts.size?52:objectiveRail?(hasDetail?68:44):long?90:finished?(next&&next!==task||i>0&&related(page[i-1])!==task?80:60):chosen||!tasks.length?60:
         (hasDetail?40:20)+(branchGap&&!waiting?20:0)+(pendingCheck?20:0);
       for(const lane of linked){
         const range=span.get(lane);
@@ -755,21 +788,24 @@ export function timeline(panel, data, t, cx,close) {
         rail.child(div().absolute().left(x(owner)).top(bounds.from===i?15:0).bottom(bounds.to===i?height-14:0).w(1).bg(tint(t.ansi5||color,'b0')));
       }
       const first=range?.from===i;
-      const mark=delivery&&task&&range.from<i&&range.to>i&&isDone(n)?glyph('active',accent):n.kind==='decision'||(first&&range?.to>i&&isDone(n))?glyph('event',color):
+      const mark=endpoint?status('completed'):
+        goalEvent&&!n.status&&n.kind==='progress'?glyph('active',accent):
+        delivery&&task&&range.from<i&&range.to>i&&isDone(n)?glyph('active',accent):n.kind==='decision'||(first&&range?.to>i&&isDone(n))?glyph('event',color):
         objectiveRail&&!n.status&&n.kind==='verification'?glyph('todo',accent):status(n.status);
       const alongside=delivery&&!task&&[...span].find(([,bounds])=>bounds.from<i&&bounds.to>i);
-      const markX=objectiveRail?21:task?x(task):delivery&&alongside&&x(alongside[0])===5?21:5;
+      const markX=goalEvent||objectiveRail?21:task?x(task):delivery&&alongside&&x(alongside[0])===5?21:5;
       if(objectiveRail||(!tasks.length&&page.length>1))rail.child(div().absolute().left(markX).top(i===0?14:0).bottom(i===page.length-1?height-14:0).w(1).bg(t.border));
       rail.child(div().absolute().left(markX-7).top(7).bg(t.surface).child(mark));
       const line=row().gap(delivery?10:5);
       if(task)line.child(small(number(task.id),keyProgress?t.ansi5:color));
-      const titleColor=delivery?t.foreground:n.status==='failed'?t.ansi1:attention(n)?t.ansi3:t.foreground;
-      const title=finished&&!task&&!objectiveRail&&!starts.size?label(n.title,titleColor).flex_1().min_w(0).max_h(54).overflow_hidden():one(n.title,titleColor);
+      const titleColor=delivery&&!goalEvent?t.foreground:n.status==='failed'?t.ansi1:attention(n)?t.ansi3:t.foreground;
+      const title=long?label(n.title,titleColor).flex_1().min_w(0).max_h(54).overflow_hidden():one(n.title,titleColor);
       if(delivery&&!task&&starts.size)line.child(small('—',muted).w(14));
       line.child(title.tooltip(n.title)).child(small(time(n.at)));
       const copy=v_flex().flex_1().min_w(0).gap(1).child(line);
       const indent=delivery&&(task||starts.size)?24:task?21:0;
-      if(starts.has(n)||milestones.has(n))copy.child(small(starts.has(n)?'开始执行':'已完成').pl(indent));
+      if(endpoint&&n.evidence)copy.child(fitText(n.evidence));
+      else if(starts.has(n)||milestones.has(n))copy.child(small(starts.has(n)?'开始执行':'已完成').pl(indent));
       else if(hasDetail&&note(n)&&height>=40&&note(n)!==n.title)copy.child(fitText(note(n)).pl(indent));
       list.child(click(row().h(height).items_start().pt(0).child(rail).child(insert(copy.pt(3),n)),n.id,cx=>openNode(n.id,cx)));
     });

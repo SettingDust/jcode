@@ -296,3 +296,20 @@ test('delivery connects real task boundaries and keeps the full handoff behind e
   assert.ok(texts.includes('版本  b347b8a18')&&!texts.includes(verification));
   await click('proof-published');assert.ok(texts.includes(verification));
 });
+
+test('activity-only delivery keeps the original handoff and hides a copied terminal batch',async()=>{
+  const {feed,render,click,texts}=fixture();
+  const goal=feed.objectives[0];goal.status='completed';
+  feed.objectives.unshift({...goal,id:'prior'});
+  const event={objective_id:'g',task_ids:[],status:''};
+  const verification='39 项通过，原生复拍 300 和 388 px，模块错误 0。';
+  feed.nodes=[{...event,id:'work',title:'压缩版本证据',at:1,seq:1,kind:'progress'},
+    {...event,id:'stale',at:2,seq:2,kind:'task',title:'构建',status:'completed',task_ids:['a']},
+    {...event,id:'done',at:2,seq:3,kind:'result',title:'已更新',evidence:'c119f97df',verification}];
+  render();assert.ok(!texts.includes('Todo')&&!texts.includes('构建'));
+  for(const label of ['39 项通过','原生复拍 300 和 388 px，模块错误 0。','版本  c119f97df'])assert.ok(texts.includes(label),label);
+  assert.ok(texts.lastIndexOf('已更新')>texts.indexOf('压缩版本证据'));
+  await click('proof-done');assert.ok(texts.includes(verification));await click('back');
+  await click('raw-events');assert.ok(texts.includes('构建'));await click('raw-events');
+  feed.nodes[0].task_ids=['a'];render();assert.ok(texts.includes('Todo'));
+});
