@@ -122,6 +122,29 @@ def worker_tree(text):
     return worker_spacing(text)
 
 
+def update_toast():
+    tree = json.loads(layout.read_text(encoding='utf8'))
+    if tree.get('toast', 'toast') not in ('toast', 'jcode-toast'):
+        raise RuntimeError('The Jcode layout already uses a custom notification mod')
+    folder = mods / 'jcode-toast'
+    folder.mkdir(exist_ok=True)
+    source = (mods / 'toast' / 'main.js').read_text(encoding='utf8')
+    source = patch(source, 'const p = props() ?? {};', r'''const p = props() ?? {};
+    if (p.action?.name === 'agent.focus') {
+      const target = agents().find(a => a.address === p.action.args?.terminal);
+      if (target?.app === 'jcode' && /^Workers · .+ · [\w-]{10}$/.test(target.tab_name)) {
+        // The overlay is registered only after its first render.
+        if (!this.closing) this.closing = cx.timer.after(1, () => closeOverlay(p.overlay));
+        return div();
+      }
+    }''')
+    shutil.copyfile(mods / 'toast' / 'mod.json', folder / 'mod.json')
+    write(folder / 'main.js', 'import { agents } from "herdr";\n' + source)
+    call('check', str(folder))
+    tree['toast'] = 'jcode-toast'
+    save(layout, tree)
+
+
 def update_agents():
     folder = mods / 'jcode-side'
     path = folder / 'agents.js'
@@ -134,6 +157,7 @@ def update_agents():
     except Exception:
         write(path, previous)
         raise
+    update_toast()
 
 
 def customize_menu(text):
@@ -267,6 +291,7 @@ def install():
             body['children'].append({'id':page.lower(), 'type':'block',
                 'content':{'mod':'jcode-panel','props':{'page':page}}})
         save(layout, tree)
+        update_toast()
         directory = Path.home() / '.jcode/herdr-panels'
         directory.mkdir(parents=True, exist_ok=True)
         update_documents(refresh_float=False)
