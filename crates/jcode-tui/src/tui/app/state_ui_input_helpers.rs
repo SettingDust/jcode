@@ -988,8 +988,11 @@ impl App {
             );
         }
 
-        if prefix.starts_with("/rewind ") {
-            let arg = prefix.strip_prefix("/rewind ").unwrap_or_default().trim();
+        if let Some((command @ ("/tree" | "/rewind"), arg)) = prefix.split_once(' ') {
+            let arg = arg.trim();
+            if command == "/rewind" && !arg.is_empty() && "undo".starts_with(arg) {
+                return vec![("/rewind undo".into(), "Undo the last legacy rewind")];
+            }
             let visible_count = self.session.rewind_target_count();
 
             // Rewind targets are 1-based visible conversation message numbers.
@@ -1001,13 +1004,13 @@ impl App {
                 if let Ok(n) = arg.parse::<usize>()
                     && (1..=visible_count).contains(&n)
                 {
-                    return vec![(format!("/rewind {}", n), "Rewind to this message")];
+                    return vec![(format!("{command} {n}"), "Locate message in session tree")];
                 }
                 return Vec::new();
             }
 
             let suggestions = (1..=visible_count)
-                .map(|n| (format!("/rewind {}", n), "Rewind to this message"))
+                .map(|n| (format!("{command} {n}"), "Locate message in session tree"))
                 .collect();
             return self.rank_suggestions(input, suggestions);
         }
@@ -1423,6 +1426,7 @@ impl App {
                 | "/plan"
                 | "/improve"
                 | "/refactor"
+                | "/tree"
                 | "/rewind"
                 | "/compact"
                 | "/compact mode"

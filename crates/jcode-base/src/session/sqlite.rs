@@ -69,6 +69,7 @@ pub(super) fn read(path: &Path, metadata_only: bool) -> Result<Session> {
         session.strip_transcript_for_remote_client();
     } else {
         session.messages = rows(&tx, "message")?;
+        session.branches = rows(&tx, "branch")?;
         session.env_snapshots = rows(&tx, "env")?;
         session.memory_injections = rows(&tx, "memory")?;
         session.replay_events = rows(&tx, "replay")?;
@@ -94,11 +95,13 @@ impl Session {
     // without copying the transcript on every append.
     fn sqlite_header(&mut self) -> Result<Vec<u8>> {
         let messages = mem::take(&mut self.messages);
+        let branches = mem::take(&mut self.branches);
         let env = mem::take(&mut self.env_snapshots);
         let memory = mem::take(&mut self.memory_injections);
         let replay = mem::take(&mut self.replay_events);
         let result = serde_json::to_vec(self);
         self.messages = messages;
+        self.branches = branches;
         self.env_snapshots = env;
         self.memory_injections = memory;
         self.replay_events = replay;
@@ -146,6 +149,7 @@ impl Session {
             let reset = create || full;
             if reset {
                 tx.execute("DELETE FROM entries", [])?;
+                append(&tx, "branch", &self.branches, 0)?;
             }
             let start = |n| if reset { 0 } else { n };
             let state = &self.persist_state;

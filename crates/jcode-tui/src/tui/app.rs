@@ -150,6 +150,7 @@ mod terminal_liveness;
 mod fastsh_command;
 mod terminal_setup_command;
 mod herdr_panels;
+mod session_tree;
 mod terminal_title;
 mod todo_completion;
 mod timeline;
@@ -977,6 +978,9 @@ pub struct App {
     display_user_message_count: usize,
     display_edit_tool_message_count: usize,
     display_edit_line_counts: (usize, usize),
+    tree: session_tree::Tree,
+    pub(super) tree_snapshot: Option<std::sync::Arc<serde_json::Value>>,
+    pub(super) tree_number: Option<usize>,
     herdr_panels: RefCell<herdr_panels::Panels>,
     terminal_title: RefCell<terminal_title::TerminalTitleState>,
     compacted_history_lazy: CompactedHistoryLazyState,

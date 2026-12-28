@@ -1,6 +1,7 @@
 //! Read-only Herdr Core panel snapshots. The UI never probes the filesystem.
 mod context;
 mod documents;
+mod tree;
 use super::App;
 use crate::tui::TuiState as _;
 use crate::tui::info_widget::{GitInfo, format_tokens, short_age};
@@ -12,7 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-type PanelUpdate = (Value, context::Projection, Option<Value>);
+type PanelUpdate = (
+    Value,
+    context::Projection,
+    Option<Value>,
+    Option<Arc<Value>>,
+);
 
 #[derive(Default)]
 pub(super) struct Panels {
@@ -20,6 +26,7 @@ pub(super) struct Panels {
     documents: Arc<AtomicBool>,
     sender: Option<SyncSender<Option<PanelUpdate>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    tree_commands: Option<std::sync::mpsc::Receiver<Value>>,
     checked: Option<Instant>,
     session: String,
     workers: String,
@@ -79,6 +86,8 @@ impl Panels {
             return;
         }
         let (tx, rx) = sync_channel::<Option<PanelUpdate>>(1);
+        let (commands, inbox) = sync_channel(1);
+        self.tree_commands = Some(inbox);
         let enabled = self.enabled.clone();
         let documents = self.documents.clone();
         let thread = std::thread::Builder::new()
@@ -91,6 +100,7 @@ impl Panels {
                 let marker = directory.join("enabled");
                 let path = directory.join(format!("{id}.json"));
                 let mut previous = Vec::new();
+                let mut tree = tree::Bridge::new(&directory, &id, commands);
                 let mut composition = context::Composition::default();
                 let mut docs = documents::Writer::new(&directory, &id, documents);
                 for snapshot in rx {
@@ -99,7 +109,9 @@ impl Panels {
                     if !active {
                         cleanup(&path, &mut previous);
                         docs.clear();
-                    } else if let Some((mut value, projection, pages)) = snapshot {
+                        tree.clear();
+                    } else if let Some((mut value, projection, pages, snapshot)) = snapshot {
+                        tree.sync(&mut value, snapshot.as_deref());
                         docs.attach(&mut value, pages);
                         composition.attach(&mut value, projection);
                         let _ = publish(&path, &mut previous, &value);
@@ -133,11 +145,18 @@ impl Panels {
             let snapshot = self.enabled().then(|| {
                 let mut data = snapshot(app, title, &self.workers);
                 data["panel"] = json!(self.panel_action);
+                data["treeNumber"] = json!(app.tree_number);
+                let tree = app
+                    .tree_snapshot
+                    .as_ref()
+                    .filter(|t| t["session"] == session)
+                    .cloned();
                 let projection = context::Projection::capture(app, session, &mut data);
                 (
                     data,
                     projection,
                     documents::capture(&app.side_panel, session),
+                    tree,
                 )
             });
             let _ = tx.try_send(snapshot);

@@ -35,7 +35,7 @@ pub(super) use super::commands_review::{
     reset_current_session,
 };
 pub(super) use super::todos_view::handle_todos_view_command;
-use super::{App, DisplayMessage, LocalRewindUndoSnapshot, ProcessingStatus};
+use super::{App, DisplayMessage, ProcessingStatus};
 use crate::bus::{Bus, BusEvent, GitStatusCompleted, ManualToolCompleted, ToolEvent, ToolStatus};
 use crate::id;
 use crate::message::{ContentBlock, Message, Role};
@@ -1834,104 +1834,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    if trimmed == "/rewind" {
-        // Number the same rendered transcript entries `/rewind N` targets so
-        // the printed numbers always match what a rewind actually does
-        // (issue #432).
-        let rendered_targets: Vec<_> = crate::session::render_messages(&app.session)
-            .into_iter()
-            .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
-            .collect();
-        if rendered_targets.is_empty() {
-            app.push_display_message(DisplayMessage::system(
-                "No messages in conversation.".to_string(),
-            ));
-            return true;
-        }
-
-        let mut history = String::from("Conversation history:\n\n");
-        for (i, msg) in rendered_targets.iter().enumerate() {
-            let role_str = match msg.role.as_str() {
-                "user" => "👤 User",
-                "assistant" => "🤖 Assistant",
-                _ => "💬 Message",
-            };
-            let content = msg.content.replace('\n', " ");
-            let preview = crate::util::truncate_str(content.trim(), 80);
-            history.push_str(&format!("  {} {} - {}\n", i + 1, role_str, preview));
-        }
-        history.push_str("\nUse /rewind N to rewind to message N (removes all messages after). After rewinding, use /rewind undo to restore the removed messages.");
-
-        app.push_display_message(DisplayMessage::system(history).with_title("Rewind"));
-        return true;
-    }
-
-    if let Some(num_str) = trimmed.strip_prefix("/rewind ") {
-        let num_str = num_str.trim();
-        let targets = app.session.rewind_target_stored_indices();
-        let visible_count = targets.len();
-        match num_str.parse::<usize>() {
-            Ok(n) if n > 0 && n <= visible_count => {
-                let removed = visible_count - n;
-                app.rewind_undo_snapshot = Some(LocalRewindUndoSnapshot {
-                    messages: app.session.messages.clone(),
-                    provider_session_id: app.provider_session_id.clone(),
-                    session_provider_session_id: app.session.provider_session_id.clone(),
-                    visible_message_count: visible_count,
-                });
-                app.session.truncate_messages(targets[n - 1] + 1);
-                crate::session_telemetry::clear_context(&app.session.id);
-                app.restore_local_usage();
-                let provider_messages = app.session.messages_for_provider_uncached();
-                app.replace_provider_messages(provider_messages);
-                app.session.updated_at = chrono::Utc::now();
-
-                app.clear_display_messages();
-                // Same defensive preview clear as /rewind undo above.
-                // ACTIVE_DIAGRAMS survives here too: messages BEFORE the
-                // rewind point are retained, and body-cache prefix reuse
-                // (ui_prepare.rs build_body_from_base) skips re-rendering
-                // them, so clearing the registry would orphan the pinned
-                // pane / margin widget for diagrams that are still in the
-                // transcript. Diagrams from rewound-away messages leak until
-                // eviction (ACTIVE_DIAGRAMS_MAX) - a pinned, known tradeoff
-                // (tests/swarm_plan_graph_inline.rs).
-                app.clear_streaming_render_state();
-                for rendered in crate::session::render_messages(&app.session) {
-                    app.push_display_message(DisplayMessage {
-                        role: rendered.role,
-                        content: rendered.content,
-                        tool_calls: rendered.tool_calls,
-                        duration_secs: None,
-                        title: None,
-                        tool_data: rendered.tool_data,
-                    });
-                }
-
-                app.provider_session_id = None;
-                app.session.provider_session_id = None;
-                let _ = app.session.save();
-
-                app.push_display_message(DisplayMessage::system(format!(
-                    "✓ Rewound to message {}. Removed {} message{}. Undo anytime with /rewind undo.",
-                    n,
-                    removed,
-                    if removed == 1 { "" } else { "s" }
-                )));
-            }
-            Ok(n) => {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Invalid message number: {}. Valid range: 1-{}",
-                    n, visible_count
-                )));
-            }
-            Err(_) => {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Usage: /rewind N where N is a message number (1-{})",
-                    visible_count
-                )));
-            }
-        }
+    if app.tree_slash(trimmed) {
         return true;
     }
 

@@ -3066,6 +3066,7 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
                     app.set_status_notice("Interrupting...");
                 }
             } else {
+                app.tree_escape();
                 app.follow_chat_bottom();
                 clear_input_for_escape(app);
             }

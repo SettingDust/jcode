@@ -510,6 +510,10 @@ impl App {
 }
 
 impl crate::tui::TuiState for App {
+    fn draw_session_tree(&self, frame: &mut ratatui::Frame) {
+        self.paint_tree(frame);
+    }
+
     fn remote_machine(&self) -> Option<String> {
         if self.is_replay {
             // A replay shows where the recorded session ran, never this viewer.

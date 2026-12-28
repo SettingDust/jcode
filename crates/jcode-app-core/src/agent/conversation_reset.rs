@@ -90,6 +90,28 @@ impl Agent {
         Ok(removed)
     }
 
+    pub fn session_tree(&mut self, command: &serde_json::Value) -> Result<serde_json::Value> {
+        if command["op"] == "list" {
+            return self.session.session_tree(command);
+        }
+        let compaction = self.registry.compaction();
+        let mut manager = compaction
+            .try_write()
+            .map_err(|_| anyhow::anyhow!("压缩正在进行，请稍后重试"))?;
+        let data = self.session.session_tree(command)?;
+        self.rewind_undo_snapshot = None;
+        if data["changed"] == true {
+            manager.reset();
+            if let Some(state) = &self.session.compaction {
+                manager.restore_persisted_stored_state_with(state, &self.session.messages);
+            }
+            drop(manager);
+            self.provider_session_id = None;
+            self.reset_after_rewind();
+        }
+        Ok(data)
+    }
+
     pub fn undo_rewind(&mut self) -> Result<usize, String> {
         let Some(snapshot) = self.rewind_undo_snapshot.take() else {
             return Err("No rewind to undo.".to_string());

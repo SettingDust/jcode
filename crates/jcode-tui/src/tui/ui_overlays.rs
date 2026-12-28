@@ -367,8 +367,8 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Summarize old messages to free context",
     ));
     lines.push(help_entry(
-        "/rewind",
-        "Show numbered history, /rewind N to rewind",
+        "/tree",
+        "Browse session branches · /rewind N to locate · /rewind undo",
     ));
     lines.push(help_entry(
         "/fix",

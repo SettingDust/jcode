@@ -724,6 +724,7 @@ pub struct JarvisCaption {
 /// selection, onboarding, misc). See `docs/TUISTATE_TRAIT_DECOMPOSITION.md` for
 /// the incremental plan to split these into composable sub-traits.
 pub trait TuiState {
+    fn draw_session_tree(&self, _frame: &mut ratatui::Frame) {}
     /// Bounded last frame while derived caches are released. Source transcripts
     /// remain resident, but the renderer must not re-materialize them at idle.
     fn hibernation_frame(&self) -> Option<&ratatui::buffer::Buffer> {

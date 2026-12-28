@@ -96,6 +96,10 @@ fn handle_server_event_inner(
     if let ServerEvent::Error { id, message, .. } = &event
         && remote.finish_runtime_command(*id)
     {
+        if app.tree.pending == Some(*id) {
+            app.tree_error(message.clone());
+            return true;
+        }
         app.push_display_message(DisplayMessage::error(message.clone()));
         return true;
     }
@@ -109,6 +113,12 @@ fn handle_server_event_inner(
     } = event
     {
         remote.finish_runtime_command(id);
+        if command == "tree" {
+            if app.tree.pending == Some(id) {
+                app.receive_tree(data);
+            }
+            return true;
+        }
         if command == "poke"
             && let Some(enabled) = data["poke_enabled"].as_bool()
         {
@@ -1558,6 +1568,9 @@ fn handle_server_event_inner(
             let prev_session_id = app.remote_session_id.clone();
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.tree = Default::default();
+                app.tree_snapshot = None;
+                app.tree_number = None;
                 app.remote_compacting = false;
                 app.hosted_failover_source = None;
                 app.serving_route = None;
@@ -1917,7 +1930,7 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
-            if !session_changed && app.pending_remote_rewind_notice.is_some() {
+            if !session_changed && (app.pending_remote_rewind_notice.is_some() || app.tree.replacing) {
                 // Rewinding within the same session discards the old prompt
                 // and pending request just as surely as a session switch.
                 app.reset_session_usage();
@@ -1926,7 +1939,7 @@ fn handle_server_event_inner(
             app.apply_history_usage(
                 token_usage_totals,
                 total_tokens,
-                session_changed || app.pending_remote_rewind_notice.is_some(),
+                session_changed || app.pending_remote_rewind_notice.is_some() || app.tree.replacing,
                 messages.iter().any(|m| m.role == "assistant"),
             );
             if let Some(totals) = token_usage_totals {
@@ -2113,7 +2126,7 @@ fn handle_server_event_inner(
                             // chunks. The server rejects rewinds while a turn
                             // is processing, so streaming state present at this
                             // point is stale by construction.
-                            if app.pending_remote_rewind_notice.is_some()
+                            if app.pending_remote_rewind_notice.is_some() || app.tree.replacing
                                 || crate::tui::is_ssh_remote()
                             {
                                 app.stream_buffer.clear();

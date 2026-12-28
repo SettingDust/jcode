@@ -119,6 +119,16 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
+    app.poll_herdr_tree();
+    if let Some(cmd) = app.tree.queued.take() {
+        match remote.runtime_command("tree", vec![cmd.to_string()]).await {
+            Ok(id) => {
+                app.tree.pending = Some(id);
+                app.tree.replacing = matches!(cmd["op"].as_str(), Some("keep" | "summary" | "drop" | "switch"));
+            }
+            Err(error) => app.tree_error(error.to_string()),
+        }
+    }
     app.sync_herdr_agent_state();
     crate::tui::ui::set_frame_input_attribution(crate::tui::ui::FrameInputAttribution {
         event: Some("tick".to_string()),

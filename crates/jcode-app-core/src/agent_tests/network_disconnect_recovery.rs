@@ -166,6 +166,32 @@ async fn live_status_capture_merges_native_fragments_before_projecting() -> Resu
 }
 
 #[tokio::test]
+async fn session_tree_replay_tool_path_after_restart() -> Result<()> {
+    use serde_json::json;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let provider = ScriptedNetworkProvider::new(vec![]);
+    let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+    agent.add_message(Role::User, Message::user("工具请求").content);
+    agent.add_manual_tool_use("read-1".into(), "read".into(), json!({"path":"README.md"}))?;
+    agent.add_manual_tool_error("read-1".into(), "file missing".into(), 1)?;
+    let tail = agent.add_message(Role::User, Message::user("再试一次").content);
+    let list = json!({"op":"list"});
+    let before = agent.session_tree(&list)?;
+    let rows = before["tree"]["entries"].as_array().unwrap();
+    assert_eq!(rows[rows.len() - 2]["role"], "read");
+    let change = json!({"op":"keep", "revision":before["tree"]["revision"], "id":tail});
+    let after = agent.session_tree(&change)?;
+    assert_eq!(after["refill"], "再试一次");
+    assert!(agent.session_tree(&change).is_err());
+    let mut restored = Session::load(agent.session_id())?;
+    let tree = restored.session_tree(&list)?;
+    assert_eq!(tree["tree"], after["tree"]);
+    let switched = restored.session_tree(&json!({"op":"switch", "id":tree["tree"]["branches"][0]["id"],"revision":tree["tree"]["revision"]}))?;
+    assert_eq!(switched["tree"]["entries"], before["tree"]["entries"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn receipt_history_rewind_drops_context_not_lifetime_output() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![

@@ -2327,6 +2327,28 @@ pub(super) async fn handle_client(
                 let _ = client_event_tx.send(ServerEvent::Done { id });
             }
 
+            Request::RuntimeCommand { id, command, args } if command == "tree" => {
+                let result = (|| -> anyhow::Result<serde_json::Value> {
+                    let action: serde_json::Value = serde_json::from_str(args.first().ok_or_else(|| anyhow::anyhow!("Missing tree action"))?)?;
+                    if action["op"] != "list" {
+                        anyhow::ensure!(!client_is_processing && !crate::turn_cancel_registry::has_active_turn(&client_session_id), "请等待当前回复结束后再修改会话树");
+                    }
+                    let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("会话正忙，请稍后重试"))?;
+                    guard.session_tree(&action)
+                })();
+                let data = result.unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+                if data["changed"] == true {
+                    if handle_get_history(
+                        id, &client_session_id, client_is_processing, &agent, &provider, &sessions,
+                        &client_connections, &client_count, &writer, &server_name, &server_icon,
+                        None, HistoryPayloadMode::Full, supports_pdf_panels, supports_turn_identity, None,
+                    ).await.is_err() { break; }
+                    send_swarm_plan_to_session(&client_session_id, &swarm_members, &swarm_plans).await;
+                }
+                let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult {
+                    id, command, data, message: String::new(),
+                });
+            }
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     if command == "acknowledge_turn" {

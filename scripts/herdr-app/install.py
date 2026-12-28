@@ -280,6 +280,47 @@ def update_documents(*, refresh_float=True):
     (directory / 'documents').touch()
 
 
+def tree_tab(text):
+    if 'panelButton("tree"' in text:
+        return text
+    width = re.search(r'const iconWidths = \((\d+) \+', text)
+    if not width:
+        raise SystemExit('Missing panel icon widths.')
+    text = patch(text, width.group(), f'const iconWidths = ({int(width[1])+1} +')
+    text = patch(text, '[...enabled, "timeline", "context"', '[...enabled, "tree", "timeline", "context"')
+    return patch(text, '.child(panelButton("timeline",',
+                 '.child(panelButton("tree", "会话树", "mods/workspace-chrome/git-branch.svg"))\n          .child(panelButton("timeline",')
+
+
+def update_tree(*, refresh_float=True):
+    tabs = mods / 'jcode-tabs/main.js'
+    if not layout.is_file() or not tabs.is_file():
+        raise SystemExit('Install the Jcode layout first.')
+    tree = json.loads(layout.read_text(encoding='utf8'))
+    body = node(tree, 'panel-body')
+    if not body:
+        raise SystemExit('Missing panel-body in the Jcode layout.')
+    existing = node(tree, 'tree')
+    if existing and existing.get('content', {}).get('mod') != 'jcode-tree':
+        raise SystemExit('The tree ID is already in use.')
+    text = tree_tab(tabs.read_text(encoding='utf8'))
+    folder = mods / 'jcode-tree'
+    folder.mkdir(exist_ok=True)
+    save(folder / 'mod.json', {'place':'none'})
+    install_data(folder)
+    shutil.copyfile(src / 'tree.js', folder / 'main.js')
+    for icon in (src / 'tree-icons').glob('*.svg'):
+        shutil.copyfile(icon, folder / icon.name)
+    print('jcode-tree', call('check', str(folder)).strip()[:180])
+    if refresh_float:
+        update_float()
+    write(tabs, text)
+    print('jcode-tabs', call('check', str(tabs.parent)).strip()[:180])
+    if not existing:
+        body['children'].append({'id':'tree', 'type':'block', 'content':{'mod':'jcode-tree'}})
+        save(layout, tree)
+
+
 def install():
     original = json.loads(call('status'))['layout']
     if original != 'main' or layout.exists():
@@ -290,7 +331,7 @@ def install():
                ('sheet-side', 'jcode-side', 'agents.js', customize_side),
                ('new-menu', 'jcode-menu', 'main.js', customize_menu)]
     names = [entry[1] for entry in sources] + ['jcode-panel', 'jcode-float']
-    for name in names + ['jcode-documents']:
+    for name in names + ['jcode-documents', 'jcode-tree']:
         if (mods / name).exists():
             raise SystemExit('Refusing to replace an existing mod: ' + name)
     for base, _, file, customize in sources:
@@ -333,6 +374,7 @@ def install():
         directory = Path.home() / '.jcode/herdr-panels'
         directory.mkdir(parents=True, exist_ok=True)
         update_documents(refresh_float=False)
+        update_tree(refresh_float=False)
         (directory / 'enabled').touch()
     except Exception:
         action('layout.switch', name=original)
@@ -341,12 +383,15 @@ def install():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--update-tree', action='store_true', help='Install or refresh the native session tree and its routing')
     parser.add_argument('--update-documents', action='store_true', help='Install or refresh the native Documents tab in an existing Jcode layout')
     parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
     parser.add_argument('--update-float', action='store_true', help='Refresh only the existing session cards')
     parser.add_argument('--update-agents', action='store_true', help='Group visible workers in the Agents list')
     args = parser.parse_args()
-    if args.update_agents:
+    if args.update_tree:
+        update_tree()
+    elif args.update_agents:
         update_agents()
     elif args.update_documents:
         update_documents()

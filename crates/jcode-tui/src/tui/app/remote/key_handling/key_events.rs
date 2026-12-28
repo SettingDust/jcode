@@ -43,6 +43,9 @@ async fn handle_key_with_origin(
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
+    if app.tree_key(code, modifiers) {
+        return Ok(());
+    }
 
     if app.handle_key_during_provider_failover(code) {
         return Ok(());
@@ -875,6 +878,7 @@ async fn handle_key_with_origin(
                     app.set_status_notice("Interrupting...");
                 }
             } else {
+                app.tree_escape();
                 app.follow_chat_bottom();
                 input::clear_input_for_escape(app);
             }

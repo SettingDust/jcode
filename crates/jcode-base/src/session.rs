@@ -8,6 +8,7 @@ pub use crate::storage::{
 use crate::storage::{active_pids_dir, register_active_pid, unregister_active_pid};
 
 mod streaming;
+mod tree;
 mod window_closures;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,8 @@ pub struct Session {
     pub updated_at: DateTime<Utc>,
     #[serde(deserialize_with = "parallel_messages::deserialize")]
     pub messages: Vec<StoredMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    branches: Vec<tree::Branch>,
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -871,6 +874,7 @@ impl Session {
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
+            branches: Vec::new(),
             system_prompt: None,
             tool_allowlist: None,
             model_usage_turn_id: None,
@@ -1235,6 +1239,7 @@ request in this new forked session, using the inherited conversation only as con
 
     pub fn redacted_for_export(&self) -> Self {
         let mut redacted = self.clone();
+        redacted.branches.clear();
         if let Some(title) = redacted.title.as_mut() {
             *title = crate::message::redact_secrets(title);
         }
@@ -1687,6 +1692,7 @@ request in this new forked session, using the inherited conversation only as con
     /// the backing allocations too, since the stub will not refill them.
     pub fn strip_transcript_for_remote_client(&mut self) {
         self.messages = Vec::new();
+        self.branches.clear();
         self.compaction = None;
         self.env_snapshots = Vec::new();
         self.memory_injections = Vec::new();

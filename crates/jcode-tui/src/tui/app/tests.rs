@@ -2,6 +2,7 @@
 #[cfg(unix)]
 mod jarvis_command;
 mod tool_duration;
+mod tree_commands;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
 include!("tests/cache_diagnostics.rs");

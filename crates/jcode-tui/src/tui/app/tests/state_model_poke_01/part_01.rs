@@ -62,13 +62,13 @@ fn test_strip_oversized_images_drops_oldest_first() {
 }
 
 #[test]
-fn test_rewind_truncates_provider_messages() {
+fn test_rewind_locates_without_truncating_provider_messages() {
     let mut app = create_test_app();
     app.session.replace_messages(Vec::new());
 
     for idx in 1..=3 {
         let text = format!("msg-{}", idx);
-        app.add_provider_message(Message::user(&text));
+        app.messages.push(Message::user(&text));
         app.session.add_message(
             Role::User,
             vec![ContentBlock::Text {
@@ -83,14 +83,12 @@ fn test_rewind_truncates_provider_messages() {
     app.input = "/rewind 2".to_string();
     app.submit_input();
 
-    assert_eq!(app.messages.len(), 2);
-    assert_eq!(app.session.messages.len(), 2);
-    assert!(matches!(
-        &app.messages[1].content[0],
-        ContentBlock::Text { text, .. } if text == "msg-2"
-    ));
-    assert!(app.provider_session_id.is_none());
-    assert!(app.session.provider_session_id.is_none());
+    assert_eq!(app.messages.len(), 3);
+    assert_eq!(app.session.messages.len(), 3);
+    assert_eq!(app.provider_session_id.as_deref(), Some("provider-session"));
+    assert_eq!(app.session.provider_session_id.as_deref(), Some("provider-session"));
+    assert!(app.rewind_undo_snapshot.is_none());
+    assert!(app.tree_snapshot.is_some());
 }
 
 #[test]
@@ -112,16 +110,16 @@ fn test_rewind_undo_restores_truncated_messages() {
     app.provider_session_id = Some("provider-session".to_string());
     app.session.provider_session_id = Some("provider-session".to_string());
 
-    app.input = "/rewind 1".to_string();
-    app.submit_input();
+    // Simulate a saved legacy rewind. Numbered commands now only browse.
+    app.rewind_undo_snapshot = Some(LocalRewindUndoSnapshot {
+        messages: app.session.messages.clone(),
+        provider_session_id: app.provider_session_id.take(),
+        session_provider_session_id: app.session.provider_session_id.take(),
+        visible_message_count: 3,
+    });
+    app.session.truncate_messages(1);
+    app.replace_provider_messages(app.session.messages_for_provider_uncached());
     assert_eq!(app.session.visible_conversation_message_count(), 1);
-    assert!(
-        app.display_messages()
-            .last()
-            .expect("rewind notice")
-            .content
-            .contains("Undo anytime with /rewind undo")
-    );
 
     app.input = "/rewind undo".to_string();
     app.submit_input();
@@ -143,7 +141,7 @@ fn test_rewind_undo_restores_truncated_messages() {
 }
 
 #[test]
-fn test_rewind_lists_visible_messages_when_initial_session_context_is_hidden() {
+fn test_rewind_numbers_visible_messages_when_initial_session_context_is_hidden() {
     let mut app = create_test_app();
 
     for idx in 1..=2 {
@@ -159,35 +157,12 @@ fn test_rewind_lists_visible_messages_when_initial_session_context_is_hidden() {
     app.input = "/rewind".to_string();
     app.submit_input();
 
-    let last = app.display_messages().last().expect("history message");
-    assert!(last.content.contains("Conversation history:"));
-    assert!(last.content.contains("1 👤 User - msg-1"));
-    assert!(last.content.contains("2 👤 User - msg-2"));
-    assert_eq!(last.title.as_deref(), Some("Rewind"));
-    let rows: Vec<String> =
-        crate::tui::ui::render_system_message(last, 100, crate::config::DiffDisplayMode::default())
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect();
-    let first = rows
-        .iter()
-        .position(|row| row.contains("1 👤 User - msg-1"))
-        .expect("first entry visible");
-    let second = rows
-        .iter()
-        .position(|row| row.contains("2 👤 User - msg-2"))
-        .expect("second entry visible");
-    assert!(
-        first < second,
-        "rewind entries must occupy separate ordered rows: {rows:?}"
-    );
-    assert!(!last.content.contains("Session Context"));
-    assert!(!last.content.contains("No messages in conversation"));
+    let snapshot = app.tree_snapshot.as_ref().expect("session tree");
+    let entries = snapshot["entries"].as_array().unwrap();
+    for number in 1..=2 {
+        let entry = entries.iter().find(|row| row["number"] == number).unwrap();
+        assert_eq!(entry["text"], format!("msg-{number}"));
+    }
 }
 
 #[test]
@@ -241,7 +216,7 @@ fn test_rewind_autocomplete_uses_visible_message_count() {
     let suggestions = app.get_suggestions_for(&app.input);
     assert_eq!(
         suggestions,
-        vec![("/rewind 1".to_string(), "Rewind to this message")]
+        vec![("/rewind 1".to_string(), "Locate message in session tree")]
     );
 }
 

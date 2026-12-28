@@ -287,6 +287,10 @@ pub(in crate::tui::app) fn handle_server_event(
                 return handle_server_event_inner(app, event, remote);
             }
             if remote.finish_runtime_command(*id) {
+                if app.tree.pending == Some(*id) {
+                    app.tree_error(message.clone());
+                    return true;
+                }
                 app.push_display_message(DisplayMessage::error(message.clone()));
                 return true;
             }

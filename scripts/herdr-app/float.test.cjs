@@ -306,6 +306,15 @@ test('title, summary and body open the corresponding panel tab once', async () =
 });
 
 
+test('tree action opens once even when already active and keeps its position', async () => {
+  const h = harness(1, 'tree');
+  const {stack} = await h.start();
+  h.update({panel:['tree',Date.now()],treeNumber:5});
+  await stack.tick();
+  await stack.tick();
+  assert.deepEqual(h.calls, [['layout.select',{stack:'panel-body',child:'tree'}],['layout.show',{id:'panel'}]]);
+});
+
 test('document focus opens the native tab once, updates do not steal focus', async () => {
   const h = harness();
   const {stack} = await h.start();

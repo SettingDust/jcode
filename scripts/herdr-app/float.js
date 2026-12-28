@@ -117,8 +117,11 @@ export default class Workers extends View {
           }
           setShared(key, focus);
         } else if (action === 'panel') run('layout.toggle', { id:'panel' });
-        else if (action === 'hide' || (action === 'timeline' && active === 'timeline')) {
-          if (active === 'timeline') run('layout.hide', { id:'panel' });
+        else if (action === 'tree') {
+          run('layout.select', {stack:'panel-body', child:'tree'});
+          run('layout.show', {id:'panel'});
+        } else if (action === 'hide' || (action === 'timeline' && active === 'timeline')) {
+          if (active === 'timeline' || active === 'tree') run('layout.hide', { id:'panel' });
         } else {
           run('layout.select', {stack:'panel-body', child:'timeline'});
           run('layout.show', {id:'panel'});
