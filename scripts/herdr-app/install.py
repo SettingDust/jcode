@@ -91,9 +91,20 @@ def customize_side(text):
     return worker_tree(text)
 
 
+def worker_spacing(text):
+    if 'const rowHeight = k.jcodeWorker ? 30 : 26;' in text:
+        return text
+    text = patch(text, 'return h_flex().id(`helper-${parent}-${k.address}`).h(26)',
+                 '''const rowHeight = k.jcodeWorker ? 30 : 26;
+    return h_flex().id(`helper-${parent}-${k.address}`).h(rowHeight)''')
+    # The branch starts 4px above the row and ends at its vertical center.
+    return patch(text, '.self_start().mt(-4).w(9).h(17)',
+                 '.self_start().mt(-4).w(9).h(rowHeight / 2 + 4)')
+
+
 def worker_tree(text):
     if "from './worker-tree.js'" in text:
-        return text
+        return worker_spacing(text)
     text = "import { WorkerTree, workerLinks } from './worker-tree.js';\n" + text
     text = patch(text, 'this.persist = persist;', """this.persist = persist;
     this.workers = new WorkerTree();
@@ -106,8 +117,9 @@ def worker_tree(text):
     for (const terminal of all) {
       const worker = links.get(terminal.address);
       const k = worker && !terminal.parent ? { ...terminal, ...worker, jcodeWorker: true } : terminal;""")
-    return patch(text, 'const pic = appIcon(k.program, 14, t);',
+    text = patch(text, 'const pic = appIcon(k.program, 14, t);',
                  'const pic = k.jcodeWorker ? null : appIcon(k.program, 14, t);')
+    return worker_spacing(text)
 
 
 def update_agents():
