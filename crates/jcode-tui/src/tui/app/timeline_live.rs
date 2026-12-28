@@ -16,10 +16,91 @@ pub(super) struct Browser {
     filter: usize,
     away: Option<u64>,
     brief: String,
+    before_filter: Option<String>,
+    expanded_tracks: bool,
+    expand_completed: bool,
+    raw_events: bool,
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sample() -> Browser {
+        let mut b = Browser::default();
+        b.feed.current = "o".into();
+        b.feed.objectives.push(crate::timeline_feed::Objective {
+            id: "o".into(),
+            status: "completed".into(),
+            ..Default::default()
+        });
+        for kind in ["decision", "result", "verification"] {
+            b.feed.nodes.push(Node {
+                id: kind.into(),
+                title: kind.into(),
+                kind: kind.into(),
+                objective_id: "o".into(),
+                task_ids: vec!["a".into()],
+                ..Default::default()
+            });
+        }
+        b
+    }
+    #[test]
+    fn delivery_keeps_result_above_later_verification() {
+        let mut b = sample();
+        let text = b.render();
+        assert!(text.contains("已交付"));
+        assert!(text.find("result").unwrap() < text.find("verification").unwrap());
+        assert_eq!(b.selected().unwrap().kind, "result");
+        b.feed.nodes.push(Node {
+            objective_id: "other".into(),
+            title: "other".into(),
+            ..Default::default()
+        });
+        assert_eq!(b.nodes().nth(1).unwrap().kind, "verification");
+        b.raw_events = true;
+        assert_eq!(b.selected().unwrap().kind, "verification");
+        b.raw_events = false;
+        b.feed.objectives[0].status = "in_progress".into();
+        assert_eq!(b.selected().unwrap().kind, "verification");
+    }
+    #[test]
+    fn clearing_filter_restores_node_after_insert() {
+        let mut b = sample();
+        b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
+            id: "a".into(),
+            ..Default::default()
+        });
+        b.cursor = 2;
+        b.filter_task(Some("a".into()));
+        let mut feed = b.feed.clone();
+        feed.nodes.push(Node {
+            id: "new".into(),
+            objective_id: "o".into(),
+            ..Default::default()
+        });
+        b.refresh(feed);
+        b.filter_task(None);
+        assert_eq!(b.selected().unwrap().id, "decision");
+    }
+    #[test]
+    fn intervention_keeps_other_tracks_running() {
+        let mut b = sample();
+        b.feed.objectives[0].status = "in_progress".into();
+        for i in 0..6 {
+            b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
+                id: i.to_string(),
+                title: format!("任务{i}"),
+                status: if i == 0 { "needs_user" } else { "in_progress" }.into(),
+                owner: "session_Squirrel_123_xyz".into(),
+                ..Default::default()
+            });
+        }
+        let text = b.render();
+        assert!(text.contains("需要你") && text.contains("Squirrel") && text.contains("另有 2 项"));
+        assert!(!text.contains("任务5") && !text.contains("session_"));
+        b.expanded_tracks = true;
+        assert!(b.render().contains("任务5"));
+    }
     #[test]
     fn open_node_and_draft_survive_new_activity() {
         let mut app = App::new_for_remote(None);
@@ -87,6 +168,17 @@ mod tests {
         assert!(s.contains("1/1") && s.contains("linked") && !s.contains("other"));
     }
 }
+fn running(status: &str) -> bool {
+    matches!(status, "in_progress" | "waiting") || intervention(status)
+}
+fn intervention(status: &str) -> bool {
+    matches!(status, "needs_user" | "needs_review" | "blocked")
+}
+fn clock(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
 fn icon(s: &str) -> &'static str {
     match s {
         "completed" => "\u{eba4}",
@@ -137,6 +229,11 @@ impl Browser {
         true
     }
     pub(super) fn refresh(&mut self, feed: Feed) {
+        let id = self
+            .selected()
+            .filter(|_| self.open || self.cursor != 0)
+            .map(|n| n.id.clone());
+        let keep_open = self.open;
         if feed.current != self.feed.current {
             let away = self.away;
             *self = Self {
@@ -144,10 +241,6 @@ impl Browser {
                 ..Default::default()
             };
         }
-        let id = self
-            .selected()
-            .filter(|_| self.open || self.cursor != 0)
-            .map(|n| n.id.clone());
         self.feed = feed;
         let tasks = self
             .feed
@@ -160,15 +253,36 @@ impl Browser {
             self.task = None;
         }
         self.task_index = self.task_index.min(tasks.len().saturating_sub(1));
+        if !self.focus_tasks && self.task.is_none() && !self.folded {
+            self.task_index = tasks
+                .iter()
+                .position(|t| t.status == "in_progress")
+                .unwrap_or(0);
+        }
         self.focus_tasks &= !tasks.is_empty();
         let pos = id.and_then(|id| self.nodes().position(|n| n.id == id));
-        self.open &= pos.is_some();
+        self.open = keep_open && pos.is_some();
         self.cursor = pos.unwrap_or(0);
     }
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        let matches = |n: &&Node| {
+        let summary = !self.raw_events
+            && self.task.is_none()
+            && self.filter == 0
+            && self
+                .feed
+                .objective()
+                .is_some_and(|o| matches!(o.status.as_str(), "completed" | "needs_review"));
+        let matches = move |n: &&Node| {
+            if summary
+                && n.objective_id == self.feed.current
+                && matches!(n.kind.as_str(), "task" | "delegation")
+            {
+                return false;
+            }
+
             // Keep state changes in the journal, but avoid repeating the visible Todo state.
-            if self.task.is_none()
+            if !self.raw_events
+                && self.task.is_none()
                 && self.filter == 0
                 && !self.folded
                 && n.kind == "task"
@@ -209,26 +323,61 @@ impl Browser {
             .rev()
             .filter(matches)
             .filter(|n| n.objective_id == self.feed.current);
-        let hero = current
-            .clone()
-            .find(|n| {
-                matches!(
-                    n.kind.as_str(),
-                    "decision" | "verification" | "result" | "progress" | "discovery"
-                )
-            })
-            .or_else(|| current.next());
-        hero.into_iter().chain(
-            self.feed
-                .nodes
-                .iter()
-                .rev()
-                .filter(matches)
-                .filter(move |n| hero.is_none_or(|h| !std::ptr::eq(h, *n))),
-        )
+        // Later checks belong in history, below the delivered result.
+        let delivered = self
+            .feed
+            .objective()
+            .is_some_and(|o| matches!(o.status.as_str(), "completed" | "needs_review"));
+        let hero = if self.raw_events {
+            current.next()
+        } else {
+            current
+                .clone()
+                .find(|n| delivered && n.kind == "result")
+                .or_else(|| {
+                    current
+                        .clone()
+                        .find(|n| {
+                            matches!(
+                                n.kind.as_str(),
+                                "decision" | "verification" | "result" | "progress" | "discovery"
+                            )
+                        })
+                        .or_else(|| current.next())
+                })
+        };
+        let remaining = self
+            .feed
+            .nodes
+            .iter()
+            .rev()
+            .filter(matches)
+            .filter(move |n| hero.is_none_or(|h| !std::ptr::eq(h, *n)));
+        hero.into_iter()
+            .chain(
+                remaining
+                    .clone()
+                    .filter(|n| n.objective_id == self.feed.current),
+            )
+            .chain(remaining.filter(|n| n.objective_id != self.feed.current))
     }
     fn selected(&self) -> Option<&Node> {
         self.nodes().nth(self.cursor)
+    }
+    fn filter_task(&mut self, id: Option<String>) {
+        if self.task.is_none() && id.is_some() {
+            self.before_filter = self.selected().map(|n| n.id.clone());
+        }
+        self.task = id;
+        self.focus_tasks = false;
+        self.open = false;
+        self.cursor = 0;
+        if self.task.is_none()
+            && let Some(id) = self.before_filter.take()
+        {
+            let pos = self.nodes().position(|n| n.id == id);
+            self.cursor = pos.unwrap_or(0);
+        }
     }
     pub fn render(&self) -> String {
         let Some(goal) = self.feed.objective() else {
@@ -257,7 +406,9 @@ impl Browser {
             "needs_review" => "待确认",
             _ => "进行中",
         };
-        let _ = writeln!(s, "◆ {state}");
+        if state != "已完成" || tasks.is_empty() {
+            let _ = writeln!(s, "◆ {state}");
+        }
         let mut completed = std::collections::HashMap::new();
         for n in self.feed.nodes.iter().rev().filter(|n| {
             n.objective_id == goal.id
@@ -268,92 +419,188 @@ impl Browser {
                 completed.entry(id).or_insert(n.at);
             }
         }
+        let selected = self.selected();
+        let history = selected.is_some_and(|n| n.objective_id != goal.id);
+        let delivered = goal.status == "completed" && tasks.iter().all(|t| t.status == "completed");
+        let compact = !self.focus_tasks
+            && (history
+                || ((delivered || goal.status == "needs_review") && !self.expand_completed));
+        let lanes = tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| running(&t.status))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        let parallel = lanes.len() > 1;
         let start = self.task_index.saturating_sub(4);
-        let linked = self
-            .selected()
-            .filter(|n| n.objective_id == goal.id)
+        let linked = selected
+            .filter(|n| !history && !compact && n.objective_id == goal.id)
             .and_then(|n| {
                 tasks
                     .iter()
                     .enumerate()
-                    .skip(start)
-                    .take(6)
                     .find(|(i, t)| {
-                        (!self.folded || *i == self.task_index) && n.task_ids.contains(&t.id)
+                        n.task_ids.contains(&t.id)
+                            && (!self.folded || *i == self.task_index)
+                            && (*i >= start && *i < start + 6 || lanes.contains(i))
                     })
                     .map(|(i, _)| i)
             });
+        let mut phases = std::collections::BTreeMap::<u32, (usize, usize)>::new();
+        for t in &tasks {
+            let counts = phases.entry(t.phase).or_default();
+            counts.0 += usize::from(t.status == "completed");
+            counts.1 += 1;
+        }
         if !tasks.is_empty() {
+            let done = tasks.iter().filter(|t| t.status == "completed").count();
             let _ = writeln!(
                 s,
-                "\u{eab3} Todo  {}/{}",
-                tasks.iter().filter(|t| t.status == "completed").count(),
+                "◆ {} Todo\t{done}/{}",
+                if compact || self.folded { "›" } else { "⌄" },
                 tasks.len()
             );
-
-            for (i, t) in tasks.iter().enumerate().skip(start).take(6) {
-                if self.folded && i != self.task_index {
-                    continue;
-                }
-                let mark = if self.focus_tasks && i == self.task_index {
-                    "›"
-                } else if self.task.as_ref() == Some(&t.id) {
-                    "│"
-                } else {
-                    " "
-                };
-                let stage = if tasks.iter().any(|x| x.phase != tasks[0].phase) {
-                    format!("{} · ", t.phase)
-                } else {
-                    String::new()
-                };
-                let rail = match linked {
-                    Some(k) if k == i => "╭─",
-                    Some(k) if k < i => "│ ",
-                    _ => "  ",
-                };
-                let _ = writeln!(
-                    s,
-                    "{rail}{mark} {} {stage}{}  {}",
-                    icon(&t.status),
-                    line(&t.title),
-                    match t.status.as_str() {
-                        "completed" => completed
-                            .get(&t.id)
-                            .and_then(|at| chrono::DateTime::from_timestamp(*at, 0))
-                            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
-                            .unwrap_or_default(),
-                        "in_progress" => "进行中".into(),
-                        "needs_user" => "需要你".into(),
-                        "waiting" => "等待中".into(),
-                        "pending" => "待开始".into(),
-                        _ => String::new(),
+            if phases.len() > 1 || delivered {
+                let segments = tasks
+                    .iter()
+                    .take(12)
+                    .map(|task| match task.status.as_str() {
+                        "completed" => "━━",
+                        "in_progress" => "╺━",
+                        _ => "──",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let _ = writeln!(s, "{} {segments}", if delivered { "●" } else { "×" });
+            }
+            if compact {
+                let summary = phases
+                    .keys()
+                    .map(|p| format!("阶段 {p:02}"))
+                    .collect::<Vec<_>>()
+                    .join("  /  ");
+                let _ = writeln!(s, "× {summary}");
+            } else {
+                let mut previous = None;
+                for (i, t) in tasks.iter().enumerate() {
+                    let current = self.task_index == i;
+                    let rail = match linked {
+                        Some(k) if k == i => "╭─",
+                        Some(k) if k < i => "│ ",
+                        _ => "  ",
+                    };
+                    let (done, total) = phases[&t.phase];
+                    let collapsed = done == total
+                        && (!self.focus_tasks || tasks[self.task_index].phase != t.phase)
+                        && !self.expand_completed
+                        && linked.is_none_or(|k| tasks[k].phase != t.phase);
+                    if phases.len() > 1 && previous != Some(t.phase) && !self.folded {
+                        let _ = writeln!(
+                            s,
+                            "{} {} 阶段 {:02}\t{done}/{total}",
+                            if linked.is_some_and(|k| k < i) {
+                                "│"
+                            } else {
+                                "×"
+                            },
+                            if collapsed { "›" } else { "⌄" },
+                            t.phase
+                        );
+                        previous = Some(t.phase);
                     }
-                );
-                if !t.reason.is_empty() {
-                    let rail = if linked.is_some_and(|k| k <= i) {
+                    let lane = lanes.iter().position(|k| *k == i);
+                    if collapsed && phases.len() > 1
+                        || self.folded && !current
+                        || !current
+                            && (lane.is_some_and(|l| l >= 4 && !self.expanded_tracks)
+                                || lane.is_none() && !(start..start + 6).contains(&i))
+                    {
+                        continue;
+                    }
+                    let mark = if self.focus_tasks && current {
+                        "›"
+                    } else if self.task.as_ref() == Some(&t.id) {
                         "│"
                     } else {
                         " "
                     };
-                    let _ = writeln!(s, "{rail}   └ {}", line(&t.reason));
+                    let status = match t.status.as_str() {
+                        "completed" => completed
+                            .get(&t.id)
+                            .map(|at| clock(*at))
+                            .unwrap_or_default(),
+                        "in_progress" if !t.owner.is_empty() => line(
+                            t.owner
+                                .strip_prefix("session_")
+                                .and_then(|id| id.split_once('_'))
+                                .map_or(&t.owner, |(name, _)| name),
+                        ),
+                        "in_progress" => "进行中".into(),
+                        "waiting" => "等待中".into(),
+                        "pending" => "待开始".into(),
+                        "failed" => "失败".into(),
+                        st if intervention(st) => "需要你".into(),
+                        _ => line(&t.status),
+                    };
+                    let tracks = "│ ".repeat(lane.unwrap_or(0).min(3));
+                    let _ = writeln!(
+                        s,
+                        "{rail}{mark} {tracks}{} {:02} {}\t{status}",
+                        icon(&t.status),
+                        i + 1,
+                        line(&t.title)
+                    );
+                    if !t.reason.is_empty() && !intervention(&t.status) {
+                        let _ = writeln!(s, "│   └ {}", line(&t.reason));
+                    }
+                }
+                if lanes.len() > 4 && !self.expanded_tracks && !self.folded {
+                    let _ = writeln!(s, "◉ 另有 {} 项并行 · Enter 展开", lanes.len() - 4);
                 }
             }
-        }
-        let _ = writeln!(
-            s,
-            "{} {}",
-            if linked.is_some() { "│" } else { " " },
-            if self.filter == 1 {
-                "时间线 · 结果  F 切换"
-            } else if self.filter == 2 {
-                "时间线 · 需关注  F 切换"
-            } else if self.task.is_some() {
-                "时间线 · 已筛选  Esc 清除"
-            } else {
-                "时间线 · 当前结果"
+            for (i, t) in tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| intervention(&t.status))
+            {
+                let _ = writeln!(
+                    s,
+                    "! 需要你 · {:02} {}\n! {}\n! L 前往主对话",
+                    i + 1,
+                    line(&t.title),
+                    line(&t.reason)
+                );
             }
-        );
+        }
+        if goal.status == "needs_review" {
+            s.push_str("! 待确认 · L 前往主对话反馈\n");
+        }
+        let heading = if self.filter == 1 {
+            "时间线 · 结果  F 切换".into()
+        } else if self.filter == 2 {
+            "时间线 · 需关注  F 切换".into()
+        } else if let Some((i, t)) = tasks
+            .iter()
+            .enumerate()
+            .find(|(_, t)| Some(&t.id) == self.task.as_ref())
+        {
+            format!("时间线 · {:02} {}  Esc 清除", i + 1, line(&t.title))
+        } else if self.cursor > 0 {
+            "时间线 · 回看中  End 回到当前".into()
+        } else if self.raw_events {
+            "原始记录\tV 关键进展".into()
+        } else if delivered && selected.is_some_and(|n| n.kind == "result") {
+            "时间线 · 已交付\tV 原始记录".into()
+        } else if delivered {
+            "已完成\tV 原始记录".into()
+        } else if let Some(k) = linked {
+            format!("时间线 · {}", line(&tasks[k].title))
+        } else if parallel {
+            format!("时间线 · {} 项并行", lanes.len())
+        } else {
+            "时间线 · 实时".into()
+        };
+        let _ = writeln!(s, "{} {heading}", if linked.is_some() { "│" } else { "─" });
         let mut last = goal.id.as_str();
         if self.nodes().next().is_none() {
             s.push_str("│ 暂无对应进展\n");
@@ -368,38 +615,89 @@ impl Browser {
                 && self.feed.objectives.len() > 1
                 && let Some(o) = self.feed.objectives.iter().find(|o| o.id == n.objective_id)
             {
+                if i > self.cursor && !history {
+                    let _ = writeln!(
+                        s,
+                        "× › 上一目标 · {}  {done}/{plan}",
+                        line(&o.title),
+                        done = o.tasks.iter().filter(|t| t.status == "completed").count(),
+                        plan = o.tasks.iter().filter(|t| t.status != "cancelled").count()
+                    );
+                    break;
+                }
                 let rail = if linked.is_some() && i <= self.cursor {
                     "│"
                 } else {
                     " "
                 };
-                let _ = writeln!(s, "{rail} ── {}", line(&o.title));
+                let plan = o.tasks.iter().filter(|t| t.status != "cancelled").count();
+                let done = o.tasks.iter().filter(|t| t.status == "completed").count();
+                let _ = writeln!(s, "{rail} ── {}  旧计划 {done}/{plan}", line(&o.title));
             }
             last = &n.objective_id;
-            let time = chrono::DateTime::from_timestamp(n.at, 0)
-                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            let time = clock(n.at);
+            let task = tasks
+                .iter()
+                .position(|t| n.objective_id == goal.id && n.task_ids.contains(&t.id));
+            let number = task.map(|i| format!("{:02} ", i + 1)).unwrap_or_default();
+            let tracks = task
+                .and_then(|i| lanes.iter().position(|k| *k == i))
+                .map(|l| "│ ".repeat(l.min(3)))
                 .unwrap_or_default();
             let active = !self.focus_tasks && self.cursor == i;
+            let result_card = delivered
+                && active
+                && self.cursor == 0
+                && n.kind == "result"
+                && !self.raw_events
+                && self.task.is_none()
+                && !self.focus_tasks;
             let state_icon = if matches!(n.status.as_str(), "failed" | "blocked" | "needs_user") {
                 "!"
             } else {
                 icon(&n.status)
             };
-            let _ = writeln!(
-                s,
-                "{}{} {time}  {} {}",
-                if linked.is_some() && i == self.cursor {
-                    "╰─"
-                } else if linked.is_some() && i < self.cursor {
-                    "│ "
-                } else {
-                    "  "
-                },
-                if active { "›" } else { "│" },
-                state_icon,
-                line(&n.title)
-            );
-            if active && !self.open {
+            if result_card && !self.open {
+                if n.title != "已交付" && n.title != "已完成" {
+                    let _ = writeln!(s, "● {}", line(&n.title));
+                }
+                if !n.detail.is_empty() {
+                    let _ = writeln!(s, "● {}", line(&n.detail));
+                }
+                if !n.metric.is_empty() {
+                    let _ = writeln!(s, "● {}", line(&n.metric));
+                }
+                for value in [&n.verification, &n.evidence] {
+                    for part in value
+                        .lines()
+                        .flat_map(|v| v.split(" · "))
+                        .filter(|v| !v.is_empty())
+                    {
+                        let tag = if part.starts_with('未') || part.starts_with("尚未") {
+                            "×"
+                        } else {
+                            "┊"
+                        };
+                        let _ = writeln!(s, "{tag} {}", line(part));
+                    }
+                }
+            } else {
+                let _ = writeln!(
+                    s,
+                    "{}{} {tracks}{} {number}{}\t{time}",
+                    if linked.is_some() && i == self.cursor {
+                        "╰─"
+                    } else if linked.is_some() && i < self.cursor {
+                        "│ "
+                    } else {
+                        "  "
+                    },
+                    if active { "›" } else { "│" },
+                    state_icon,
+                    line(&n.title)
+                );
+            }
+            if active && !self.open && !result_card {
                 for (prefix, value) in [
                     ("◉", &n.metric),
                     ("│", &n.detail),
@@ -410,11 +708,21 @@ impl Browser {
                         let _ = writeln!(s, "{prefix} {}", line(value));
                     }
                 }
-            } else if !active && !n.detail.is_empty() && n.detail != n.title {
-                let _ = writeln!(s, "┊         {}", line(&n.detail));
+            } else if !active
+                && let Some(detail) = [&n.detail, &n.verification, &n.metric, &n.evidence]
+                    .into_iter()
+                    .find(|v| !v.is_empty() && **v != n.title)
+            {
+                let _ = writeln!(s, "┊         {}", line(detail));
             }
             if active && !self.open && self.cursor == 0 {
-                s.push_str("┊ 历史进展 · 最新在前\n");
+                s.push_str(if self.raw_events {
+                    "◆ 原始记录 · 最新在前\n"
+                } else if delivered {
+                    "◆ 关键进展 · 最新在前\n"
+                } else {
+                    "◆ 历史进展 · 最新在前\n"
+                });
             }
             if active && self.open {
                 let _ = writeln!(
@@ -427,7 +735,7 @@ impl Browser {
             }
         }
         if self.focus_tasks {
-            s.push_str("\nSpace 筛选  Enter 折叠  Tab 返回");
+            s.push_str("\nSpace 筛选  Enter 展开  Tab 返回");
         }
         s
     }
@@ -448,6 +756,9 @@ impl App {
         self.diff_pane_focus = false;
     }
     pub(super) fn feed_key(&mut self, key: KeyCode, ctrl: bool) -> bool {
+        if self.timeline_visible() && self.timeline.view == TimelineView::Discussion {
+            return self.discussion_key(key, ctrl);
+        }
         if !self.timeline_visible() || self.timeline.view != TimelineView::Live {
             return false;
         }
@@ -496,30 +807,65 @@ impl App {
                 b.open = false
             }
             KeyCode::Char(' ') if b.focus_tasks => {
-                b.task = tasks.get(b.task_index).map(|t| t.id.clone());
+                let id = tasks.get(b.task_index).map(|t| t.id.clone());
+                let next = id.filter(|id| Some(id) != b.task.as_ref());
+                b.filter_task(next);
+            }
+            KeyCode::Enter if b.focus_tasks => {
+                if matches!(obj.status.as_str(), "completed" | "needs_review") {
+                    b.expand_completed = !b.expand_completed;
+                } else if tasks.iter().filter(|t| running(&t.status)).count() > 4 {
+                    b.expanded_tracks = !b.expanded_tracks;
+                } else {
+                    b.folded = !b.folded;
+                }
+            }
+            KeyCode::Enter => b.open = !b.open,
+            KeyCode::Home if !tasks.is_empty() => {
+                b.focus_tasks = true;
+                b.task_index = tasks
+                    .iter()
+                    .position(|t| t.status == "in_progress")
+                    .unwrap_or(0);
+                b.open = false;
+            }
+            KeyCode::End => {
                 b.focus_tasks = false;
                 b.cursor = 0;
-                b.open = false
+                b.open = false;
             }
-            KeyCode::Enter if b.focus_tasks => b.folded = !b.folded,
-            KeyCode::Enter => b.open = !b.open,
-            KeyCode::End => {
-                b.cursor = 0;
-                b.open = false
-            }
+            KeyCode::Esc if b.focus_tasks => b.focus_tasks = false,
             KeyCode::Esc if b.open => b.open = false,
+            KeyCode::Char('v')
+                if !b.focus_tasks
+                    && matches!(obj.status.as_str(), "completed" | "needs_review") =>
+            {
+                b.raw_events = !b.raw_events;
+                b.cursor = 0;
+                b.open = false;
+            }
+            KeyCode::Esc if b.raw_events => {
+                b.raw_events = false;
+                b.cursor = 0;
+                b.open = false;
+            }
             KeyCode::Char('f') if !b.focus_tasks => {
                 b.filter = (b.filter + 1) % 3;
                 b.cursor = 0;
                 b.open = false;
             }
+            KeyCode::Esc if b.task.is_some() => b.filter_task(None),
             KeyCode::Esc if b.filter != 0 => {
                 b.filter = 0;
                 b.cursor = 0;
             }
-            KeyCode::Esc if b.task.is_some() => {
-                b.task = None;
-                b.cursor = 0
+            KeyCode::Esc if b.cursor > 0 => b.cursor = 0,
+            KeyCode::Char('l')
+                if tasks.iter().any(|t| intervention(&t.status))
+                    || obj.status == "needs_review" =>
+            {
+                self.diff_pane_focus = false;
+                return true;
             }
             KeyCode::Char('r') => return self.journal_command("reports"),
             KeyCode::Char('d') if !b.focus_tasks => {
@@ -531,7 +877,7 @@ impl App {
         }
         self.refresh_todos_view_now();
         self.diff_pane_scroll = 0;
-        self.diff_pane_auto_scroll = false;
+        self.diff_pane_auto_scroll = true;
         true
     }
 }

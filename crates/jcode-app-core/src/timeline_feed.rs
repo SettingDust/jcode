@@ -78,6 +78,135 @@ pub struct Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn build_task(id: &str) -> Result<TodoItem> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "id":id,"content":"Build","priority":"high","status":"in_progress",
+            "assigned_to":"worker"
+        }))?)
+    }
+
+    #[test]
+    fn explicit_key_adopts_plan_and_worker_history() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut tasks = [build_task("a")?];
+        let implicit = Input::default();
+        feed.apply(&implicit, Some((&plan, &tasks)))?;
+        let worker = feed.nodes[0].id.clone();
+        let explicit: Input = serde_json::from_value(serde_json::json!({
+            "objective":"release","title":"Release",
+            "events":[{"kind":"progress","title":"Started","source":"start","task_ids":["a"]}]
+        }))?;
+        feed.apply(&explicit, Some((&plan, &tasks)))?;
+        let revision = feed.revision;
+        feed.apply(&explicit, Some((&plan, &tasks)))?;
+        assert_eq!(feed.revision, revision);
+        tasks[0].status = "completed".into();
+        feed.apply(&implicit, Some((&plan, &tasks)))?;
+        assert_eq!(feed.objectives.len(), 1);
+        assert_eq!(feed.current, "release");
+        assert_eq!(feed.nodes.len(), 2);
+        assert!(feed.nodes.iter().all(|n| n.objective_id == "release"));
+        assert_eq!(
+            feed.nodes.iter().find(|n| n.id == worker).unwrap().status,
+            "completed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn closed_plan_drops_only_late_mirrors_owned_by_next_goal() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut tasks = [build_task("a")?, build_task("b")?];
+        let done = Input {
+            objective: Some("release".into()),
+            status: Some("completed".into()),
+            ..Default::default()
+        };
+        feed.apply(&done, Some((&plan, &tasks[..1])))?;
+        feed.push(Node {
+            kind: "result".into(),
+            ..Default::default()
+        });
+        feed.apply(&done, Some((&plan, &tasks)))?;
+        tasks[1].status = "completed".into();
+        feed.apply(
+            &Input {
+                objective: Some("next".into()),
+                ..Default::default()
+            },
+            Some((&plan, &tasks)),
+        )?;
+        feed.merge_legacy_plans();
+        assert_eq!(feed.objectives[0].tasks.len(), 1);
+        assert_eq!(feed.objectives[0].tasks[0].id, "a");
+        assert_eq!(feed.objectives[1].tasks.len(), 2);
+        assert_eq!(
+            feed.nodes
+                .iter()
+                .filter(|n| n.task_ids.iter().any(|id| id == "b"))
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_title_does_not_join_distinct_plans_or_explicit_keys() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        for (key, task) in [(None, "a"), (Some("one"), "b"), (Some("two"), "b")] {
+            let input = Input {
+                objective: key.map(str::to_owned),
+                title: Some("Release".into()),
+                ..Default::default()
+            };
+            feed.apply(&input, Some((&plan, &[build_task(task)?])))?;
+        }
+        feed.merge_legacy_plans();
+        assert_eq!(feed.objectives.len(), 3);
+        let owners: Vec<_> = feed.nodes.iter().map(|n| n.objective_id.as_str()).collect();
+        assert_eq!(owners, ["main", "one", "two"]);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_read_reconciles_snapshots_without_writing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.json");
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut tasks = [build_task("a")?, build_task("b")?];
+        tasks[1].assigned_to = None;
+        for key in ["plan-53", "release"] {
+            if key == "release" {
+                tasks[0].status = "completed".into();
+                feed.current.clear(); // Simulate the old writer appending a fresh snapshot.
+            }
+            let input = Input {
+                objective: Some(key.into()),
+                ..Default::default()
+            };
+            feed.apply(&input, Some((&plan, &tasks)))?;
+        }
+        assert_eq!(feed.nodes.len(), 4);
+        let bytes = serde_json::to_vec(&feed)?;
+        std::fs::write(&path, &bytes)?;
+        let mut merged = read(&path)?;
+        assert_eq!(std::fs::read(&path)?, bytes);
+        assert_eq!(merged.revision, feed.revision);
+        assert_eq!(merged.objectives.len(), 1);
+        assert_eq!(merged.objective().unwrap().tasks[0].status, "completed");
+        assert_eq!(merged.nodes.len(), 2);
+        assert!(merged.nodes.iter().all(|n| n.objective_id == "release"));
+        assert_eq!(merged.nodes[0].id, feed.nodes[1].id);
+        assert_eq!(merged.nodes[1].status, "completed");
+        merged.apply(&Input::default(), Some((&plan, &tasks)))?;
+        assert_eq!(merged.revision, feed.revision);
+        Ok(())
+    }
+
     #[test]
     fn retries_and_objective_switches_preserve_history() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -232,7 +361,9 @@ fn path(session: &str) -> Result<PathBuf> {
 }
 fn read(p: &Path) -> Result<Feed> {
     if p.try_exists()? {
-        storage::read_json(p)
+        let mut feed: Feed = storage::read_json(p)?;
+        feed.merge_legacy_plans();
+        Ok(feed)
     } else {
         Ok(Feed::default())
     }
@@ -246,7 +377,138 @@ pub fn load(session: &str) -> Result<Feed> {
     }
     Ok(feed)
 }
+fn implicit_id(id: &str) -> bool {
+    id == "main"
+        || id
+            .strip_prefix("plan-")
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+impl Objective {
+    fn matches_plan<'a>(&self, ids: impl Iterator<Item = &'a str>) -> bool {
+        let expected: std::collections::HashSet<_> =
+            self.tasks.iter().map(|t| t.id.as_str()).collect();
+        !expected.is_empty()
+            && !expected.contains("")
+            && expected.len() == self.tasks.len()
+            && expected == ids.collect::<std::collections::HashSet<_>>()
+    }
+}
+
 impl Feed {
+    fn rename_plan(&mut self, from: &str, to: &str) {
+        if self.current == from {
+            self.current = to.to_owned();
+        }
+        for node in &mut self.nodes {
+            if node.objective_id == from {
+                node.objective_id = to.to_owned();
+            }
+        }
+    }
+
+    // Old writers appended a second snapshot when the agent supplied its key.
+    // Keep the explicit snapshot and reconcile only the two adjacent histories.
+    fn merge_legacy_plans(&mut self) {
+        // Older worker mirrors could append new lanes to a closed deployment
+        // before the next objective was named. Only retire an unfinished mirror
+        // when the following snapshot already owns that exact worker source.
+        for i in 1..self.objectives.len() {
+            let (before, after) = self.objectives.split_at_mut(i);
+            let closed = &mut before[i - 1];
+            if closed.status != "completed"
+                || closed
+                    .tasks
+                    .iter()
+                    .all(|t| t.owner.is_empty() || t.status == "completed")
+            {
+                continue;
+            }
+            let Some(end) = self
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| n.objective_id == closed.id && n.kind == "result")
+                .map(|n| n.seq)
+            else {
+                continue;
+            };
+            let next = &after[0];
+            closed.tasks.retain(|task| {
+                if task.owner.is_empty()
+                    || !matches!(task.status.as_str(), "pending" | "in_progress")
+                {
+                    return true;
+                }
+                let source = format!("worker:{}:{}", task.id, task.owner);
+                let mirrored = self.nodes.iter().any(|n| {
+                    n.objective_id == next.id
+                        && n.kind == "delegation"
+                        && n.source == source
+                        && n.title == task.title
+                }) && self.nodes.iter().any(|n| {
+                    n.objective_id == closed.id
+                        && n.kind == "delegation"
+                        && n.seq > end
+                        && n.source == source
+                }) && !self.nodes.iter().any(|n| {
+                    n.objective_id == closed.id
+                        && n.task_ids.contains(&task.id)
+                        && (n.seq <= end || n.source != source)
+                });
+                if mirrored {
+                    self.nodes
+                        .retain(|n| n.objective_id != closed.id || n.source != source);
+                }
+                !mirrored
+            });
+        }
+        let mut i = 1;
+        while i < self.objectives.len() {
+            let previous = &self.objectives[i - 1];
+            let next = &self.objectives[i];
+            if !implicit_id(&previous.id)
+                || implicit_id(&next.id)
+                || next.id.is_empty()
+                || previous.id == self.current
+                || previous.status != "in_progress"
+                || previous.tasks.len() != next.tasks.len()
+                || !previous.matches_plan(next.tasks.iter().map(|t| t.id.as_str()))
+            {
+                i += 1;
+                continue;
+            }
+            let to = next.id.clone();
+            let from = self.objectives.remove(i - 1).id;
+            let mut last_tasks = std::collections::HashMap::new();
+            let mut sources = std::collections::HashSet::new();
+            for n in &self.nodes {
+                if n.objective_id == from && n.kind == "task" {
+                    last_tasks.insert(
+                        n.task_ids.clone(),
+                        (n.title.clone(), n.status.clone(), n.detail.clone()),
+                    );
+                } else if n.objective_id == to && !n.source.is_empty() {
+                    sources.insert(n.source.clone());
+                }
+            }
+            self.nodes.retain(|n| {
+                if n.objective_id == from {
+                    return !sources.contains(&n.source);
+                }
+                if n.objective_id == to && n.kind == "task" {
+                    return last_tasks
+                        .remove(&n.task_ids)
+                        .is_none_or(|(title, status, detail)| {
+                            title != n.title || status != n.status || detail != n.detail
+                        });
+                }
+                true
+            });
+            self.rename_plan(&from, &to);
+            i += 1;
+        }
+    }
     pub fn objective(&self) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.id == self.current)
     }
@@ -295,6 +557,25 @@ impl Feed {
             id = "main".into()
         }
         let switched = id != self.current;
+        if switched
+            && input.objective.is_some()
+            && !implicit_id(&id)
+            && !self.objectives.iter().any(|o| o.id == id)
+            && let Some((_, items)) = plan
+            && let Some(previous) = self.objective()
+            && implicit_id(&previous.id)
+            && previous.status == "in_progress"
+            && previous.tasks.len() == items.len()
+            && previous.matches_plan(items.iter().map(|t| t.id.as_str()))
+        {
+            let from = previous.id.clone();
+            self.rename_plan(&from, &id);
+            self.objectives
+                .iter_mut()
+                .find(|o| o.id == from)
+                .unwrap()
+                .id = id.clone();
+        }
         self.current = id.clone();
         let old = self.objective().cloned();
         let mut obj = old.clone().unwrap_or_else(|| Objective {
@@ -423,6 +704,12 @@ fn update(p: &Path, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Re
 pub(crate) fn sync_workers(session: &str) -> Result<()> {
     let write = crate::todo::TodoWrite::lock(session)?;
     let todos = write.load()?;
+    if load(session)?
+        .objective()
+        .is_some_and(|o| matches!(o.status.as_str(), "completed" | "cancelled"))
+    {
+        return Ok(());
+    }
     record(
         session,
         &Input::default(),

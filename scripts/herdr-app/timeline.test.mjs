@@ -105,7 +105,8 @@ test('separate result fields survive details and delegation IDs stay private',as
   Object.assign(feed.nodes[1],{kind:'delegation',detail:'session_hog_124_xyz'});render();
   assert.ok(texts.includes('hog')&&!texts.join('').includes('session_hog'));
   for(const key of ['38 px','10 px','缩放通过','依据 · 位置截图','长说明'.repeat(60)])assert.ok(texts.includes(key));
-  await click('linked');assert.ok(texts.includes('缩放通过'));
+  await click('linked');assert.ok(texts.join('').includes('位置截图'));
+  await click('proof');assert.ok(texts.includes('缩放通过'));
 });
 test('legacy reports have no invented sources, footer returns to live',async()=>{
   const {click,texts}=fixture();await click('reports');await click('period60');
@@ -121,4 +122,56 @@ test('fade only for new events, never polling, replay or reduced motion',()=>{
   timers.pop()();render();assert.equal(state.arrivals,null);
   state.reduce=true;feed.revision=5;feed.nodes.push({...feed.nodes.at(-1),id:'silent',seq:5});render();
   assert.equal(timers.length,0);
+});
+
+test('finished goal leads with the result and opens later verification separately',async()=>{
+  const {feed,render,click,state,texts}=fixture();
+  const goal=feed.objectives[0];
+  goal.status='completed';
+  const base=feed.nodes[2];
+  feed.nodes=[
+    {...base,id:'before',seq:1,kind:'verification',title:'初检',evidence:'初检截图'},
+    {...base,id:'release',seq:2,kind:'result',title:'发布完成',detail:'版本已上线',evidence:'发布日志'},
+    {...base,id:'check',seq:3,kind:'verification',title:'回归通过',evidence:'回归截图'}
+  ];
+  render();
+  const summary=texts.slice(0,texts.indexOf('关键进展'));
+  assert.ok(texts.includes('关键进展'));
+  assert.deepEqual(summary.filter(t=>['已交付','发布完成','版本已上线','发布日志','回归截图','初检截图'].includes(t)),
+    ['已交付','发布完成','版本已上线','发布日志','回归截图']);
+  for(const [button,id] of [['outcome','release'],['proof-release','release'],['proof-check','check']]){
+    await click(button);assert.equal(state.node,id);
+    await click('back');assert.ok(texts.includes('版本已上线'));
+  }
+  await click('raw-events');assert.ok(!texts.includes('已交付')&&texts.includes('发布完成'));
+  await click('release');assert.equal(state.node,'release');
+  await click('back');assert.ok(texts.includes('关键进展 ↗'));
+  await click('raw-events');assert.ok(texts.includes('已交付')&&texts.includes('回归截图'));
+  goal.status='needs_review';render();
+  assert.ok(texts.includes('待确认')&&texts.includes('前往主对话反馈 ↗')&&!texts.includes('已交付'));
+  goal.status='completed';render();
+  assert.ok(texts.includes('已交付')&&!texts.includes('前往主对话反馈 ↗'));
+});
+
+test('multi-phase focus survives folding and clearing restores all events',async()=>{
+  const {feed,render,click,state,texts}=fixture();
+  const goal=feed.objectives[0];
+  goal.status='in_progress';
+  goal.tasks[0].phase=1;
+  goal.tasks.push({id:'b',phase:2,title:'验收',status:'in_progress'});
+  feed.nodes[1].task_ids=['b'];
+  render();
+  assert.ok(!texts.includes('构建')&&texts.includes('验收'));
+  await click('phase-1');assert.ok(texts.includes('构建'));
+  await click('taska');assert.equal(state.task,'a');
+  assert.ok(texts.includes('linked')&&!texts.includes('other'));
+  await click('fold');assert.ok(texts.includes('构建')&&!texts.includes('验收'));
+  await click('fold');assert.ok(texts.includes('构建')&&texts.includes('验收'));
+  assert.ok(texts.includes('linked')&&!texts.includes('other'));
+  await click('clear');assert.equal(state.task,null);
+  assert.ok(texts.includes('linked')&&texts.includes('other'));
+  await click('phase-1');await click('fold');await click('fold');
+  assert.ok(!texts.includes('构建')&&texts.includes('验收'));
+  await click('taskb');assert.ok(texts.includes('other')&&!texts.includes('linked'));
+  await click('taskb');assert.ok(texts.includes('other')&&texts.includes('linked'));
 });

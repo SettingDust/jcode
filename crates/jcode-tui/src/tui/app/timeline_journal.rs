@@ -38,6 +38,11 @@ pub(super) struct Journal {
     comments: Vec<discussion::Comment>,
     reply: Option<Receiver<Reply>>,
     question: String,
+    draft: String,
+    composing: bool,
+    evidence: String,
+    evidence_open: bool,
+    interval_focus: bool,
     error: Option<String>,
 }
 fn time(t: i64) -> String {
@@ -75,24 +80,50 @@ impl Journal {
     }
 
     pub(super) fn thread_text(&self) -> String {
-        let mut out = format!("◆ {}\n", self.title);
+        let mode = if self.composing {
+            "输入模式"
+        } else {
+            "浏览模式"
+        };
+        let mut out = format!("◆ {}\t{mode}\n", self.title);
+        if !self.evidence.is_empty() {
+            let _ = writeln!(
+                out,
+                "◉ {} 证据  Enter",
+                if self.evidence_open { "⌄" } else { "›" }
+            );
+            if self.evidence_open {
+                prose(&mut out, &self.evidence);
+            }
+        }
+        let _ = writeln!(out, "◆ 讨论  {}\t仅此节点", self.comments.len());
         for c in &self.comments {
-            out.push_str(if c.role == "user" {
-                "◆ You\n"
+            let speaker = if c.role == "user" {
+                "◉ 你"
             } else {
-                "◆ Assistant\n"
-            });
+                "◆ 助手"
+            };
+            let _ = writeln!(out, "{speaker}\t{}", c.at.map(time).unwrap_or_default());
             prose(&mut out, &c.text);
         }
         if self.reply.is_some() {
-            out.push_str("◆ You\n");
+            out.push_str("◉ 你\n");
             prose(&mut out, &self.question);
-            out.push_str("◉ Waiting for response…\n");
+            out.push_str("◉ 正在等待回复…\n");
         }
         if let Some(e) = &self.error {
             let _ = writeln!(out, "! {e}");
         }
-        out.push_str("│ /timeline reply <message>");
+        out.push_str("× 追问仅在此节点可见，引用后可继续编辑。\n");
+        if self.composing {
+            let _ = writeln!(
+                out,
+                "◉ {}▏\n│ Enter 追问  Ctrl+R 追加到主输入栏",
+                self.draft
+            );
+        } else {
+            out.push_str("│ Tab 输入  Ctrl+R 引用到输入栏");
+        }
         out
     }
     fn rows(&self) -> Vec<&Report> {
@@ -141,14 +172,22 @@ impl Journal {
             let Some(r) = self.reports.iter().find(|r| r.id == *id) else {
                 return "! 该报告已移出历史记录 · Esc 返回".into();
             };
-            let _ = writeln!(out, "◆ {} – {}", time(r.start), time(r.end));
+            let _ = writeln!(out, "◆ 报告详情  {} – {}", time(r.start), time(r.end));
             if self.raw || r.summary.progress.is_empty() {
                 prose(&mut out, &r.text);
                 let _ = writeln!(out, "│ {} · {}", r.id, r.model);
             } else {
                 for (label, items) in r.summary.groups() {
                     if !items.is_empty() {
-                        let _ = writeln!(out, "◆ {label}");
+                        let _ = writeln!(
+                            out,
+                            "◆ {}",
+                            if label == "仍待确认" {
+                                "覆盖范围 · 待核实"
+                            } else {
+                                label
+                            }
+                        );
                         for item in items {
                             prose(&mut out, item);
                         }
@@ -177,11 +216,15 @@ impl Journal {
                     }
                 }
             }
+            let _ = writeln!(out, "× 模型  {}\t已保存", r.model);
             out.push_str("◆ Enter 切换原文 · Esc 返回");
             return out;
         }
         let rows = self.rows();
         let pos = self.position(&rows);
+        if self.interval_focus {
+            out.push_str("◉ 选择区间 · ←→ 切换  Tab 返回列表\n");
+        }
         for (m, name) in [(15, "15 分钟"), (60, "1 小时"), (240, "4 小时")] {
             let _ = write!(
                 out,
@@ -205,6 +248,17 @@ impl Journal {
                     .join(" ")
             );
         } else {
+            if let Some(t) = self.anchor {
+                let _ = writeln!(out, "◉ 阅读时刻  {}", time(t));
+                if let Some(m) = self.filter {
+                    let span = i64::from(m) * 60;
+                    let start = t.div_euclid(span) * span;
+                    let _ = writeln!(out, "│ {} – {}", time(start), time(start + span));
+                    if start + span > chrono::Utc::now().timestamp() {
+                        out.push_str("│ 当前时段尚未结束\n");
+                    }
+                }
+            }
             out.push_str(if rows.is_empty() {
                 "│ 当前粒度暂无报告\n"
             } else {
@@ -226,7 +280,7 @@ impl Journal {
             };
             let count = r.child_report_ids.len() + r.node_ids.len();
             let source = if count > 0 {
-                format!(" · {count} 来源")
+                format!("\t{count} 来源 ›")
             } else {
                 String::new()
             };
@@ -242,6 +296,7 @@ impl Journal {
             );
             prose(&mut out, &headline(r));
         }
+        out.push_str("◆ 自动报告\t已开启\n× 没有新增进展时跳过该时段。\n");
         out
     }
     fn poll(&mut self) -> bool {
@@ -485,6 +540,7 @@ impl App {
             self.journal.source_node = None;
             self.journal.source = 0;
             self.journal.settings = false;
+            self.journal.interval_focus = false;
             self.journal.anchor = None;
             self.timeline.view = TimelineView::Reports;
         } else {
@@ -548,6 +604,20 @@ impl App {
                     return true;
                 }
             };
+            if self.journal.thread != id {
+                self.journal.draft.clear();
+                self.journal.evidence_open = false;
+            }
+            self.journal.composing = false;
+            self.journal.evidence = self
+                .timeline
+                .browser
+                .feed
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| format!("{} · {}\n{}", time(n.at), n.kind, n.description()))
+                .unwrap_or_default();
             self.journal.thread = id.clone();
             self.journal.title = title;
             self.journal.comments = comments;
@@ -629,8 +699,48 @@ fn headline(r: &Report) -> String {
     result
 }
 impl App {
+    pub(super) fn discussion_key(&mut self, key: crossterm::event::KeyCode, ctrl: bool) -> bool {
+        use crossterm::event::KeyCode::*;
+        let j = &mut self.journal;
+        match key {
+            Char('r') if ctrl => {
+                let node = crate::timeline_feed::Node {
+                    id: j.thread.clone(),
+                    title: j.title.clone(),
+                    ..Default::default()
+                };
+                let text = std::mem::take(&mut j.draft);
+                j.composing = false;
+                self.quote_node(&node, &text);
+            }
+            _ if ctrl => return false,
+            Tab => j.composing = !j.composing,
+            Esc if j.composing => j.composing = false,
+            Enter if !j.composing => j.evidence_open = !j.evidence_open,
+            Enter if j.reply.is_none() && !j.draft.trim().is_empty() => {
+                let cmd = format!("reply {}", j.draft);
+                self.journal_command(&cmd);
+                if self.journal.reply.is_some() {
+                    self.journal.draft.clear();
+                }
+            }
+            Enter => return true,
+            Backspace if j.composing => {
+                j.draft.pop();
+            }
+            Char(ch) if j.composing => j.draft.push(ch),
+            _ => return false,
+        }
+        self.refresh_todos_view_now();
+        self.diff_pane_auto_scroll = self.journal.composing || self.journal.reply.is_some();
+        self.diff_pane_scroll = 0;
+        true
+    }
     pub(super) fn report_key(&mut self, code: crossterm::event::KeyCode) -> bool {
         use crossterm::event::KeyCode::*;
+        if self.timeline.view == TimelineView::Discussion && code == Esc && self.journal.composing {
+            return self.discussion_key(code, false);
+        }
         if self.timeline.view != TimelineView::Reports {
             return false;
         }
@@ -682,6 +792,9 @@ impl App {
             let rows = j.rows();
             let pos = j.position(&rows);
             match code {
+                Tab => j.interval_focus = !j.interval_focus,
+                Enter | Esc if j.interval_focus => j.interval_focus = false,
+                Char('r') => self.timeline.view = TimelineView::Live,
                 Left | Right => {
                     let levels = [15, 60, 240];
                     let i = levels
@@ -723,7 +836,7 @@ impl App {
             }
         }
         self.refresh_todos_view_now();
-        self.diff_pane_auto_scroll = false;
+        self.diff_pane_auto_scroll = self.journal.reading.is_none() && !self.journal.settings;
         self.diff_pane_scroll = 0;
         true
     }
@@ -762,5 +875,26 @@ mod reading_tests {
         assert_eq!(j.position(&j.rows()), Some(1));
         j.anchor = Some(2700);
         assert_eq!(j.position(&j.rows()), None);
+        assert!(
+            j.report_text(&feed)
+                .contains(&format!("阅读时刻  {}", time(2700)))
+        );
+    }
+    #[test]
+    fn discussion_quote_appends_draft_without_sending() {
+        use crossterm::event::KeyCode;
+        let mut app = App::new_for_remote(None);
+        app.input = "原草稿".into();
+        app.timeline.view = TimelineView::Discussion;
+        app.journal.thread = "n1".into();
+        app.journal.title = "偏移".into();
+        app.journal.evidence = "38 px".into();
+        assert!(app.discussion_key(KeyCode::Enter, false));
+        assert!(app.journal.thread_text().contains("38 px"));
+        assert!(app.discussion_key(KeyCode::Tab, false));
+        assert!(app.discussion_key(KeyCode::Char('测'), false));
+        assert!(app.discussion_key(KeyCode::Char('r'), true));
+        assert_eq!(app.input, "原草稿\n\n[引用 · n1 · 偏移]\n测");
+        assert!(app.journal.reply.is_none());
     }
 }
