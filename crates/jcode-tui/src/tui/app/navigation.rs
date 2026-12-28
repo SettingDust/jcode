@@ -522,11 +522,37 @@ impl App {
         self.set_status_notice("Side image zoom: fit".to_string());
     }
 
+    pub(super) fn remove_timeline_reference(&mut self) -> bool {
+        let Some(mut range) = input_ui::timeline_reference(&self.input) else {
+            return false;
+        };
+        if self.input[range.end..].starts_with('\n') {
+            range.end += 1;
+        }
+        let trailing = range.end == self.input.len();
+        if self.input[..range.start].ends_with("\n\n") {
+            range.start -= if trailing { 2 } else { 1 };
+        }
+        self.remember_input_undo_state();
+        self.cursor_pos -= self.cursor_pos.min(range.end).saturating_sub(range.start);
+        self.input.drain(range);
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        true
+    }
+
     pub(super) fn handle_diff_pane_focus_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> bool {
+        if !self.diff_pane_focus
+            && code == KeyCode::Char('x')
+            && modifiers == KeyModifiers::ALT
+            && input_ui::reference_action(self)
+        {
+            return self.remove_timeline_reference();
+        }
         if self.diff_pane_focus
             && self.timeline_visible()
             && modifiers.is_empty()
@@ -1522,6 +1548,14 @@ impl App {
             };
             crate::tui::ui::viewport::scroll_pinned_todos(delta);
             finish_mouse_event!(false, "pinned_todos_scroll");
+        }
+
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && input_area
+                .is_some_and(|area| input_ui::reference_hit(self, area, mouse.column, mouse.row))
+            && self.remove_timeline_reference()
+        {
+            finish_mouse_event!(false, "timeline_reference_remove");
         }
 
         // A left press in the composer moves the caret first (native text-field

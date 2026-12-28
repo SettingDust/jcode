@@ -403,6 +403,9 @@ pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'stat
     if app.next_prompt_new_session_armed() {
         return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
     }
+    if pending_prompt_count(app) == 0 && super::timeline_reference(input_text).is_some() {
+        return Some((super::REMOVE_REFERENCE, accent_color()));
+    }
     None
 }
 

@@ -125,6 +125,28 @@ mod tests {
         assert_eq!(app.cursor_pos, app.input.len());
     }
     #[test]
+    fn timeline_remove_reference_keeps_both_draft_and_followup() {
+        let mut app = App::new_for_remote(None);
+        app.input = "已有草稿".into();
+        let node = Node {
+            id: "n1".into(),
+            title: "复核".into(),
+            ..Default::default()
+        };
+        app.quote_node(&node, "补充要求");
+        assert!(
+            app.handle_diff_pane_focus_key(KeyCode::Char('x'), crossterm::event::KeyModifiers::ALT)
+        );
+        assert_eq!(app.input, "已有草稿\n补充要求");
+        assert_eq!(app.cursor_pos, app.input.len());
+        assert!(!app.remove_timeline_reference());
+        app.quote_node(&node, "");
+        app.cursor_pos = 3;
+        assert!(app.remove_timeline_reference());
+        assert_eq!(app.input, "已有草稿\n补充要求");
+        assert_eq!(app.cursor_pos, 3);
+    }
+    #[test]
     fn filter_preserves_plan_and_omits_unrelated_events() {
         let mut b = Browser::default();
         b.feed.current = "o".into();

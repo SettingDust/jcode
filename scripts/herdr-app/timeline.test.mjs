@@ -46,11 +46,48 @@ test('thread, quote and question use stable session and node even after a refres
   const {click,texts,calls,feed,render,leave}=fixture();await click('linked');
   assert.ok(!texts.includes('其他讨论'));
   feed.nodes.push({...feed.nodes.at(-1),id:'latest'});render();
-  await click('quote');assert.deepEqual(calls[1],{session:'s',node:'linked',action:'quote',text:'核对一下'});
+  await click('quote');assert.equal(calls.length,1);await click('confirm-quote');assert.deepEqual(calls[1],{session:'s',node:'linked',action:'quote',text:'核对一下'});
   await click('ask');assert.equal(calls[2].action,'ask');
-  leave();await click('quote');assert.equal(calls.length,3);
-  await click('back');assert.ok(texts.includes('other'));
+  leave();await click('quote');await click('confirm-quote');assert.equal(calls.length,3);
+  await click('cancel-quote');await click('back');assert.ok(texts.includes('other'));
 });
+
+test('quote confirmation preserves the draft and cancel never submits',async()=>{
+  const {feed,click,state,texts,calls}=fixture();
+  feed.thread={id:'linked',busy:true,comments:[{role:'assistant',text:'回答'}]};
+  feed.nodes[2].evidence='测试记录';
+  await click('linked');await click('ask');assert.equal(calls.length,1);
+  await click('reference');assert.equal(state.detail.index,0);assert.ok(texts.includes('依据 · 测试记录'));
+  const draft=state.drafts.get('linked');
+  await click('quote');assert.equal(state.quoteDraft,draft);assert.ok(texts.includes('不会自动发送'));
+  await click('cancel-quote');assert.equal(state.drafts.get('linked'),draft);assert.equal(calls.length,1);
+  assert.ok(texts.includes('回答'));
+});
+
+test('source preview expands and restores parent after child and discussion',async()=>{
+  const {feed,click,texts,state}=fixture();
+  feed.reports=[{id:'child',minutes:15,start:0,end:900,text:'子正文'},
+    {id:'parent',minutes:60,start:0,end:3600,text:'父正文',progress:['摘要'],nodeIds:['old','other','linked'],childReportIds:['child']}];
+  await click('reports');await click('period60');await click('report-parent');
+  assert.ok(texts.includes('查看全部来源  ›')&&!texts.join('').includes('linked'));
+  await click('all-sources');await click('source-linked');await click('return-node');
+  assert.equal(state.report,'parent');await click('raw');await click('child-child');
+  assert.ok(!state.allSources&&!state.raw);await click('detail-back');
+  assert.ok(texts.includes('父正文')&&texts.includes('收起来源 ‹'));
+  await click('all-sources');assert.ok(!texts.join('').includes('linked'));
+});
+
+test('unfinished period keeps reading time and fallback only reads saved reports',async()=>{
+  const {feed,click,texts,state,calls}=fixture();
+  const start=Math.floor(Date.now()/14400000)*14400;
+  feed.reports=[{id:'short',minutes:15,start,end:start+900,text:'已存摘要'}];
+  await click('reports');await click('period240');
+  assert.ok(texts.includes('当前时段尚未结束'));assert.equal(state.anchor,start+450);
+  await click('fallback');assert.equal(state.minutes,15);assert.ok(texts.includes('已存摘要'));
+  await click('period240');await click('return-list');assert.equal(state.anchor,start+450);
+  assert.equal(calls.length,0);
+});
+
 test('return distinguishes routine events from important updates and supports dismissal',async()=>{
   const {state,feed,render,texts,click}=fixture();
   feed.revision=1;render();state.away=true;
@@ -204,4 +241,23 @@ test('review separates measured counts and explicit checks without inferring pas
   Object.assign(feed.nodes[2],{kind:'result',title:'请试用拖动手感',detail:'位置恢复已通过，可选快 / 慢',metric:'92 项定向测试通过，16 个原生场景，11 个终端状态检查'});
   render();for(const part of ['位置恢复','已通过','拖动手感','请试用','快 / 慢','定向测试','92 项通过','原生场景','16 个','终端状态检查','11 个'])assert.ok(texts.includes(part),part);
   assert.ok(!texts.includes('16 个通过'));
+});
+
+test('folded history keeps the reading position and opens a past objective',async()=>{
+  const {feed,click,render,state,texts}=fixture();
+  feed.revision=3;feed.nodes.forEach((n,i)=>n.seq=i+1);
+  feed.objectives[0].tasks.push({id:'b',phase:2,status:'in_progress',title:'测试'});
+  render();state.events.y=-60;render();await click('fold');
+  assert.ok(texts.includes('已暂停跟随')&&texts.includes('1 条'));
+  await click('past-old');assert.equal(state.activeGoal,'old');
+  await click('now');assert.equal(state.activeGoal,'g');assert.equal(state.frozen,null);
+  await click('resume-b');assert.equal(state.task,'b');assert.equal(state.folded,false);
+});
+
+test('extra tracks expand without hiding the selected task',async()=>{
+  const {feed,click,render,state,texts}=fixture();
+  feed.objectives[0].tasks=Array.from({length:6},(_,i)=>({id:String(i),phase:i<4?1:2,title:'任务'+i,status:'in_progress'}));
+  render();assert.ok(texts.includes('另有 2 项 · 展开')&&!texts.includes('任务5'));
+  await click('expand-tracks');await click('task5');await click('expand-tracks');
+  assert.equal(state.task,'5');assert.ok(texts.includes('任务5')&&texts.includes('另有 1 项 · 展开'));
 });

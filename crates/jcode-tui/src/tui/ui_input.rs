@@ -244,6 +244,42 @@ pub(crate) fn dim_command_color(color: Option<Color>) -> Color {
     }
 }
 
+pub(super) const REMOVE_REFERENCE: &str = "  移除最近引用 ×  Alt+X";
+
+// Match complete, standalone Timeline headers. The editable text below the
+// header belongs to the user and is never part of the removal range.
+pub(crate) fn timeline_reference(input: &str) -> Option<std::ops::Range<usize>> {
+    input.rmatch_indices("[引用 · ").find_map(|(start, _)| {
+        if start != 0 && !input[..start].ends_with('\n') {
+            return None;
+        }
+        let header = input[start..].split('\n').next()?;
+        let (id, _) = header
+            .strip_prefix("[引用 · ")?
+            .strip_suffix(']')?
+            .split_once(" · ")?;
+        (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(start..start + header.len())
+    })
+}
+
+pub(crate) fn reference_action(app: &dyn TuiState) -> bool {
+    app.input().contains("[引用 · ")
+        && composer_text_hint(app).is_some_and(|(s, _)| s == REMOVE_REFERENCE)
+}
+
+pub(crate) fn reference_hit(app: &dyn TuiState, area: Rect, column: u16, row: u16) -> bool {
+    if row != area.y || !reference_action(app) {
+        return false;
+    }
+    let width = unicode_width::UnicodeWidthStr::width(REMOVE_REFERENCE) as u16;
+    let start = if app.centered_mode() {
+        area.x + area.width.saturating_sub(width) / 2
+    } else {
+        area.x
+    };
+    column >= start + 2 && column < start.saturating_add(width).min(area.right())
+}
+
 pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     if app.login_input_hint().is_some() || app.voice_composer_preview().is_some() {
         return 1;
@@ -256,7 +292,11 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
 
-    u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
+    u16::from(
+        shell_mode_hint(mode).is_some()
+            || app.next_prompt_new_session_armed()
+            || (timeline_reference(app.input()).is_some() && pending_prompt_count(app) == 0),
+    )
 }
 
 pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
@@ -2103,6 +2143,8 @@ fn wrap_input_text_with_ghost<'a>(
     attached: &dyn Fn(&str, usize) -> bool,
     ghost: Option<(&str, Style)>,
 ) -> (Vec<Line<'a>>, usize, usize) {
+    let reference = timeline_reference(input)
+        .map(|r| input[..r.start].chars().count()..input[..r.end].chars().count());
     let ghost_start = input.chars().count();
     let combined;
     let (input, ghost_style) = match ghost.filter(|(text, _)| !text.is_empty()) {
@@ -2158,6 +2200,11 @@ fn wrap_input_text_with_ghost<'a>(
             let position = segment.start_char + offset;
             let style = if let Some(ghost_style) = ghost_style.filter(|_| position >= ghost_start) {
                 ghost_style
+            } else if reference
+                .as_ref()
+                .is_some_and(|range| range.contains(&position))
+            {
+                Style::default().fg(accent_color()).bold()
             } else if let Some((_, present)) = attachment_ranges
                 .iter()
                 .find(|(range, _)| range.contains(&position))
