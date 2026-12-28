@@ -315,5 +315,9 @@ test('activity-only delivery keeps the original handoff and hides a copied termi
   feed.nodes.push({...event,id:'later',kind:'delegation',title:'后续任务',seq:4,at:3,source:'worker:b:bee',task_ids:['b']});
   render();assert.ok(!texts.includes('Todo')&&!texts.includes('后续任务'));
   await click('raw-events');assert.ok(texts.includes('后续任务'));await click('raw-events');
+  goal.tasks.push({id:'c',title:'候选版',phase:2,status:'completed'});
+  feed.nodes.push({...event,id:'release',kind:'task',title:'候选版',status:'completed',seq:5,at:4,task_ids:['c']});
+  render();assert.ok(!texts.includes('Todo')&&!texts.includes('候选版')&&!texts.includes('构建'));
+  await click('raw-events');assert.ok(texts.includes('候选版'));await click('raw-events');
   feed.nodes[0].task_ids=['a'];render();assert.ok(texts.includes('Todo')&&texts.includes('1 / 1'));
 });

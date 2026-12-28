@@ -55,16 +55,19 @@ function acceptanceRows(n){
   if(!rows.length&&n.title!=='待确认')add('成果',n.title);
   return rows;
 }
-// A worker first assigned after delivery belongs in raw history, not in the
-// delivered task count. Preserve earlier assignments and explicit references.
+// Completion fixes the task count. Keep later assignments and local Todo
+// updates in raw history, including explicit references to previous work.
 function deliverySnapshot(feed,goal){
   const events=feed.nodes.filter(n=>n.objective_id===goal.id);
   const result=goal.status==='completed'&&events.findLast(n=>n.kind==='result');
   let tasks=goal.tasks;
-  if(result&&events.some(n=>n.kind==='delegation'&&n.seq>result.seq)){
-    const late=new Set(events.filter(n=>n.kind==='delegation'&&n.seq>result.seq).map(n=>n.source));
-    const known=new Set(events.filter(n=>n.seq<=result.seq||n.kind!=='delegation').flatMap(n=>n.task_ids));
-    tasks=tasks.filter(t=>!t.owner||known.has(t.id)||!late.has(`worker:${t.id}:${t.owner}`));
+  if(result){
+    const late=new Set(),known=new Set();
+    for(const n of events){
+      const group=n.seq>result.seq&&!relevant(n)?late:known;
+      for(const id of n.task_ids)group.add(id);
+    }
+    tasks=tasks.filter(t=>known.has(t.id)||!late.has(t.id));
   }
   return {tasks,events};
 }
@@ -746,7 +749,7 @@ export function timeline(panel, data, t, cx,close) {
       const titles=new Set([...meaningful,delivered].filter(Boolean).map(n=>n.title));
       for(const n of nodes){
         if(milestones.size+meaningful.length>=5)break;
-        if(n.kind!=='task'||!isDone(n)||titles.has(n.title))continue;
+        if(n.kind!=='task'||!isDone(n)||titles.has(n.title)||delivered&&n.seq>delivered.seq)continue;
         const task=tasks.find(t=>isDone(t)&&n.task_ids.includes(t.id));
         if(!task||covered.has(task.id))continue;
         covered.add(task.id);titles.add(n.title);milestones.add(n);
