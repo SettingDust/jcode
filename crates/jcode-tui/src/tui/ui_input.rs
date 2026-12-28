@@ -244,7 +244,7 @@ pub(crate) fn dim_command_color(color: Option<Color>) -> Color {
     }
 }
 
-pub(super) const REMOVE_REFERENCE: &str = "  移除最近引用 ×  Alt+X";
+pub(super) const REMOVE_REFERENCE: &str = "  移除最近引用 ×  F8";
 
 // Match complete, standalone Timeline headers. The editable text below the
 // header belongs to the user and is never part of the removal range.

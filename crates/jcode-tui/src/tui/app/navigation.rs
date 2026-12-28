@@ -547,8 +547,8 @@ impl App {
         modifiers: KeyModifiers,
     ) -> bool {
         if !self.diff_pane_focus
-            && code == KeyCode::Char('x')
-            && modifiers == KeyModifiers::ALT
+            && code == KeyCode::F(8)
+            && modifiers.is_empty()
             && input_ui::reference_action(self)
         {
             return self.remove_timeline_reference();

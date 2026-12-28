@@ -134,15 +134,27 @@ mod tests {
             ..Default::default()
         };
         app.quote_node(&node, "补充要求");
-        assert!(
-            app.handle_diff_pane_focus_key(KeyCode::Char('x'), crossterm::event::KeyModifiers::ALT)
-        );
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::layout::Rect;
+        app.handle_key_core(KeyCode::F(8), KeyModifiers::NONE, None)
+            .unwrap();
         assert_eq!(app.input, "已有草稿\n补充要求");
         assert_eq!(app.cursor_pos, app.input.len());
         assert!(!app.remove_timeline_reference());
         app.quote_node(&node, "");
         app.cursor_pos = 3;
-        assert!(app.remove_timeline_reference());
+        crate::tui::ui::record_layout_snapshot(
+            Rect::new(0, 0, 80, 14),
+            None,
+            None,
+            Some(Rect::new(0, 14, 80, 6)),
+        );
+        app.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            row: 14,
+            column: 5,
+            modifiers: KeyModifiers::NONE,
+        });
         assert_eq!(app.input, "已有草稿\n补充要求");
         assert_eq!(app.cursor_pos, 3);
     }
