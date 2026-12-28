@@ -88,7 +88,7 @@ export default class Panel extends View {
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
     if (!isContext && data && agent) {
-      return v_flex().size_full().px(16).text_size(12).text_color(t.foreground).bg(t.surface)
+      return v_flex().size_full().px(9).text_size(12).text_color(t.foreground).bg(t.surface)
         .child(timeline(this,data,t,cx,close));
     }
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)

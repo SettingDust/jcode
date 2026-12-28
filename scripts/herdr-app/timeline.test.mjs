@@ -278,3 +278,21 @@ test('sparse delivery preserves real milestones and leaves goal updates unnumber
   await click('proof-已上线');assert.ok(state.proof&&texts.includes(verification));
   await click('back');await click('raw-events');assert.ok(texts.includes('旧快照')&&texts.includes('旧委派'));
 });
+
+test('delivery connects real task boundaries and keeps the full handoff behind evidence',async()=>{
+  const {feed,render,click,texts}=fixture();
+  feed.objectives[0].status='completed';
+  const base={objective_id:'g',kind:'task',task_ids:['a'],title:'发布'};
+  const verification='交接记录显示 11 个连接会话，0 次保存失败，0 个忙碌会话跳过。';
+  feed.nodes=[
+    {...base,id:'start',seq:1,at:10,status:'in_progress'},
+    {...base,id:'update',seq:2,at:12,task_ids:[],kind:'progress',title:'回放'},
+    {...base,id:'end',seq:3,at:20,status:'completed'},
+    {...base,id:'published',seq:4,at:21,task_ids:[],kind:'result',title:'双端已部署，版本为 b347b8a18',verification,metric:'74 项测试通过，22 张原生图，20 张终端图'}
+  ];
+  render();
+  assert.equal(texts.filter(t=>t==='01').length,2);
+  assert.ok(texts.indexOf('开始执行')<texts.indexOf('回放')&&texts.includes('开始执行'));
+  assert.ok(texts.includes('版本  b347b8a18')&&!texts.includes(verification));
+  await click('proof-published');assert.ok(texts.includes(verification));
+});
