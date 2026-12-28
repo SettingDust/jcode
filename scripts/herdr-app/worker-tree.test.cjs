@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const src = fs.readFileSync(`${__dirname}/worker-tree.js`, 'utf8');
-const links = new Function('readable', src.replace(/^import .*$/m, '').replaceAll('export ', '') + '\nreturn workerLinks;')(text => text);
+const links = new Function('readable', src.replace(/^import .*$/gm, '').replaceAll('export ', '') + '\nreturn workerLinks;')(text => text);
 const owner = {address:'t1', tab:'main', space:'s'};
 const worker = {address:'t2', tab:'workers', space:'s', title:'编译'};
 const tabs = [{id:'main', name:'project'}, {id:'workers', name:'Workers · fox · 1234567890'}];

@@ -64,7 +64,36 @@ def customize_tabs(text):
           workersOn ? "隐藏会话卡片" : "显示会话卡片", () => setShared("jcode.workers", !workersOn))
           .when(workersOn, btn => btn.bg(t.selected).text_color(t.foreground))))
         .when(w?.buttons, el => el.child(h_flex()''')
-    return text.replace('Boolean(program?.icon)', 'Boolean(program?.icon) && lead?.app !== "jcode"')
+    return worker_titles(text.replace('Boolean(program?.icon)', 'Boolean(program?.icon) && lead?.app !== "jcode"'))
+
+
+def worker_titles(text):
+    if 'function workerTitle(' in text:
+        return text
+    text = patch(text, 'function label(tab, lead) {', """function workerTitle(tab, panes) {
+  if (!tab.name?.startsWith('Workers · ')) return null;
+  const address = shared('jcode.workerParents')?.[tab.id];
+  const owner = address && panes.find(p => p.terminal === address && p.app === 'jcode');
+  const parent = owner && spaces().find(s => s.active)?.tabs.find(t => t.id === owner.tab);
+  return parent ? label(parent, owner) : null;
+}
+
+function label(tab, lead) {""")
+    text = patch(text, 'const name = label(c, lead);', """const parentTitle = workerTitle(c, allPanes);
+      const name = parentTitle ? `${parentTitle} · Workers` : label(c, lead);""")
+    text = patch(text, '.child(div().min_w(0).max_w(lead?.app === "jcode" ? 280 : 170).truncate().child(name))',
+                 """.child(parentTitle ? h_flex().min_w(0).items_center().tooltip(name)
+          .child(div().min_w(0).max_w(214).truncate().child(parentTitle))
+          .child(div().flex_none().child(" · Workers"))
+          : div().min_w(0).max_w(lead?.app === "jcode" ? 280 : 170).truncate().child(name))""")
+    return patch(text, '.child(label(tab, lead))',
+                 '.child(workerTitle(tab, allPanes) ? `${workerTitle(tab, allPanes)} · Workers` : label(tab, lead))')
+
+
+def update_worker_titles():
+    path = mods / 'jcode-tabs/main.js'
+    write(path, worker_titles(path.read_text(encoding='utf8')))
+    call('check', str(path.parent))
 
 
 def document_tab(text):
@@ -102,9 +131,14 @@ def worker_spacing(text):
     return patch(text, '.children(lines.map(line =>', '.children(k.jcodeWorker ? [] : lines.map(line =>')
 
 
+def worker_spaces(text):
+    return text.replace('this.workers.refresh(cx, agents(), spaces().flatMap(s => s.tabs))',
+                        'this.workers.refresh(cx, agents(), spaces().flatMap(s => s.tabs.map(t => ({...t, space:s.id}))))')
+
+
 def worker_tree(text):
     if "from './worker-tree.js'" in text:
-        return worker_spacing(text)
+        return worker_spacing(worker_spaces(text))
     text = "import { WorkerTree, workerLinks } from './worker-tree.js';\n" + text
     text = patch(text, 'this.persist = persist;', """this.persist = persist;
     this.workers = new WorkerTree();
@@ -119,7 +153,7 @@ def worker_tree(text):
       const k = worker && !terminal.parent ? { ...terminal, ...worker, jcodeWorker: true } : terminal;""")
     text = patch(text, 'const pic = appIcon(k.program, 14, t);',
                  'const pic = k.jcodeWorker ? null : appIcon(k.program, 14, t);')
-    return worker_spacing(text)
+    return worker_spacing(worker_spaces(text))
 
 
 def update_toast():
@@ -157,6 +191,7 @@ def update_agents():
     except Exception:
         write(path, previous)
         raise
+    update_worker_titles()
     update_toast()
 
 
