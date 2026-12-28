@@ -300,6 +300,12 @@ async fn named_tool_execution_persists_ids_but_returns_public_names() {
         .await
         .unwrap();
     let original = load_todos("named-tool-execution").unwrap();
+    let milestone = json!({"activity":{"events":[{"kind":"decision","title":"Use visible coordinates","task_ids":["Implement"],"source":"position"}]}});
+    tool.execute(milestone.clone(), context()).await.unwrap();
+    tool.execute(milestone, context()).await.unwrap();
+    let feed = crate::timeline_feed::load("named-tool-execution").unwrap();
+    assert_eq!(feed.nodes.len(), 1);
+    assert_eq!(feed.nodes[0].task_ids, [original[0].id.clone()]);
     tool.execute(json!({"phases": null, "update": [{"name": "Implement", "status": "in_progress", "description": "Updated brief"}]}), context()).await.unwrap();
     let output = tool.execute(json!({}), context()).await.unwrap();
     let public: Value = serde_json::from_str(&output.output).unwrap();

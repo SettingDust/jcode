@@ -560,10 +560,11 @@ impl App {
         let mut hash = DefaultHasher::new();
         label.hash(&mut hash);
 
+        self.timeline.expanded.hash(&mut hash);
+        self.timeline.browser.feed.revision.hash(&mut hash);
         self.timeline.view.hash(&mut hash);
         let next_hash = hash.finish()
             ^ hash_todos_payload(session_id, todos, plan, goals)
-            ^ super::timeline_history::fingerprint(self)
             ^ hash_background_tasks(&tasks)
             ^ hash_todo_card_agents(&agents);
         if !force && self.timeline.owners == owners && self.todos_view_rendered_hash == next_hash {
@@ -578,29 +579,25 @@ impl App {
             .timeline
             .project(session_id.as_deref(), todos, plan, &[], &tasks);
         match view {
+            TimelineView::Live if self.timeline.browser.feed.objective().is_some() => {
+                self.timeline.title = self
+                    .timeline
+                    .browser
+                    .feed
+                    .objective()
+                    .unwrap()
+                    .title
+                    .clone();
+                body = self.timeline.browser.render();
+            }
             TimelineView::Live => {
-                if todos.is_empty() {
-                    let summaries = super::timeline_history::summaries(self);
-                    body.insert_str(0, &summaries);
-                }
                 if self.timeline.expanded {
                     super::timeline::append_details(&mut body, goals, plan);
                 }
             }
             TimelineView::Reports => {
-                body = super::timeline_history::summaries(self);
-                let history = super::timeline_history::entries(self);
-                if !history.is_empty() {
-                    body.push_str("◆ Recent activity\n");
-                    for (time, event) in history {
-                        body.push_str(&format!("│ {}\n", format!("{time} {event}").trim()));
-                    }
-                }
-                super::timeline::append_details(&mut body, goals, plan);
+                body.clear();
                 let reports = self.journal.report_text(self.timeline.expanded);
-                if self.journal.filtered() {
-                    body.clear();
-                }
                 if !reports.is_empty() {
                     body.push('\n');
                     body.push_str(&reports);

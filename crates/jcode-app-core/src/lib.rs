@@ -28,6 +28,7 @@ pub mod serverless_runtime;
 mod serverless_todos;
 
 // Upper layer (server / tool / agent and supporting leaves).
+pub mod timeline_feed;
 pub mod timeline_model;
 pub mod timeline_reports;
 pub mod timeline_discussion;

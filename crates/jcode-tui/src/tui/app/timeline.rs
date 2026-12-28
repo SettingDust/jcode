@@ -5,6 +5,7 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct State {
+    pub browser: super::timeline_live::Browser,
     pub expanded: bool,
     pub disabled: bool,
     pub checked: Option<Instant>,

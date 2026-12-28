@@ -1,6 +1,6 @@
 //! Per-client report scheduler and node conversation. Dropping the per-session
 //! receiver on /clear also isolates replies that arrive after a session switch.
-use super::{App, timeline_history};
+use super::App;
 use crate::tui::TimelineView;
 use crate::{timeline_discussion as discussion, timeline_reports as reports};
 use reports::Report;
@@ -15,6 +15,8 @@ type Reply = (Vec<discussion::Comment>, Option<String>);
 #[derive(Default)]
 pub(super) struct Journal {
     session: String,
+    feed_read: Option<Receiver<(crate::timeline_feed::Feed, Option<serde_json::Value>)>>,
+    feed_checked: Option<Instant>,
     model: String,
     reports: Vec<Report>,
     filter: Option<u32>,
@@ -22,7 +24,7 @@ pub(super) struct Journal {
     checked: Option<Instant>,
     was_active: bool,
     due: Option<i64>,
-    last: Vec<String>,
+
     report_error: Option<String>,
     thread: String,
     title: String,
@@ -45,14 +47,14 @@ fn prose(out: &mut String, s: &str) {
         let _ = writeln!(out, "│ {}", line.trim());
     }
 }
-fn new_activity(last: &[String], next: &[String]) -> String {
-    let overlap = (0..=last.len().min(next.len()))
-        .rev()
-        .find(|n| last[last.len() - n..] == next[..*n])
-        .unwrap_or(0);
-    next[overlap..].join("\n")
-}
+
 impl Journal {
+    pub(super) fn panel_thread(&self, session: &str) -> serde_json::Value {
+        if session != self.session || self.thread.is_empty() {
+            return serde_json::Value::Null;
+        }
+        serde_json::json!({"id":self.thread,"comments":self.comments,"busy":self.reply.is_some(),"error":self.error})
+    }
     fn report_model(&self) -> &str {
         match self.model.as_str() {
             "local" => "",
@@ -64,9 +66,7 @@ impl Journal {
             model => model,
         }
     }
-    pub(super) fn filtered(&self) -> bool {
-        self.filter.is_some()
-    }
+
     pub(super) fn thread_text(&self) -> String {
         let mut out = format!("◆ {}\n", self.title);
         for c in &self.comments {
@@ -147,7 +147,7 @@ impl Journal {
                     Err(e) => {
                         self.due = Some(chrono::Utc::now().timestamp() + 60);
                         self.report_error = Some(e);
-                        self.last.clear();
+
                         changed = true;
                     }
                 }
@@ -175,6 +175,7 @@ impl Journal {
 impl App {
     pub(super) fn bind_journal(&mut self) -> bool {
         let Some(session) = self.active_client_session_id() else {
+            self.timeline.browser = Default::default();
             self.journal = Default::default();
             return false;
         };
@@ -182,6 +183,7 @@ impl App {
             return true;
         }
         let session = session.to_owned();
+        self.timeline.browser = Default::default();
         self.journal = Journal {
             model: reports::load_model(&session).unwrap_or_default(),
             reports: reports::load(&session).unwrap_or_default(),
@@ -198,11 +200,73 @@ impl App {
         if self.is_replay || !self.bind_journal() {
             return false;
         }
-        let changed = self.journal.poll();
+        let mut changed = self.journal.poll();
+        if let Some(rx) = &self.journal.feed_read {
+            match rx.try_recv() {
+                Ok((feed, action)) => {
+                    self.journal.feed_read = None;
+                    if feed.revision != self.timeline.browser.feed.revision {
+                        let browser = &mut self.timeline.browser;
+                        browser.refresh(feed);
+                        changed = true;
+                    }
+                    if let Some(a) = action
+                        && a["session"].as_str() == Some(self.journal.session.as_str())
+                        && let Some(n) = self
+                            .timeline
+                            .browser
+                            .feed
+                            .nodes
+                            .iter()
+                            .find(|n| Some(n.id.as_str()) == a["node"].as_str())
+                            .cloned()
+                    {
+                        let text = a["text"].as_str().unwrap_or_default();
+                        match a["action"].as_str() {
+                            Some("quote") => self.quote_node(&n, text),
+                            Some("ask" | "open") => {
+                                let text = if a["action"] == "open" { "" } else { text };
+                                self.run_journal_command(
+                                    &format!("discuss {} {}", n.id, text),
+                                    false,
+                                );
+                            }
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.journal.feed_read = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if self.journal.feed_read.is_none()
+            && self
+                .journal
+                .feed_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let session = self.journal.session.clone();
+            let (tx, rx) = mpsc::channel();
+            self.journal.feed_read = Some(rx);
+            self.journal.feed_checked = Some(Instant::now());
+            let enabled = self.herdr_panels.borrow().enabled();
+            rt.spawn_blocking(move || {
+                if let Ok(feed) = crate::timeline_feed::load(&session) {
+                    let action = enabled.then(super::herdr_panels::take_action).flatten();
+                    let _ = tx.send((feed, action));
+                }
+            });
+        }
+        let visible = self.client_focused
+            && self.timeline_visible()
+            && self.timeline.view == TimelineView::Live;
+        changed |= self.timeline.browser.visibility(visible);
         if changed && self.todos_view_enabled {
             self.refresh_todos_view_now();
         }
-        let active = self.is_processing();
+        let active = self.is_processing() || changed;
         let idle = !active && !self.journal.was_active;
         if self.journal.tick.is_some()
             || (idle
@@ -225,47 +289,13 @@ impl App {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return changed;
         };
-        let first = active && !self.journal.was_active;
         self.journal.was_active = active;
         self.journal.checked = Some(Instant::now());
-        let material = if idle {
-            String::new()
-        } else {
-            let next = timeline_history::entries(self)
-                .into_iter()
-                .map(|(_, s)| s)
-                .collect::<Vec<_>>();
-            let mut material = if first {
-                String::new()
-            } else {
-                new_activity(&self.journal.last, &next)
-            };
-            self.journal.last = next;
-            let state = self.current_todo_state();
-            if first || !material.is_empty() || !active {
-                if let Some(title) = &state.1.title {
-                    let _ = writeln!(material, "\n{title}");
-                }
-                for t in state
-                    .0
-                    .iter()
-                    .filter(|t| t.status == "in_progress" || (!active && t.status == "completed"))
-                    .take(24)
-                {
-                    let _ = writeln!(material, "\n{} · {}", t.status, t.content);
-                }
-            }
-            if first && material.trim().is_empty() {
-                material.push_str("Session active");
-            }
-            crate::message::redact_secrets(&material)
-        };
         let session = self.journal.session.clone();
-        let model = self.journal.report_model().to_owned();
         let (tx, rx) = mpsc::channel();
         self.journal.tick = Some(rx);
         rt.spawn(async move {
-            let result = reports::tick(&session, chrono::Utc::now().timestamp(), &material, &model)
+            let result = reports::tick_feed(&session)
                 .await
                 .and_then(|rows| Ok((rows, reports::next_due(&session)?)))
                 .map_err(|e| crate::message::redact_secrets(&e.to_string()));
@@ -274,6 +304,9 @@ impl App {
         changed
     }
     pub(super) fn journal_command(&mut self, arg: &str) -> bool {
+        self.run_journal_command(arg, true)
+    }
+    fn run_journal_command(&mut self, arg: &str, show: bool) -> bool {
         let (cmd, rest) = arg.split_once(' ').unwrap_or((arg, ""));
         let rest = rest.trim();
         if !matches!(cmd, "reports" | "model" | "discuss" | "reply") {
@@ -362,6 +395,19 @@ impl App {
                         t.blocked_by.join(", ")
                     ),
                 )
+            } else if let Some(n) = self
+                .timeline
+                .browser
+                .feed
+                .nodes
+                .iter()
+                .find(|n| n.id == node)
+            {
+                (
+                    n.id.clone(),
+                    n.title.clone(),
+                    format!("{} · {}\n{}", n.title, n.status, n.detail),
+                )
             } else if let Some(r) = self.journal.reports.iter().find(|r| r.id == node) {
                 (r.id.clone(), r.id.clone(), r.text.clone())
             } else {
@@ -413,6 +459,9 @@ impl App {
                         };
                     let _ = tx.send(result);
                 });
+            }
+            if !show {
+                return true;
             }
             self.timeline.view = TimelineView::Discussion;
         }

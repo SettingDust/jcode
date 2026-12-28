@@ -79,7 +79,9 @@ fn json_serialization_streams_before_document_is_complete() {
             assert_eq!(entries.len(), 1);
             let entry = entries[0].as_ref().unwrap();
             assert!(entry.file_name().to_string_lossy().contains(".tmp."));
-            assert!(entry.metadata().unwrap().len() > 8192);
+            // Windows directory entries can report stale sizes while a writer is open.
+            let file = std::fs::File::open(entry.path()).unwrap();
+            assert!(file.metadata().unwrap().len() > 8192);
             seq.serialize_element(&"final element")?;
             seq.end()
         }

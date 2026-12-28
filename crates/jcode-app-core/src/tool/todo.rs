@@ -978,7 +978,10 @@ impl Tool for TodoTool {
         // interpolate private thresholds, because that would teach the model
         // how to target the evaluator instead of reporting an honest assessment.
         "Plan and track this session on the Timeline in phases with goal assessments; \
-         use it very frequently and keep status current."
+         use it very frequently and keep status current. Use activity for public decisions, changes of plan, \
+         verification outcomes and results. Group by the user's objective. After compaction, reconstruct \
+         only missing verified milestones in your own words with stable source keys. Never paste summaries, \
+         internal reasoning or worker steps into the Timeline."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -1230,6 +1233,7 @@ impl Tool for TodoTool {
         phase_items["description"] = json!(
             "Item fields as in add, except after and phase/lane membership (set on containers)."
         );
+        schema["properties"]["activity"] = crate::timeline_feed::schema();
         schema
     }
 
@@ -1249,6 +1253,11 @@ impl TodoTool {
         write_mode_input: &Value,
         ctx: &ToolContext,
     ) -> Result<Option<ToolOutput>> {
+        let activity = write_mode_input
+            .get("activity")
+            .cloned()
+            .map(serde_json::from_value::<crate::timeline_feed::Input>)
+            .transpose()?;
         let previous = load_todos(&ctx.session_id)?;
         let mut cancellations = Vec::new();
         let input = prepare_todo_patch(
@@ -1384,9 +1393,17 @@ impl TodoTool {
                         &cancellations,
                     )?;
                 }
+                if let Some(input) = activity.as_ref() {
+                    crate::timeline_feed::validate(&ctx.session_id, input, &plan, &todos)?;
+                }
                 write.save(&todos)?;
                 save_goals(&ctx.session_id, &goals)?;
                 save_plan(&ctx.session_id, &plan)?;
+                crate::timeline_feed::record(
+                    &ctx.session_id,
+                    &activity.unwrap_or_default(),
+                    Some((&plan, &todos)),
+                )?;
                 if let Err(err) = update_todo_review_cycle(&ctx.session_id, &previous, &todos) {
                     crate::logging::warn(&format!(
                         "[tool:todo] failed to update review cycle session_id={} error={}",
@@ -1412,6 +1429,9 @@ impl TodoTool {
             })()
         } else {
             record_todo_write_mode(write_mode_input);
+            if let Some(input) = activity {
+                crate::timeline_feed::record(&ctx.session_id, &input, None)?;
+            }
             let goals = load_goals(&ctx.session_id).unwrap_or_default();
             let plan = load_plan(&ctx.session_id).unwrap_or_default();
             record_todo_telemetry(&previous, &previous, &goals, &plan);

@@ -34,6 +34,8 @@ struct State {
     history: Vec<Report>,
     pending: [Window; 3],
     last_sample: Option<(i64, String)>,
+    #[serde(default)]
+    through: u64,
 }
 
 fn digest(value: &str) -> String {
@@ -218,6 +220,71 @@ async fn acquire(path: &Path) -> Result<File> {
     }
 }
 
+impl State {
+    async fn ingest(
+        &mut self,
+        feed: &crate::timeline_feed::Feed,
+        now: i64,
+        model: &str,
+    ) -> Result<bool> {
+        let mut changed = false;
+        for n in &feed.nodes {
+            if n.seq <= self.through || n.at > now {
+                continue;
+            }
+            let goal = feed
+                .objectives
+                .iter()
+                .find(|o| o.id == n.objective_id)
+                .map(|o| o.title.as_str())
+                .unwrap_or_default();
+            let text = format!(
+                "[{} · {}] {} {} {}",
+                goal, n.id, n.status, n.title, n.detail
+            );
+            self.advance(n.at, &text, model).await?;
+            self.through = n.seq;
+            changed = true;
+        }
+        Ok(self.advance(now, "", model).await? || changed)
+    }
+}
+pub async fn tick_feed(session: &str) -> Result<Vec<Report>> {
+    let path = path_for(&storage::jcode_dir()?, session)?;
+    let guard = acquire(&path).await?;
+    let source = path.clone();
+    let key = session.to_owned();
+    let (mut state, feed, setting) = tokio::task::spawn_blocking(move || -> Result<_> {
+        Ok((
+            read(&source)?,
+            crate::timeline_feed::load(&key)?,
+            load_model(&key)?,
+        ))
+    })
+    .await??;
+    let model = match setting.as_str() {
+        "local" => String::new(),
+        "" => crate::config::config()
+            .timeline
+            .report_model
+            .clone()
+            .unwrap_or_default(),
+        _ => setting,
+    };
+    if !state
+        .ingest(&feed, chrono::Utc::now().timestamp(), &model)
+        .await?
+    {
+        return Ok(state.history);
+    }
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        storage::write_json_secret(&path, &state)?;
+        Ok(state.history)
+    })
+    .await?
+}
+#[cfg(test)]
 async fn tick_at(path: PathBuf, now: i64, material: &str, model: &str) -> Result<Vec<Report>> {
     let guard = acquire(&path).await?;
     let source = path.clone();
@@ -233,20 +300,73 @@ async fn tick_at(path: PathBuf, now: i64, material: &str, model: &str) -> Result
     .await?
 }
 
-pub async fn tick(session: &str, now: i64, material: &str, model: &str) -> Result<Vec<Report>> {
-    tick_at(
-        path_for(&storage::jcode_dir()?, session)?,
-        now,
-        material,
-        model,
-    )
-    .await
+// Keep one timer per active session, even with no attached sidebar.
+pub fn schedule(session: &str) {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+    use tokio::sync::mpsc;
+    static ACTIVE: LazyLock<Mutex<HashMap<String, mpsc::Sender<()>>>> =
+        LazyLock::new(Default::default);
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let key = session.to_owned();
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut jobs = ACTIVE.lock().unwrap();
+    if let Some(job) = jobs.get(session)
+        && !job.is_closed()
+    {
+        let _ = job.try_send(());
+        return;
+    }
+    jobs.insert(key.clone(), tx);
+    runtime.spawn(async move {
+        loop {
+            let due = match tick_feed(&key).await {
+                Ok(_) => next_due(&key).ok().flatten(),
+                Err(e) => {
+                    crate::logging::warn(&format!("Timeline report: {e}"));
+                    None
+                }
+            };
+            if let Some(due) = due {
+                let seconds = (due - chrono::Utc::now().timestamp()).max(1) as u64;
+                let _ = tokio::time::timeout(Duration::from_secs(seconds), rx.recv()).await;
+            } else {
+                let mut jobs = ACTIVE.lock().unwrap();
+                if rx.try_recv().is_err() {
+                    jobs.remove(&key);
+                    break;
+                }
+            }
+        }
+    });
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn reconnect_replays_only_new_public_nodes() -> Result<()> {
+        let mut state = State::default();
+        let mut feed = crate::timeline_feed::Feed::default();
+        feed.nodes.push(crate::timeline_feed::Node {
+            id: "n1".into(),
+            seq: 1,
+            at: 20,
+            title: "验证通过".into(),
+            ..Default::default()
+        });
+        state.ingest(&feed, 20, "").await?;
+        let mut state: State = serde_json::from_str(&serde_json::to_string(&state)?)?;
+        state.ingest(&feed, 920, "").await?;
+        assert!(!state.ingest(&feed, 1820, "").await?);
+        assert_eq!(state.history.len(), 1);
+        assert!(state.history[0].text.contains("n1"));
+        Ok(())
+    }
     #[tokio::test]
     async fn aligned_rollups_include_each_child_once() -> Result<()> {
         let mut state = State::default();

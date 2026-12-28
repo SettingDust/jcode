@@ -527,6 +527,20 @@ impl App {
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> bool {
+        if self.diff_pane_focus
+            && self.timeline_visible()
+            && code == KeyCode::Esc
+            && self.timeline.view != crate::tui::TimelineView::Live
+        {
+            self.timeline.view = crate::tui::TimelineView::Live;
+            self.refresh_todos_view_now();
+            self.diff_pane_auto_scroll = false;
+            self.diff_pane_scroll = 0;
+            return true;
+        }
+        if self.diff_pane_focus && self.feed_key(code, modifiers.contains(KeyModifiers::CONTROL)) {
+            return true;
+        }
         if !self.diff_pane_focus || modifiers.contains(KeyModifiers::CONTROL) {
             return false;
         }

@@ -1961,6 +1961,18 @@ impl Server {
                 // swarm strip so a coordinator can see each managed agent's work.
                 BusEvent::TodoUpdated(event) => {
                     crate::agents_status::todos_updated(&event.session_id, &event.todos);
+                    if event
+                        .todos
+                        .iter()
+                        .any(|t| t.assigned_to.as_deref().is_some_and(|id| id != "@self"))
+                    {
+                        let session = event.session_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(error) = crate::timeline_feed::sync_workers(&session) {
+                                crate::logging::warn(&format!("Timeline worker status: {error}"));
+                            }
+                        });
+                    }
                     dispatch_swarm_todo_progress(&event, &swarm_members, &swarms_by_id).await;
                     // Worker-owned lanes whose dependencies are met get a
                     // worker automatically; no launch call is involved.

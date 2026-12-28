@@ -34,6 +34,19 @@ pub(super) struct Panels {
     panel_action: Option<(&'static str, u64)>,
 }
 
+pub(super) fn take_action() -> Option<Value> {
+    let id = jcode_env::var("HC_TERMINAL_ID").ok()?;
+    if !safe_id(&id) {
+        return None;
+    }
+    let p = crate::storage::jcode_dir()
+        .ok()?
+        .join("herdr-panels")
+        .join(format!("{id}.timeline-action.json"));
+    let v = crate::storage::read_json(&p).ok()?;
+    std::fs::remove_file(p).ok()?;
+    Some(v)
+}
 fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -101,6 +114,7 @@ impl Panels {
                 let path = directory.join(format!("{id}.json"));
                 let mut previous = Vec::new();
                 let mut tree = tree::Bridge::new(&directory, &id, commands);
+                let mut history = HistoryParts::default();
                 let mut composition = context::Composition::default();
                 let mut docs = documents::Writer::new(&directory, &id, documents);
                 for snapshot in rx {
@@ -110,10 +124,21 @@ impl Panels {
                         cleanup(&path, &mut previous);
                         docs.clear();
                         tree.clear();
+                        history = HistoryParts::default();
                     } else if let Some((mut value, projection, pages, snapshot)) = snapshot {
                         tree.sync(&mut value, snapshot.as_deref());
                         docs.attach(&mut value, pages);
                         composition.attach(&mut value, projection);
+                        if let Some(session) = value["context"]["session"].as_str()
+                            && let Ok(feed) = crate::timeline_feed::load(session)
+                        {
+                            let reports =
+                                crate::timeline_reports::load(session).unwrap_or_default();
+                            attach_timeline(&mut value, &feed, &reports);
+                            if history.split(&path, &mut value["timeline"]).is_err() {
+                                continue;
+                            }
+                        }
                         let _ = publish(&path, &mut previous, &value);
                     }
                 }
@@ -145,6 +170,8 @@ impl Panels {
             let snapshot = self.enabled().then(|| {
                 let mut data = snapshot(app, title, &self.workers);
                 data["panel"] = json!(self.panel_action);
+                data["timelineLabel"] = json!(super::timeline_agents::session_label(app));
+                data["timelineThread"] = app.journal.panel_thread(session);
                 data["treeNumber"] = json!(app.tree_number);
                 let tree = app
                     .tree_snapshot
@@ -271,6 +298,68 @@ fn worker_tasks(app: &App) -> Vec<Value> {
     tasks
 }
 
+// The desktop SDK limits each read to 1 MiB. Keep large histories out of
+// the shared snapshot so Context and the floating cards stay independent.
+#[derive(Default)]
+struct HistoryParts {
+    bytes: Vec<u8>,
+    files: Vec<std::path::PathBuf>,
+    version: String,
+}
+impl Drop for HistoryParts {
+    fn drop(&mut self) {
+        for path in &self.files {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+impl HistoryParts {
+    fn split(&mut self, path: &Path, timeline: &mut Value) -> std::io::Result<()> {
+        let raw = serde_json::to_string(timeline)?;
+        if raw.len() < 192 * 1024 {
+            if !self.files.is_empty() {
+                *self = Self::default();
+            }
+            return Ok(());
+        }
+        if self.bytes != raw.as_bytes() {
+            let mut next = Self::default();
+            next.version = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .to_string();
+            let mut remaining = raw.as_str();
+            while !remaining.is_empty() {
+                let (chunk, tail) = remaining.split_at(remaining.floor_char_boundary(768 * 1024));
+                let file = path.with_extension(format!(
+                    "timeline-{}-{}.part",
+                    next.version,
+                    next.files.len()
+                ));
+                publish_bytes(&file, &mut Vec::new(), chunk.as_bytes().to_vec())?;
+                next.files.push(file);
+                remaining = tail;
+            }
+            next.bytes = raw.into_bytes();
+            *self = next;
+        }
+        *timeline = json!({"version":self.version,"parts":self.files.len()});
+        Ok(())
+    }
+}
+fn attach_timeline(
+    value: &mut Value,
+    feed: &crate::timeline_feed::Feed,
+    reports: &[crate::timeline_reports::Report],
+) {
+    let mut timeline = json!(feed);
+    timeline["thread"] = value["timelineThread"].take();
+    timeline["label"] = value["timelineLabel"].take();
+    timeline["reports"] = json!(reports);
+    value["timeline"] = timeline;
+}
+
 fn snapshot(app: &App, title: &str, workers: &str) -> Value {
     // Without a server payload current_todo_state may fall back to disk.
     let tasks: Vec<_> = if app.remote_todos_payload.is_some() {
@@ -350,6 +439,67 @@ fn cleanup(path: &Path, previous: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::super::todos_view::handle_todos_view_command;
+    #[test]
+    fn timeline_live_large_snapshot_round_trips_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t1.json");
+        let original = json!({"detail":"测量🐿️".repeat(170000)});
+        let mut data = original.clone();
+        let mut parts = HistoryParts::default();
+        parts.split(&path, &mut data).unwrap();
+        assert!(parts.files.len() > 1);
+        let joined = parts
+            .files
+            .iter()
+            .map(|p| {
+                let s = std::fs::read_to_string(p).unwrap();
+                assert!(s.len() < 1024 * 1024);
+                s
+            })
+            .collect::<String>();
+        assert_eq!(serde_json::from_str::<Value>(&joined).unwrap(), original);
+        let mut retry = original.clone();
+        parts.split(&path, &mut retry).unwrap();
+        assert_eq!(retry, data);
+        drop(parts);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+    #[test]
+    fn timeline_live_and_panel_share_ids_across_long_history() {
+        use crate::timeline_feed::{Feed, Node, Objective};
+        let mut app = App::new_for_remote(None);
+        let feed = Feed {
+            revision: 80,
+            current: "a".into(),
+            objectives: vec![Objective {
+                id: "a".into(),
+                title: "定位".into(),
+                ..Default::default()
+            }],
+            nodes: (1..=80)
+                .map(|i| Node {
+                    id: format!("n{i}"),
+                    seq: i,
+                    objective_id: "a".into(),
+                    title: format!("坐标 {i}"),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let mut data = json!({"timelineLabel":"🐿️ squirrel"});
+        attach_timeline(&mut data, &feed, &[]);
+        let browser = &mut app.timeline.browser;
+        browser.refresh(serde_json::from_value(data["timeline"].clone()).unwrap());
+        browser.open = true;
+        let label = data["timeline"]["label"].as_str().unwrap();
+        assert!(browser.render().contains("n80"));
+        browser.cursor = 79;
+        let text = browser.render();
+        assert!(text.contains("n1 ·"));
+        assert_eq!(label, "🐿️ squirrel");
+        assert_eq!(browser.feed.objective().unwrap().title, "定位");
+        assert_eq!(data["timeline"]["nodes"][0]["id"], "n1");
+    }
     use super::*;
 
     #[test]

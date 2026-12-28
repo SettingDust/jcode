@@ -597,6 +597,8 @@ fn write_atomic_inner(
         }
 
         if path.exists() {
+            // Do not move a directory aside as a file backup on Windows.
+            anyhow::ensure!(!path.is_dir(), "expected a file at {}", path.display());
             let bak_path = path.with_extension("bak");
             if secret {
                 jcode_core::fs::set_permissions_owner_only(path)?;

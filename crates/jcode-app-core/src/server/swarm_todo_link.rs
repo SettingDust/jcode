@@ -339,6 +339,13 @@ pub(crate) fn seed_spawn_lane(
     anyhow::ensure!(!seeded.is_empty(), "Todo lane {task_id} has no open tasks");
     apply_assignment(&mut todos, task_id, "", worker_session);
     write.save_lane(&todos, task_id)?;
+    if let Err(error) = crate::timeline_feed::record(
+        coordinator_session,
+        &Default::default(),
+        Some((&Default::default(), &todos)),
+    ) {
+        crate::logging::warn(&format!("Timeline assignment: {error}"));
+    }
     Ok(lane_brief(&seeded))
 }
 
@@ -371,6 +378,11 @@ fn update_todos(
         }
         if !todos.is_empty() && update(&mut todos) {
             write.save(&todos)?;
+            crate::timeline_feed::record(
+                session_id,
+                &Default::default(),
+                Some((&Default::default(), &todos)),
+            )?;
         }
         Ok(())
     })();

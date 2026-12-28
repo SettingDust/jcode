@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+
+const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
+function fixture(){
+  const calls=[], jobs=[], buttons=new Map(), texts=[];
+  let terminal='t1';
+  function element(){
+    let id;
+    const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
+      if(name==='id')id=a;
+      if(name==='child'&&typeof a==='string')texts.push(a);
+      if(name==='on_click')buttons.set(id,b??a);
+      if(name==='when'&&a)b(proxy);
+      return proxy;
+    }});
+    return proxy;
+  }
+  let rendering=false;
+  const {timeline,prepareTimeline}=runInNewContext(source+'\n;({timeline,prepareTimeline})',{
+    div:element,svg:element,h_flex:element,v_flex:element,
+    checking:()=>false,current:()=>({address:terminal}),home:()=>'/tmp',
+    ScrollHandle:{new:()=>{assert.ok(!rendering);return {};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
+    writeTextFile:async(path,body)=>calls.push(JSON.parse(body))
+  });
+  const panel={id:'t1',selection:{away:false}};
+  const feed={current:'g',objectives:[{id:'g',title:'目标',tasks:[{id:'a',title:'构建',status:'completed'}]},{id:'old',title:'旧目标',tasks:[]}],
+    nodes:['old','other','linked'].map((id,i)=>({id,at:123,title:id,task_ids:i===2?['a']:[],objective_id:i?'g':'old'})),
+    thread:{id:'other',comments:[{role:'user',text:'其他讨论'}]},reports:[{minutes:60,start:1,end:3601,text:'小时报告'}]};
+  const cx={notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
+  function render(){texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
+  render();
+  return {texts,calls,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
+}
+test('filter preserves plan, reset, history and report period',async()=>{
+  const {click,texts}=fixture();
+  await click('taska');assert.ok(texts.includes('linked')&&texts.includes('构建')&&!texts.includes('other'));
+  await click('clear');assert.ok(texts.includes('other'));
+  await click('goalold');assert.ok(texts.includes('old')&&!texts.includes('linked'));
+  await click('reports');assert.ok(!texts.includes('小时报告'));await click('period60');assert.ok(texts.includes('小时报告'));
+});
+test('thread, quote and question use stable session and node even after a refresh',async()=>{
+  const {click,texts,calls,feed,render,leave}=fixture();await click('linked');
+  assert.ok(!texts.includes('其他讨论'));
+  feed.nodes.push({...feed.nodes.at(-1),id:'latest'});render();
+  await click('quote');assert.deepEqual(calls[1],{session:'s',node:'linked',action:'quote',text:'核对一下'});
+  await click('ask');assert.equal(calls[2].action,'ask');
+  leave();await click('quote');assert.equal(calls.length,3);
+  await click('back');assert.ok(texts.includes('other'));
+});
+test('return distinguishes routine events from important updates and supports dismissal',async()=>{
+  const {state,feed,render,texts,click}=fixture();
+  feed.revision=1;render();state.away=true;
+  feed.revision=2;feed.nodes.push({...feed.nodes.at(-1),seq:2,id:'new',kind:'progress'});render();
+  assert.ok(texts.includes('新增 1 条'));assert.equal(state.brief.important.length,0);
+  await click('catch-up');state.away=true;
+  feed.revision=3;feed.nodes.push({...feed.nodes.at(-1),seq:3,id:'choice',kind:'decision',title:'回访判断'});render();
+  assert.ok(texts.includes('离开期间 · 新增 1 条'));assert.equal(state.brief.important[0].id,'choice');
+  await click('catch-up');render();assert.equal(state.brief,null);
+});
