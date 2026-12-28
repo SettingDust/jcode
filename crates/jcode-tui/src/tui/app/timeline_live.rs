@@ -136,8 +136,7 @@ mod tests {
         app.quote_node(&node, "补充要求");
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         use ratatui::layout::Rect;
-        app.handle_key_core(KeyCode::F(8), KeyModifiers::NONE, None)
-            .unwrap();
+        app.handle_key(KeyCode::F(8), KeyModifiers::NONE).unwrap();
         assert_eq!(app.input, "已有草稿\n补充要求");
         assert_eq!(app.cursor_pos, app.input.len());
         assert!(!app.remove_timeline_reference());
