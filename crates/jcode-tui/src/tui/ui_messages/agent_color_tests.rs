@@ -18,7 +18,7 @@ fn completion_reports_match_pinned_todo_style() {
             if width == 100 {
                 let text = rows[0].to_string();
                 assert!(
-                    text.contains(&format!("restart-acceptance {done}/1")),
+                    text.contains(&format!("restart-acceptance {done}/1 · ready")),
                     "{text}"
                 );
                 assert!(!text.contains(""), "{text}");
@@ -36,6 +36,24 @@ fn completion_reports_match_pinned_todo_style() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn completion_title_shows_worker_status_once_independent_of_progress() {
+    for (intro, status) in [
+        ("finished their work and is ready for more.", "ready"),
+        ("completed their work.", "completed"),
+        ("finished with status failed.", "failed"),
+        ("stopped.", "stopped"),
+        ("crashed while working.", "crashed"),
+    ] {
+        let body = format!(
+            "Summary\nAgent red fox {intro}\n\nLane plan:\nbuild: 1/1 completed\ndocs: 0/2 completed\n\nFinal response:\nReport."
+        );
+        let rows = render_completion_lane_body(&body, 80, swarm_agent_color("red fox")).unwrap();
+        assert_eq!(rows[0].to_string(), format!("build 1/1 · {status}"));
+        assert_eq!(rows[1].to_string(), "docs 0/2");
     }
 }
 

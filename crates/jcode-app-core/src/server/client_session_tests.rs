@@ -4,7 +4,7 @@ use super::{
     handle_subscribe, mark_remote_reload_started, prewarm_idle_agent,
     remove_detached_source_if_unclaimed, rename_shutdown_signal, rename_swarm_member_session,
     restored_session_was_interrupted, session_was_interrupted_by_reload,
-    subscribe_should_mark_ready, subscribe_working_dir_replacement,
+    subscribe_working_dir_replacement,
 };
 use crate::agent::Agent;
 use crate::message::ContentBlock;
@@ -198,21 +198,32 @@ fn test_swarm_member(session_id: &str, status: &str) -> SwarmMember {
 }
 
 #[tokio::test]
-async fn subscribe_does_not_mark_running_startup_worker_ready() {
-    let swarm_members = Arc::new(RwLock::new(HashMap::from([(
-        "worker".to_string(),
-        test_swarm_member("worker", "running"),
-    )])));
-    assert!(!subscribe_should_mark_ready("worker", &swarm_members).await);
-}
-
-#[tokio::test]
-async fn subscribe_marks_non_running_member_ready() {
-    let swarm_members = Arc::new(RwLock::new(HashMap::from([(
-        "worker".to_string(),
-        test_swarm_member("worker", "spawned"),
-    )])));
-    assert!(subscribe_should_mark_ready("worker", &swarm_members).await);
+async fn attaching_only_marks_idle_startup_member_ready() {
+    for status in ["spawned", "queued", "running", "streaming", "thinking", "running_stale"] {
+        let mut worker = test_swarm_member("worker", status);
+        worker.detail = Some("startup queued".into());
+        let members = Arc::new(RwLock::new(HashMap::from([("worker".into(), worker)])));
+        let history = Arc::new(RwLock::new(VecDeque::new()));
+        super::mark_member_attached(
+            "worker",
+            &members,
+            &Default::default(),
+            &history,
+            &Default::default(),
+            &broadcast::channel(8).0,
+        )
+        .await;
+        let members = members.read().await;
+        let worker = &members["worker"];
+        if status == "spawned" {
+            assert_eq!(worker.status, "ready");
+            assert!(worker.detail.is_none());
+        } else {
+            assert_eq!(worker.status, status);
+            assert_eq!(worker.detail.as_deref(), Some("startup queued"));
+            assert!(history.read().await.is_empty());
+        }
+    }
 }
 
 #[tokio::test]

@@ -398,9 +398,15 @@ fn completion_notice_content(trimmed: &str, tldr: Option<&str>) -> Option<String
         .map(|tldr| jcode_tui_messages::swarm_preview_line(tldr, usize::MAX))
         .filter(|tldr| !tldr.is_empty())
         .or_else(|| completion_response_line(notice.details));
+    let lane = completion_lane_label(notice.details);
+    let outcome = if lane.is_some() {
+        crate::tui::completion_status(trimmed)
+    } else {
+        notice.outcome
+    };
     let parts: Vec<String> = [
-        completion_lane_label(notice.details),
-        notice.outcome.map(str::to_string),
+        lane,
+        outcome.map(str::to_string),
         summary,
     ]
     .into_iter()
@@ -709,7 +715,7 @@ mod tests {
         assert_eq!(restored.title.as_deref(), Some("Swarm · panda"));
         assert_eq!(
             tldr_of(&restored.content),
-            "resident-query-archive 1/2 · Readback verified."
+            "resident-query-archive 1/2 · ready · Readback verified."
         );
         assert_eq!(super::swarm_display_full_body(&restored.content), handoff);
 
@@ -729,7 +735,7 @@ mod tests {
         assert_eq!(live(None).message, restored.content);
         assert_eq!(
             tldr_of(&live(Some("Cap raised")).message),
-            "resident-query-archive 1/2 · Cap raised"
+            "resident-query-archive 1/2 · ready · Cap raised"
         );
 
         let lines = crate::tui::ui::render_swarm_message(
@@ -740,25 +746,18 @@ mod tests {
         assert!(lines.len() > 1);
         assert!(lines.iter().any(|line| line.to_string().contains("More detail.")));
 
+        // A saved legacy fold flag must not hide the report or its status.
         let mut folded = restored.clone();
         folded.content = jcode_tui_messages::toggle_collapsible_swarm_content(&restored.content)
-            .expect("manual collapse");
-        let lines = crate::tui::ui::render_swarm_message(
+            .expect("legacy collapsed payload");
+        let legacy = crate::tui::ui::render_swarm_message(
             &folded,
             60,
             crate::config::DiffDisplayMode::Off,
         );
-        assert_eq!(lines.len(), 1);
+        assert_eq!(legacy, lines);
         assert!(lines[0].width() <= 60);
-        let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(
-            text.starts_with(&format!(
-                "{} resident-query-archive 1/2",
-                crate::id::session_icon("panda")
-            )),
-            "unexpected completion preview: {text:?}"
-        );
-        assert!(!text.contains("finished their work"));
+        assert!(lines[0].to_string().contains("resident-query-archive 1/2 · ready"));
 
         // Abnormal outcomes stay visible, extra lanes are counted, and a
         // handoff with nothing to summarize keeps its original wording.

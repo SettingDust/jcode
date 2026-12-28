@@ -79,6 +79,14 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
             runtime: crate::protocol::SwarmMemberRuntime::default(),
         },
     )])));
+    if recovery_turn {
+        // Visible workers are registered before their client restores the session.
+        let mut worker = test_swarm_member(target_session_id, "running");
+        worker.detail = Some("startup queued".into());
+        let mut members = swarm_members.write().await;
+        members.remove(temp_session_id);
+        members.insert(target_session_id.into(), worker);
+    }
     let swarms_by_id = Arc::new(RwLock::new(HashMap::<String, HashSet<String>>::new()));
     let file_touch = FileTouchService::new();
     let channel_subscriptions = Arc::new(RwLock::new(HashMap::<
@@ -216,6 +224,12 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
         .unwrap()
         .map_err(|e| anyhow!("resume task join: {e}"))??;
     drop(recovery_guard);
+    if recovery_turn {
+        let members = swarm_members.read().await;
+        let worker = &members[target_session_id];
+        assert_eq!(worker.status, "running");
+        assert_eq!(worker.detail.as_deref(), Some("startup queued"));
+    }
 
     let events = collect_events_until_done(&mut client_event_rx, 46).await;
     assert!(

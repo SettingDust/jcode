@@ -130,6 +130,21 @@ pub use jcode_tui_core::{
 };
 pub use jcode_tui_messages::DisplayMessage;
 
+fn completion_status(message: &str) -> Option<&'static str> {
+    let notice = jcode_session_types::transcript::completion(message)?;
+    Some(notice.outcome.unwrap_or_else(|| {
+        if message
+            .lines()
+            .next()
+            .is_some_and(|intro| intro.ends_with(" is ready for more."))
+        {
+            "ready"
+        } else {
+            "completed"
+        }
+    }))
+}
+
 fn keyboard_enhancement_flags() -> crossterm::event::KeyboardEnhancementFlags {
     use crossterm::event::KeyboardEnhancementFlags;
 

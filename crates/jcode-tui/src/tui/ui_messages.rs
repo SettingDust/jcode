@@ -3604,13 +3604,11 @@ fn render_completion_lane_body(
 ) -> Option<Vec<Line<'static>>> {
     let (intro, rest) = body.split_once("\n\nLane plan:\n")?;
     let (plan, report) = rest.split_once("\n\nFinal response:\n")?;
-    if !intro
-        .lines()
-        .last()
-        .is_some_and(|line| line.starts_with("Agent "))
-    {
+    let start = intro.rfind('\n').map_or(0, |i| i + 1);
+    if !intro[start..].starts_with("Agent ") {
         return None;
     }
+    let mut outcome = crate::tui::completion_status(&body[start..]);
     let render = |text: &str| {
         markdown::render_markdown_with_width_and_prose_color(text.trim(), Some(width), prose_color)
     };
@@ -3633,12 +3631,13 @@ fn render_completion_lane_body(
         {
             found_lane = true;
             let ratio = format!(" {done}/{total}");
+            let status = outcome.take().map(|s| format!(" · {s}")).unwrap_or_default();
             let mut spans = super::truncate_line_with_ellipsis_to_width(
                 &Line::from(Span::styled(
                     label.to_owned(),
                     Style::default().fg(todo_group_color()).bold(),
                 )),
-                width.saturating_sub(ratio.width()),
+                width.saturating_sub(ratio.width() + status.width()),
             )
             .spans;
             spans.push(Span::styled(
@@ -3649,6 +3648,9 @@ fn render_completion_lane_body(
                     asap_color()
                 }),
             ));
+            if !status.is_empty() {
+                spans.push(Span::styled(status, Style::default().fg(prose_color)));
+            }
             lines.push(super::truncate_line_with_ellipsis_to_width(
                 &Line::from(spans),
                 width,

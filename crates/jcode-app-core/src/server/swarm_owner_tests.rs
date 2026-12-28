@@ -1136,6 +1136,27 @@ async fn update_member_status_notifies_owner_when_worker_crashes_mid_task() {
         members.insert("worker".to_string(), worker);
     }
 
+    // A startup task is already running when the visible client attaches.
+    crate::server::swarm::mark_member_attached(
+        "worker",
+        &swarm_members,
+        &swarms_by_id,
+        &Default::default(),
+        &Default::default(),
+        &tokio::sync::broadcast::channel(8).0,
+    )
+    .await;
+    update_member_status(
+        "worker",
+        "running",
+        Some("processing".into()),
+        &swarm_members,
+        &swarms_by_id,
+        None,
+        None,
+        None,
+    )
+    .await;
     update_member_status(
         "worker",
         "crashed",
@@ -1149,12 +1170,15 @@ async fn update_member_status_notifies_owner_when_worker_crashes_mid_task() {
     .await;
 
     let owner_events: Vec<_> = std::iter::from_fn(|| owner_rx.try_recv().ok()).collect();
+    let reports: Vec<_> = owner_events
+        .iter()
+        .filter_map(|event| match event {
+            ServerEvent::Notification { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
     assert!(
-        owner_events.iter().any(|event| matches!(
-            event,
-            ServerEvent::Notification { message, .. }
-                if message.contains("crashed while working")
-        )),
-        "owner should be notified of the crash, got {owner_events:?}"
+        matches!(reports.as_slice(), [message] if message.contains("crashed while working")),
+        "owner should receive only the crash report, got {reports:?}"
     );
 }

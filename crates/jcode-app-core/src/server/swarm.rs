@@ -1648,6 +1648,75 @@ pub(super) async fn update_member_status_with_report_tldr(
     event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) {
+    apply_member_status(
+        session_id,
+        MemberUpdate::Task(status),
+        detail,
+        completion_report,
+        report_tldr,
+        swarm_members,
+        swarms_by_id,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+    )
+    .await;
+}
+
+// Attaching a client does not end a turn. Decide under the same write lock
+// that changes the member, including when startup races the subscribe request.
+enum MemberUpdate<'a> {
+    Attached,
+    Task(&'a str),
+}
+
+pub(super) fn can_mark_attached_ready(status: &str) -> bool {
+    matches!(status, "spawned" | "disconnected" | "closed" | "stopped")
+}
+
+pub(super) async fn mark_member_attached(
+    session_id: &str,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    event_counter: &Arc<std::sync::atomic::AtomicU64>,
+    swarm_event_tx: &broadcast::Sender<SwarmEvent>,
+) {
+    apply_member_status(
+        session_id,
+        MemberUpdate::Attached,
+        None,
+        None,
+        None,
+        swarm_members,
+        swarms_by_id,
+        Some(event_history),
+        Some(event_counter),
+        Some(swarm_event_tx),
+    )
+    .await;
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "member status updates need swarm membership, broadcast state, optional report text, and event history sinks"
+)]
+async fn apply_member_status(
+    session_id: &str,
+    update: MemberUpdate<'_>,
+    detail: Option<String>,
+    completion_report: Option<String>,
+    report_tldr: Option<String>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
+    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
+    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
+) {
+    let status = match update {
+        MemberUpdate::Attached => "ready",
+        MemberUpdate::Task(status) => status,
+    };
     let completion_report = normalize_completion_report(completion_report);
     let mut release = false;
     let detail_present = detail.is_some();
@@ -1662,6 +1731,9 @@ pub(super) async fn update_member_status_with_report_tldr(
     ) = {
         let mut members = swarm_members.write().await;
         if let Some(member) = members.get_mut(session_id) {
+            if matches!(update, MemberUpdate::Attached) && !can_mark_attached_ready(&member.status) {
+                return;
+            }
             // The live gallery buffer mixes tool activity and partial prose.
             // Never promote it to the worker's final response on interruption.
             let previous_status = member.status.clone();

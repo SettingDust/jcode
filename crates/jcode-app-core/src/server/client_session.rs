@@ -1,7 +1,7 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 use super::client_state::{handle_get_history, send_resume_todos, spawn_model_prefetch_update};
-use super::swarm::notify_owner_of_unrestored_idle_workers;
+use super::swarm::{mark_member_attached, notify_owner_of_unrestored_idle_workers};
 use super::{
     ClientConnectionInfo, ClientDebugState, FileTouchService, SessionInterruptQueues, SwarmEvent,
     SwarmMember, SwarmState, VersionedPlan, broadcast_swarm_status, fanout_live_client_event,
@@ -874,19 +874,15 @@ pub(super) async fn handle_subscribe(
         ],
     );
 
-    if subscribe_should_mark_ready(client_session_id, swarm_members).await {
-        update_member_status(
-            client_session_id,
-            "ready",
-            None,
-            swarm_members,
-            swarms_by_id,
-            Some(event_history),
-            Some(event_counter),
-            Some(swarm_event_tx),
-        )
-        .await;
-    }
+    mark_member_attached(
+        client_session_id,
+        swarm_members,
+        swarms_by_id,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+    )
+    .await;
 
     // Re-send the current swarm plan so a reconnecting client renders the
     // plan graph immediately instead of waiting for the next plan mutation.
@@ -921,7 +917,7 @@ pub(super) async fn handle_subscribe(
 
 #[path = "subscription_readiness.rs"]
 mod subscription_readiness;
-use subscription_readiness::{prewarm_idle_agent, subscribe_should_mark_ready};
+use subscription_readiness::prewarm_idle_agent;
 
 #[path = "client_session_rename.rs"]
 mod client_session_rename;
@@ -1813,15 +1809,13 @@ pub(super) async fn handle_resume_session(
                     broadcast_swarm_status(stale_swarm_id, swarm_members, swarms_by_id).await;
                 }
                 lap("swarm_cleanup");
-                update_member_status(
+                mark_member_attached(
                     &session_id,
-                    "ready",
-                    None,
                     swarm_members,
                     swarms_by_id,
-                    Some(event_history),
-                    Some(event_counter),
-                    Some(swarm_event_tx),
+                    event_history,
+                    event_counter,
+                    swarm_event_tx,
                 )
                 .await;
                 lap("member_status");
