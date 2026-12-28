@@ -148,6 +148,11 @@ pub(crate) fn resolve_diff_path(raw: &str) -> PathBuf {
 
 /// Generate a unified diff between two strings.
 pub(crate) fn generate_unified_diff(old: &str, new: &str, file_path: &str) -> String {
+    // ToolExec may reach the client after the write. A header-only diff
+    // would replace the server's numbered changes in finish_tool.
+    if old == new {
+        return String::new();
+    }
     let diff = TextDiff::from_lines(old, new);
     let mut output = String::new();
 
@@ -182,6 +187,20 @@ mod keyed_tool_tests {
         tracker.handle_tool_exec("b", "read");
         assert_eq!(tracker.tool_input_json("b"), Value::Null);
         assert!(tracker.current_tool_id.is_none());
+    }
+
+    #[test]
+    fn late_write_snapshot_preserves_numbered_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("otter.py");
+        std::fs::write(&path, "import pathlib\n").unwrap();
+        let mut tracker = RemoteDiffTracker::default();
+        tracker.handle_tool_start("w", "write");
+        tracker.handle_tool_input(Some("w"), &serde_json::json!({"file_path": path}).to_string());
+        tracker.handle_tool_exec("w", "write");
+        let receipt = "Created otter.py (1 lines):\n1+ import pathlib";
+        assert_eq!(tracker.finish_tool("w", "write", receipt), format!("[write] {receipt}"));
+        assert!(tracker.pending_diffs.is_empty());
     }
 
     #[test]

@@ -823,6 +823,40 @@ fn test_prepare_messages_recomputes_when_streaming_text_changes_same_length() {
 }
 
 #[test]
+fn write_frame_requires_body_and_preserves_numbered_changes() {
+    let write = |path: &str, receipt: &str| {
+        DisplayMessage::tool(
+            receipt.to_owned(),
+            ToolCall {
+                id: path.into(),
+                name: "write".into(),
+                input: serde_json::json!({"file_path": path}),
+                intent: None,
+                thought_signature: None,
+            },
+        )
+    };
+    let state = TestState {
+        display_messages: vec![
+            write("empty.txt", "[write] Created empty.txt (0 lines):\n"),
+            write("otter.py", "[write] Created otter.py (1 lines):\n1+ import pathlib"),
+        ],
+        ..Default::default()
+    };
+    let rows: Vec<_> = prepare::prepare_messages(&state, 120, 20)
+        .materialize_all_lines()
+        .iter()
+        .map(extract_line_text)
+        .collect();
+    let empty = rows.iter().position(|s| s.contains("empty.txt")).unwrap();
+    assert!(!rows[empty].contains('╭'), "{rows:?}");
+    assert!(rows[empty + 1].contains("write"), "{rows:?}");
+    assert!(rows[empty + 1].contains('╭'), "{rows:?}");
+    assert!(rows[empty + 2].contains("otter.py"), "{rows:?}");
+    assert!(rows[empty + 3].contains("import pathlib"), "{rows:?}");
+}
+
+#[test]
 fn test_prepare_messages_tool_row_refreshes_after_message_version_bump() {
     let tool_call = ToolCall {
         id: "tool-1".to_string(),

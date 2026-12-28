@@ -312,7 +312,7 @@ pub(super) fn render_message_into(
                     }
                 }
             }
-            if framed {
+            if framed && (batch || acc.lines.len() > start + 1) {
                 acc.push_blank();
                 acc.frames.push((
                     start..acc.lines.len(),
