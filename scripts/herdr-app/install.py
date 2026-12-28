@@ -137,7 +137,10 @@ def worker_spaces(text):
 
 
 def worker_tree(text):
+    row = ('const k = worker && (!terminal.parent || terminal.parent === worker.parent)'
+           ' ? { ...terminal, ...worker, jcodeWorker: true } : terminal;')
     if "from './worker-tree.js'" in text:
+        text = text.replace('const k = worker && !terminal.parent ? { ...terminal, ...worker, jcodeWorker: true } : terminal;', row)
         return worker_spacing(worker_spaces(text))
     text = "import { WorkerTree, workerLinks } from './worker-tree.js';\n" + text
     text = patch(text, 'this.persist = persist;', """this.persist = persist;
@@ -150,7 +153,7 @@ def worker_tree(text):
       spaces().flatMap(s => s.tabs), this.workers.sessions);
     for (const terminal of all) {
       const worker = links.get(terminal.address);
-      const k = worker && !terminal.parent ? { ...terminal, ...worker, jcodeWorker: true } : terminal;""")
+      """ + row)
     text = patch(text, 'const pic = appIcon(k.program, 14, t);',
                  'const pic = k.jcodeWorker ? null : appIcon(k.program, 14, t);')
     return worker_spacing(worker_spaces(text))

@@ -34,13 +34,7 @@ fn title(id: &str) -> String {
     format!("Workers · {name} · {suffix}")
 }
 
-fn placement(
-    list: &Value,
-    source: &str,
-    name: &str,
-    argv: Vec<String>,
-    cwd: &Path,
-) -> Result<(&'static str, Value)> {
+fn group<'a>(list: &'a Value, source: &str, name: &str) -> Result<(&'a Value, Option<&'a Value>)> {
     let space = list["spaces"]
         .as_array()
         .context("Missing Herdr spaces")?
@@ -67,6 +61,24 @@ fn placement(
             !panes.is_empty() && !panes.iter().any(|p| p["terminal"] == source),
             "Invalid worker tab"
         );
+        Ok((space, Some(tab)))
+    } else {
+        Ok((space, None))
+    }
+}
+
+fn placement(
+    list: &Value,
+    source: &str,
+    name: &str,
+    argv: Vec<String>,
+    cwd: &Path,
+) -> Result<(&'static str, Value)> {
+    let (space, tab) = group(list, source, name)?;
+    if let Some(tab) = tab {
+        let panes = tab["terminals"]
+            .as_array()
+            .context("Missing worker terminals")?;
         // Split the next unsplit leaf at this depth, alternating columns and rows.
         // Herdr lists panes in visual tree order, including the newly inserted pane.
         let depth = panes.len().ilog2();
@@ -104,13 +116,14 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
     if let Some(handle) = &worker {
         handle.set_owner(&coordinator.1);
     }
-    let address = open(env, cwd, name.clone(), argv::worker_argv(command, cwd))?;
+    let address = child::launch(env, cwd, &name, argv::worker_argv(command, cwd))?;
     if let Some(handle) = worker {
         handle.opened(env, name, address);
     }
     Ok(true)
 }
 
+mod child;
 mod cleanup;
 pub use cleanup::{WorkerPane, close_worker_panes, track_worker_pane, worker_viewer};
 
@@ -161,29 +174,31 @@ pub fn open_herdr_terminal(
     Ok(address)
 }
 
+// Opening a worker and its PTY viewer must agree on the same tab.
+static OPEN: Mutex<()> = Mutex::new(());
+
+fn app_command(env: &[(String, String)]) -> Command {
+    let mut cmd = jcode_env::command("herdr-app");
+    apply_client_terminal_env(&mut cmd, env);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd
+}
+
+fn listing(env: &[(String, String)]) -> Result<Value> {
+    let out = app_command(env).arg("ls").output()?;
+    ensure!(out.status.success(), "Cannot list Herdr App tabs");
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
 fn open(env: &[(String, String)], cwd: &Path, name: String, argv: Vec<String>) -> Result<String> {
     let src = source(env).context("Missing Herdr App source")?;
-    let cli = || {
-        let mut cmd = jcode_env::command("herdr-app");
-        apply_client_terminal_env(&mut cmd, env);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        cmd
-    };
-    // The first two concurrent requests may have different swarm admission keys.
-    static OPEN: Mutex<()> = Mutex::new(());
     let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    let listing = cli().arg("ls").output()?;
-    ensure!(listing.status.success(), "Cannot list Herdr App tabs");
-    let (action, args) = placement(
-        &serde_json::from_slice(&listing.stdout)?,
-        src,
-        &name,
-        argv,
-        cwd,
-    )?;
-    let child = cli().args(["do", action, &args.to_string()]).spawn()?;
+    let (action, args) = placement(&listing(env)?, src, &name, argv, cwd)?;
+    let child = app_command(env)
+        .args(["do", action, &args.to_string()])
+        .spawn()?;
     // Once dispatched, never start a second copy just because the reply was lost.
     let response = child
         .wait_with_output()

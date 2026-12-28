@@ -4,7 +4,9 @@
 
 在桌面端的终端中启动 `jcode`。Jcode 通过 OSC 7501 上报状态，Agents 列表据此识别会话。默认标签页跟随终端标题，手动命名的标签页保留原名。设置 `JCODE_HERDR_TITLE=0` 可关闭标题同步。用 `hc ls` 查看 Agent 和状态，用 `hc get <地址>` 查看 `title`。下文的侧栏 TOML 仅适用于 Herdr TUI。
 
-在 Herdr App 中，第一个可见的 worker 会在主会话所在的工作区新建后台标签 `Workers · 会话名 · ID 后缀`。同一主会话后续的 worker 在这个标签内分屏，先左右并排，再上下拆分。同一项目的不同主会话各用一个标签。请保留自动生成的标签名，方便 Jcode 识别并复用。显式使用无头模式时不会打开标签。
+在 Herdr App 中，第一个可见的 Worker 会在主会话所在的工作区新建后台标签 `Workers · 会话名 · ID 后缀`。Herdr 会把同一主会话的后续 Worker 横向并排放在这个标签里。同一项目的不同主会话各用一个标签。请保留自动生成的标签名，方便 Jcode 识别并复用。显式使用无头模式时不会打开标签。
+
+Jcode 通过 `hc` 将可见 Worker 注册为主会话的子终端。Worker 完成或等待操作时，Herdr 仍显示状态，但不响铃或弹窗。主会话保留原有提醒。已有 Jcode 布局可运行 `python scripts/herdr-app/install.py --update-agents` 更新侧栏，保留紧凑的 Worker 行样式。
 
 在仓库根目录运行 `python scripts/herdr-app/install.py`，将 `main` 布局复制为 `jcode`。切换到 `jcode` 使用面板，切回 `main` 恢复原布局。
 
