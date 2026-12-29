@@ -34,6 +34,12 @@ impl QuickPhraseBar {
         self.hovered.set(None);
     }
 
+    pub(crate) fn jump_hit(&self, x: u16, y: u16) -> bool {
+        self.targets.borrow().first().is_some_and(|(rect, action)| {
+            *action == Action::JumpToBottom && rect.contains((x, y).into())
+        })
+    }
+
     pub(crate) fn click(&self, x: u16, y: u16) -> Option<Action> {
         let targets = self.targets.borrow();
         let &(_, action) = targets

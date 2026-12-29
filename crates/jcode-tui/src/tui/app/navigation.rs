@@ -1310,8 +1310,54 @@ impl App {
         true
     }
 
+    fn handle_chat_scrollbar(&mut self, mouse: MouseEvent) -> bool {
+        use MouseEventKind::{Down, Drag, Up};
+        let bar = crate::tui::ui::last_layout_snapshot().and_then(|layout| layout.chat_scrollbar);
+        let hit = bar.is_some_and(|bar| bar.hit(mouse.column, mouse.row));
+        match mouse.kind {
+            Up(MouseButton::Left) if self.chat_scrollbar_grab.is_some() => {
+                self.chat_scrollbar_hovered = hit;
+                self.chat_scrollbar_grab = None;
+                return true;
+            }
+            Drag(MouseButton::Left) if self.chat_scrollbar_grab.is_some() => {}
+            Down(MouseButton::Left) if hit && mouse.modifiers.is_empty() => {}
+            _ => return false,
+        }
+        let Some((bar, thumb)) = bar.and_then(|bar| Some((bar, bar.thumb()?))) else {
+            return self.chat_scrollbar_grab.is_some();
+        };
+        self.chat_scrollbar_hovered = hit;
+        let row = usize::from(mouse.row.saturating_sub(bar.area.y));
+        if matches!(mouse.kind, Down(_)) {
+            self.mouse_scroll_queue = 0;
+            self.mouse_scroll_target = None;
+            if thumb.contains(row) {
+                self.chat_scrollbar_grab = Some(row - thumb.offset);
+                return true;
+            }
+            self.chat_scrollbar_grab = Some(thumb.height / 2);
+        }
+        let travel = usize::from(bar.area.height) - thumb.height;
+        let offset = row.saturating_sub(self.chat_scrollbar_grab.unwrap()).min(travel);
+        let max = bar.total_lines - bar.visible_height;
+        if offset == travel {
+            self.follow_chat_bottom();
+        } else {
+            self.tool_fold_pause = None;
+            self.pending_history_anchor = None;
+            self.pending_resize_anchor = None;
+            self.auto_scroll_paused = true;
+            self.scroll_offset = (offset * max).div_ceil(travel);
+        }
+        true
+    }
+
     /// Returns true if this was a scroll-only event (safe to defer redraw during streaming)
     pub(super) fn handle_mouse_event(&mut self, mouse: MouseEvent) -> bool {
+        if self.chat_scrollbar_grab.is_some() && self.handle_chat_scrollbar(mouse) {
+            return false;
+        }
         let trace_scroll = tui_mouse_scroll_trace_enabled() && is_mouse_scroll_kind(mouse.kind);
         let trace_before = trace_scroll.then(|| MouseScrollTraceState::capture(self));
         macro_rules! finish_mouse_event {
@@ -1514,6 +1560,9 @@ impl App {
             }
         }
 
+        if self.handle_chat_scrollbar(mouse) {
+            return false;
+        }
         let clicked_main_chat = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && !over_diff_pane
             && !over_diagram
@@ -1979,6 +2028,16 @@ impl App {
             self.request_full_repaint();
         }
         changed
+    }
+
+    pub(super) fn jump_to_bottom(&mut self) {
+        if self.mouse_scroll_target == Some(MouseScrollTarget::Chat) {
+            self.mouse_scroll_queue = 0;
+            self.mouse_scroll_target = None;
+        }
+        self.last_mouse_scroll = None;
+        self.follow_chat_bottom();
+        self.quick_phrases.clear_hover();
     }
 
     pub(super) fn follow_chat_bottom(&mut self) {

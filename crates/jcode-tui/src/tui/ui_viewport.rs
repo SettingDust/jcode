@@ -1273,7 +1273,7 @@ pub(super) fn draw_messages(
         scroll,
         total_lines,
         visible_height,
-        focused: false,
+        focused: app.chat_scrollbar_active(),
     });
     if let Some(scrollbar) = chat_scrollbar {
         scrollbar.render(frame);

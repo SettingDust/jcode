@@ -34,7 +34,7 @@ impl InlineView<'_> {
 }
 
 impl App {
-    pub(super) fn handle_inline_event(&mut self, event: std::io::Result<Event>) -> bool {
+    pub(in crate::tui::app) fn handle_inline_event(&mut self, event: std::io::Result<Event>) -> bool {
         match event {
             Ok(Event::Key(key)) => {
                 let key = jcode_tui_core::korean_input::normalize_key_event(key);
@@ -66,6 +66,12 @@ impl App {
             Ok(Event::Mouse(mouse)) => {
                 if matches!(mouse.kind, MouseEventKind::Moved) {
                     return self.update_mouse_hover(mouse.column, mouse.row);
+                }
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && self.quick_phrases.jump_hit(mouse.column, mouse.row)
+                {
+                    self.jump_to_bottom();
+                    return true;
                 }
                 return !self.handle_mouse_event(mouse);
             }

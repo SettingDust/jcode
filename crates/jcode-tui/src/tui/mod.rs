@@ -1240,6 +1240,9 @@ pub trait TuiState {
     }
     /// Whether to show a native terminal scrollbar for the chat viewport
     fn chat_native_scrollbar(&self) -> bool;
+    fn chat_scrollbar_active(&self) -> bool {
+        false
+    }
     /// Whether to show a native terminal scrollbar for the side panel
     fn side_panel_native_scrollbar(&self) -> bool;
     /// Interactive inline UI state (picker-like flows shown above input)

@@ -2915,12 +2915,7 @@ pub(super) fn dispatch_mouse_event(
     let text = match hit {
         QuickPhraseAction::JumpToBottom => {
             if button == MouseButton::Left {
-                if app.mouse_scroll_target == Some(super::MouseScrollTarget::Chat) {
-                    app.mouse_scroll_queue = 0;
-                    app.mouse_scroll_target = None;
-                }
-                app.last_mouse_scroll = None;
-                app.follow_chat_bottom();
+                app.jump_to_bottom();
             }
             return None;
         }

@@ -39,6 +39,14 @@ pub(crate) struct NativeScrollbar {
 }
 
 impl NativeScrollbar {
+    pub(crate) fn hit(&self, column: u16, row: u16) -> bool {
+        column == self.area.x && (self.area.y..self.area.bottom()).contains(&row)
+    }
+
+    pub(crate) fn thumb(&self) -> Option<NativeScrollbarThumb> {
+        native_scrollbar_thumb(self.area, self.scroll, self.total_lines, self.visible_height)
+    }
+
     pub(crate) fn render(&self, frame: &mut Frame) {
         render_native_scrollbar(
             frame,
@@ -68,7 +76,7 @@ impl NativeScrollbar {
             let y = self.area.y + row as u16;
             if let Some(cell) = buf.cell_mut((x, y)) {
                 let junction = matches!(cell.symbol(), "╮" | "╯" | "┐" | "┘" | "┤");
-                cell.set_symbol(if junction { "┤" } else { thumb.glyph(row) })
+                cell.set_symbol(if junction { "┤" } else { thumb.glyph(row, self.focused) })
                     .set_fg(color);
             }
         }
@@ -86,7 +94,10 @@ impl NativeScrollbarThumb {
         row >= self.offset && row < self.offset + self.height
     }
 
-    pub(crate) fn glyph(&self, row: usize) -> &'static str {
+    pub(crate) fn glyph(&self, row: usize, active: bool) -> &'static str {
+        if active {
+            return "┃";
+        }
         if self.height == 1 {
             "•"
         } else if row == self.offset {
@@ -147,7 +158,7 @@ pub(crate) fn render_native_scrollbar(
     let lines: Vec<Line> = (0..area.height as usize)
         .map(|row| {
             let (glyph, color) = if thumb.contains(row) {
-                (thumb.glyph(row), thumb_color)
+                (thumb.glyph(row, focused), thumb_color)
             } else {
                 (" ", Color::Reset)
             };

@@ -367,7 +367,10 @@ fn test_jump_to_bottom_from_quick_phrase_bar_preserves_draft() {
         .unwrap_or_else(|| panic!("missing ↓ 回到底部 after scrolling up:\n{screen}"));
     let draft_row = screen.lines().position(|line| line.contains(draft)).unwrap();
     assert!(usize::from(row) < draft_row);
-    assert!(app.quick_phrases.update_hover(column, row));
+    let normal = terminal.backend().buffer()[(column, row)].bg;
+    assert!(app.update_mouse_hover(column + 4, row));
+    render_and_snap(&app, &mut terminal);
+    assert_ne!(terminal.backend().buffer()[(column, row)].bg, normal);
 
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -382,6 +385,11 @@ fn test_jump_to_bottom_from_quick_phrase_bar_preserves_draft() {
     assert_eq!(app.input, draft);
     assert_eq!(app.cursor_pos, 5);
     assert_eq!(button(terminal.backend().buffer()), None);
+
+    app.handle_mouse_event(wheel);
+    render_and_snap(&app, &mut terminal);
+    assert!(app.handle_inline_event(Ok(crossterm::event::Event::Mouse(click))));
+    assert!(!app.auto_scroll_paused);
 }
 
 #[test]

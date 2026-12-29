@@ -1398,6 +1398,7 @@ pub(crate) use frame_metrics::{
 
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutSnapshot {
+    pub(crate) chat_scrollbar: Option<NativeScrollbar>,
     pub messages_area: Rect,
     pub diagram_area: Option<Rect>,
     pub diff_pane_area: Option<Rect>,
@@ -1429,6 +1430,16 @@ pub fn record_layout_snapshot(
     diff_pane_area: Option<Rect>,
     input_area: Option<Rect>,
 ) {
+    record_chat_layout(messages_area, diagram_area, diff_pane_area, input_area, None);
+}
+
+pub(crate) fn record_chat_layout(
+    messages_area: Rect,
+    diagram_area: Option<Rect>,
+    diff_pane_area: Option<Rect>,
+    input_area: Option<Rect>,
+    chat_scrollbar: Option<NativeScrollbar>,
+) {
     if secondary_render_active() {
         return;
     }
@@ -1436,6 +1447,7 @@ pub fn record_layout_snapshot(
     {
         TEST_LAST_LAYOUT.with(|snapshot| {
             *snapshot.borrow_mut() = Some(LayoutSnapshot {
+                chat_scrollbar,
                 messages_area,
                 diagram_area,
                 diff_pane_area,
@@ -1448,6 +1460,7 @@ pub fn record_layout_snapshot(
     {
         if let Ok(mut snapshot) = last_layout_state().lock() {
             *snapshot = Some(LayoutSnapshot {
+                chat_scrollbar,
                 messages_area,
                 diagram_area,
                 diff_pane_area,
@@ -3348,12 +3361,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         capture.layout.messages_area = Some(messages_area.into());
         capture.layout.diagram_area = diagram_area.map(|r| r.into());
     }
-    record_layout_snapshot(
-        messages_area,
-        diagram_area,
-        diff_pane_area,
-        Some(input_area),
-    );
+
 
     let mut chat_scrollbar: Option<NativeScrollbar> = None;
     let margins = if onboarding_welcome {
@@ -3410,6 +3418,13 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         margins
     };
 
+    record_chat_layout(
+        messages_area,
+        diagram_area,
+        diff_pane_area,
+        Some(input_area),
+        chat_scrollbar,
+    );
     crate::tui::reset_pinned_diagram_debug_snapshot();
     // Render pinned diagram if we have one
     if let (Some(diagram_info), Some(area)) = (&pinned_diagram, diagram_area) {

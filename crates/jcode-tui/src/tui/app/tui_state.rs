@@ -2183,6 +2183,10 @@ impl crate::tui::TuiState for App {
                 .saturating_add(1)
         })
     }
+    fn chat_scrollbar_active(&self) -> bool {
+        self.chat_scrollbar_hovered || self.chat_scrollbar_grab.is_some()
+    }
+
     fn chat_native_scrollbar(&self) -> bool {
         self.chat_native_scrollbar
     }

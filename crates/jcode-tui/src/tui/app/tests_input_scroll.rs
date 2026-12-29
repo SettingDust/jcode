@@ -377,3 +377,43 @@ fn test_remote_cmd_enter_queues_while_processing() {
     assert_eq!(app.queued_messages().len(), 1);
     assert_eq!(app.queued_messages()[0], "hi");
 }
+
+#[test]
+fn chat_scrollbar_grabs_only_its_column_and_follows_at_bottom() {
+    use crate::tui::ui::{NativeScrollbar, record_chat_layout};
+    use crossterm::event::{MouseButton::Left, MouseEvent, MouseEventKind::*};
+    use ratatui::layout::Rect;
+
+    let mut app = create_test_app();
+    let bar = NativeScrollbar {
+        area: Rect::new(35, 4, 1, 10),
+        scroll: 0,
+        total_lines: 50,
+        visible_height: 10,
+        focused: false,
+    };
+    record_chat_layout(Rect::new(6, 4, 30, 10), None, None, None, Some(bar));
+    let mouse = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.update_mouse_hover(34, 5);
+    assert!(!app.chat_scrollbar_hovered);
+    assert!(app.update_mouse_hover(35, 5));
+    app.handle_mouse_event(mouse(Down(Left), 35, 5));
+    assert_eq!(app.chat_scrollbar_grab, Some(1));
+    app.handle_mouse_event(mouse(Drag(Left), 12, 9));
+    assert_eq!(app.scroll_offset, 20);
+    assert!(app.auto_scroll_paused);
+    app.handle_mouse_event(mouse(Drag(Left), 12, 13));
+    assert!(!app.auto_scroll_paused);
+    app.handle_mouse_event(mouse(Up(Left), 12, 13));
+    assert_eq!(app.chat_scrollbar_grab, None);
+    app.handle_mouse_event(mouse(Down(Left), 35, 9));
+    assert_eq!(app.scroll_offset, 20);
+    app.set_client_focused(false);
+    assert_eq!(app.chat_scrollbar_grab, None);
+    assert!(!app.chat_scrollbar_hovered);
+}

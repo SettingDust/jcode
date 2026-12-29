@@ -54,3 +54,34 @@ fn tree_command_help_and_completion_preserve_aliases() {
     assert_eq!(app.get_suggestions_for("/rewind un")[0].0, "/rewind undo");
     assert!(app.get_suggestions_for("/tree 0").is_empty());
 }
+
+#[test]
+fn tree_history_replaces_loaded_chat_even_at_root() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.remote_session_id = Some("ses_tree".into());
+    remote.set_session_id("ses_tree".into());
+    remote.mark_history_loaded();
+    app.push_display_message(DisplayMessage::user("discarded".to_string()));
+    app.tree.replacing = true;
+    app.tree.pending = Some(2);
+    app.handle_server_event(delta_history_event("ses_tree", vec![], None), &mut remote);
+    assert!(app.display_messages().iter().any(|m| m.content == "discarded"));
+
+    app.tree.pending = Some(1);
+    let kept = crate::protocol::HistoryMessage {
+        response_stats: None,
+        role: "assistant".into(),
+        content: "kept".into(),
+        tool_calls: None,
+        tool_data: None,
+    };
+    app.handle_server_event(delta_history_event("ses_tree", vec![kept], None), &mut remote);
+    assert_eq!(app.display_messages().len(), 1);
+    assert_eq!(app.display_messages()[0].content, "kept");
+    app.handle_server_event(delta_history_event("ses_tree", vec![], None), &mut remote);
+    assert!(app.display_messages().is_empty());
+}

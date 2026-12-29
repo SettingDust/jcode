@@ -141,11 +141,16 @@ impl App {
     }
 
     pub(super) fn update_mouse_hover(&mut self, column: u16, row: u16) -> bool {
+        let hovered = crate::tui::ui::last_layout_snapshot()
+            .and_then(|layout| layout.chat_scrollbar)
+            .is_some_and(|bar| bar.hit(column, row));
+        let scrollbar_changed = self.chat_scrollbar_hovered != hovered;
+        self.chat_scrollbar_hovered = hovered;
         let phrase_changed = self.quick_phrases.update_hover(column, row);
         let target = crate::tui::ui::tool_fold_target(column, row)
             .map(|(index, group)| (index, group, crate::tui::ui::tool_fold_child(column, row)));
         if self.hovered_tool_fold == target {
-            return phrase_changed;
+            return phrase_changed || scrollbar_changed;
         }
         self.hovered_tool_fold = target;
         true
@@ -159,6 +164,8 @@ impl App {
     /// each tab switch, which makes focus changes visibly lag on large terminals.
     pub(super) fn set_client_focused(&mut self, focused: bool) -> bool {
         if !focused {
+            self.chat_scrollbar_grab = None;
+            self.chat_scrollbar_hovered = false;
             self.quick_phrases.clear_hover();
             self.hovered_tool_fold = None;
         }

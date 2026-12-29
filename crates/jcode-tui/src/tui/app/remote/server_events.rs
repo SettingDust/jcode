@@ -1465,6 +1465,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::History {
+            id,
             mut messages,
             messages_base_count,
             images_unchanged,
@@ -1930,7 +1931,11 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
-            if !session_changed && (app.pending_remote_rewind_notice.is_some() || app.tree.replacing) {
+            // A tree mutation sends full History before its command result. Catalog
+            // refreshes can interleave, so only accept the matching request.
+            let tree_history = app.tree.replacing && app.tree.pending == Some(id);
+            let rewinding = app.pending_remote_rewind_notice.is_some() || tree_history;
+            if !session_changed && rewinding {
                 // Rewinding within the same session discards the old prompt
                 // and pending request just as surely as a session switch.
                 app.reset_session_usage();
@@ -1939,7 +1944,7 @@ fn handle_server_event_inner(
             app.apply_history_usage(
                 token_usage_totals,
                 total_tokens,
-                session_changed || app.pending_remote_rewind_notice.is_some() || app.tree.replacing,
+                session_changed || rewinding,
                 messages.iter().any(|m| m.role == "assistant"),
             );
             if let Some(totals) = token_usage_totals {
@@ -1989,7 +1994,8 @@ fn handle_server_event_inner(
                 }
             }
 
-            let should_apply_history_payload = session_changed || !remote.has_loaded_history();
+            let should_apply_history_payload =
+                session_changed || tree_history || !remote.has_loaded_history();
             if should_apply_history_payload {
                 let activity = if app.remote_turn_fence.scoped() {
                     app.remote_turn_fence.active.as_ref().map(|_| {
@@ -2051,6 +2057,7 @@ fn handle_server_event_inner(
                 // recovery watchdog so it doesn't re-request on a later tick.
                 app.clear_remote_history_wait();
                 if !crate::tui::is_ssh_remote()
+                    && !rewinding
                     && messages.is_empty()
                     && !session_changed
                     && !app.display_messages().is_empty()
@@ -2063,6 +2070,7 @@ fn handle_server_event_inner(
                     let last_applied =
                         last_applied_history_fingerprint(&app.remote_client_instance_id);
                     if !crate::tui::is_ssh_remote()
+                        && !rewinding
                         && should_skip_identical_history_payload(
                             session_changed,
                             app.display_messages().is_empty(),
@@ -2126,9 +2134,7 @@ fn handle_server_event_inner(
                             // chunks. The server rejects rewinds while a turn
                             // is processing, so streaming state present at this
                             // point is stale by construction.
-                            if app.pending_remote_rewind_notice.is_some() || app.tree.replacing
-                                || crate::tui::is_ssh_remote()
-                            {
+                            if rewinding || crate::tui::is_ssh_remote() {
                                 app.stream_buffer.clear();
                                 app.clear_streaming_render_state();
                                 app.streaming_tool_calls.clear();

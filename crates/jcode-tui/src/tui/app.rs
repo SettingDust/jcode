@@ -1918,6 +1918,8 @@ pub struct App {
     /// without the clear-then-repaint flicker around kitty image placeholders
     /// (issue #404).
     force_full_repaint: bool,
+    chat_scrollbar_hovered: bool,
+    chat_scrollbar_grab: Option<usize>,
     hovered_tool_fold: Option<(usize, bool, Option<usize>)>,
     tool_fold_pause: Option<(usize, usize)>,
     /// Last mouse scroll event timestamp (for trackpad velocity detection)
