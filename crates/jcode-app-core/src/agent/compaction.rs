@@ -47,6 +47,9 @@ impl Agent {
     }
 
     pub(super) fn note_compaction_applied(&mut self) {
+        if !self.inline_output_tap {
+            crate::timeline_feed::progress::schedule(&self.session, None);
+        }
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
         self.locked_tools = None;

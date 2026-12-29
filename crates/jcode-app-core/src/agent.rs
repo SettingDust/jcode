@@ -856,12 +856,8 @@ impl Agent {
                 Some(manager.token_estimate_with(self.session.provider_messages()) as u64);
         }
 
-        self.cache_tracker.reset();
-        self.kv_cache_monitor.reset();
-        self.locked_tools = None;
+        self.note_compaction_applied();
         self.mcp_late_register_resolved = false;
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
         self.session.save()?;
         crate::runtime_memory_log::emit_event(
             crate::runtime_memory_log::RuntimeMemoryLogEvent::new(

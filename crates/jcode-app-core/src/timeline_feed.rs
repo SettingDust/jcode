@@ -1,5 +1,6 @@
 //! Public session activity. Clients read immutable snapshots, never tool transcripts.
 mod legacy;
+pub(crate) mod progress;
 mod projection;
 use crate::{
     storage,
@@ -965,7 +966,10 @@ impl Feed {
         }
         self.revision += 1;
         node.seq = self.revision;
-        node.at = chrono::Utc::now().timestamp();
+        // Backfilled records carry publication time. Live updates get a new time.
+        if change != Change::Create || node.at == 0 {
+            node.at = chrono::Utc::now().timestamp();
+        }
         if node.id.is_empty() {
             node.id = format!("n{}", self.revision)
         }
@@ -1162,6 +1166,9 @@ pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem
     read(&path(session)?)?.apply(input, Some((plan, items)))
 }
 fn update(p: &Path, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Result<()> {
+    mutate(p, |feed| feed.apply(input, plan)).map(|_| ())
+}
+fn mutate(p: &Path, apply: impl FnOnce(&mut Feed) -> Result<()>) -> Result<bool> {
     storage::ensure_dir(p.parent().unwrap())?;
     let guard = File::options()
         .read(true)
@@ -1172,11 +1179,11 @@ fn update(p: &Path, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Re
     guard.lock()?;
     let mut feed = read(p)?;
     let old = feed.revision;
-    feed.apply(input, plan)?;
+    apply(&mut feed)?;
     if feed.revision != old {
         storage::write_json_secret(p, &feed)?
     }
-    Ok(())
+    Ok(feed.revision != old)
 }
 // Mirrored worker saves bypass the agent tool. Read under the writer lock
 // so a delayed notification cannot undo a later save.

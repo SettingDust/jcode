@@ -11,6 +11,15 @@ struct CompactionCacheProvider {
 
 #[async_trait]
 impl Provider for CompactionCacheProvider {
+    async fn complete_simple_with_usage(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+        // Adaptive compaction validates a structured digest before publishing the event.
+        Ok((r#"{"summary":{"p1":"history","p2":"history","p3":"history","p4":"history"},"importance":50,"facts":[],"constraints":[],"decisions":[],"openTasks":[],"events":[],"userObservations":[]}"#.into(), Default::default()))
+    }
+
     async fn complete(
         &self,
         _: &[Message],
@@ -76,9 +85,12 @@ async fn compaction_poll_applies_a_finished_task_with_its_new_tail() {
     });
     let mut agent = Agent::new(provider.clone(), Registry::empty());
     agent.session.use_external_store();
+    agent.session.is_debug = false;
+    crate::timeline_reports::save_model(agent.session_id(), "local").unwrap();
     for _ in 0..96 {
         agent.add_message(Role::User, Message::user("history").content);
     }
+    let before = agent.session.provider_messages().len();
     let compaction = agent.registry.compaction();
     {
         let mut manager = compaction.try_write().unwrap();
@@ -89,6 +101,10 @@ async fn compaction_poll_applies_a_finished_task_with_its_new_tail() {
             .unwrap();
     }
     agent.add_message(Role::User, Message::user("after cutoff").content);
+    agent.add_message(
+        Role::Assistant,
+        Message::assistant_text("已确认压缩后保留新增消息。").content,
+    );
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(event) = agent.poll_compaction_completion_event() {
@@ -99,14 +115,29 @@ async fn compaction_poll_applies_a_finished_task_with_its_new_tail() {
     })
     .await
     .unwrap();
+    let state = agent.session.compaction.as_ref().unwrap();
+    assert!(state.summary_text.contains("history"));
+    assert_eq!(
+        state.compacted_count,
+        before - crate::config::config().compaction.keep_recent_turns
+    );
     assert_eq!(
         event.active_messages,
-        Some(crate::compaction::RECENT_TURNS_TO_KEEP + 1)
+        Some(before + 2 - state.compacted_count)
     );
-    assert_eq!(
-        agent.session.compaction.as_ref().unwrap().summary_text,
-        "answer"
-    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let feed = crate::timeline_feed::load(agent.session_id()).unwrap();
+            if !feed.nodes.is_empty() {
+                assert_eq!(feed.nodes.len(), 1);
+                assert_eq!(feed.nodes[0].title, "已确认压缩后保留新增消息。");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(agent.poll_compaction_completion_event().is_none());
 }
 

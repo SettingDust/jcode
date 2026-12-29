@@ -52,7 +52,7 @@ impl Agent {
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
         let result = self.run_turn_observed(&lease, print_output, None).await;
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.finish_public_turn(&result, turn_started_at, start_message_index);
         result
     }
 
@@ -246,7 +246,7 @@ impl Agent {
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
         let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.finish_public_turn(&result, turn_started_at, start_message_index);
         result
     }
 
@@ -271,7 +271,7 @@ impl Agent {
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("failover");
         let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
-        self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
+        self.finish_public_turn(&result, turn_started_at, start_message_index);
         result
     }
 
@@ -417,14 +417,15 @@ impl Agent {
         crate::hooks::dispatch_observer(event);
     }
 
-    /// Fire the `turn_end` observer hook with turn outcome metadata.
-    /// No-op (without building the payload) when the hook is not configured.
-    fn fire_turn_end_hook<T>(
+    fn finish_public_turn<T>(
         &self,
         result: &Result<T>,
         started_at: Instant,
         start_message_index: usize,
     ) {
+        if result.is_ok() && !self.inline_output_tap {
+            crate::timeline_feed::progress::schedule(&self.session, Some(start_message_index));
+        }
         if !crate::hooks::hook_configured("turn_end") {
             return;
         }

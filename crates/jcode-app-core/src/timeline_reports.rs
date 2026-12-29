@@ -204,6 +204,16 @@ async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String, S
 
 impl State {
     async fn advance(&mut self, now: i64, material: &str, model: &str) -> Result<bool> {
+        self.advance_with_source(now, material, model, None).await
+    }
+
+    async fn advance_with_source(
+        &mut self,
+        now: i64,
+        material: &str,
+        model: &str,
+        source: Option<String>,
+    ) -> Result<bool> {
         ensure!(
             (0..=i64::MAX - 14400).contains(&now),
             "invalid timeline timestamp"
@@ -267,6 +277,11 @@ impl State {
         }
         let leaf = &mut self.pending[0];
         leaf.append(material);
+        if let Some(key) = source {
+            if !leaf.sources.contains(&key) {
+                leaf.sources.push(key);
+            }
+        }
         self.last_sample = Some((now, signature));
         Ok(true)
     }
@@ -334,14 +349,8 @@ impl State {
                 .filter(|x| !x.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            self.advance(n.at, &text, model).await?;
-            let leaf = &mut self.pending[0];
-            if !leaf.input.is_empty()
-                && n.at >= leaf.start
-                && !leaf.sources.contains(&n.source_key())
-            {
-                leaf.sources.push(n.source_key());
-            }
+            self.advance_with_source(n.at, &text, model, Some(n.source_key()))
+                .await?;
             self.through = n.seq;
             changed = true;
         }
@@ -515,6 +524,40 @@ mod tests {
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.history[0].node_ids, ["n1@1"]);
         assert_eq!(state.history[0].summary.progress, ["验证通过"]);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn late_and_duplicate_nodes_only_advance_the_cursor() -> Result<()> {
+        let mut state = State::default();
+        let mut feed = crate::timeline_feed::Feed::default();
+        let node = |seq, at, title: &str| crate::timeline_feed::Node {
+            id: format!("n{seq}"),
+            seq,
+            at,
+            title: title.into(),
+            ..Default::default()
+        };
+        feed.nodes
+            .extend([node(1, 20, "first"), node(2, 980, "current")]);
+        state.ingest(&feed, 980, "").await?;
+        let closed = serde_json::to_string(&state.history)?;
+        feed.nodes.extend([
+            node(3, 800, "closed window"),
+            node(4, 950, "late"),
+            node(5, 980, "current"),
+        ]);
+        assert!(state.ingest(&feed, 990, "").await?);
+        assert_eq!(state.through, 5);
+        assert!(!state.ingest(&feed, 990, "").await?);
+        assert_eq!(serde_json::to_string(&state.history)?, closed);
+        assert_eq!(state.pending[0].input, "current");
+        assert_eq!(state.pending[0].sources, ["n2@2"]);
+
+        feed.nodes.push(node(6, 980, "distinct"));
+        state.ingest(&feed, 1820, "").await?;
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.history[0].node_ids, ["n1@1"]);
+        assert_eq!(state.history[1].node_ids, ["n2@2", "n6@6"]);
         Ok(())
     }
     #[tokio::test]
