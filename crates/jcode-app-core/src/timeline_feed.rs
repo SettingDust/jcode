@@ -883,7 +883,10 @@ impl Feed {
         self.write_node(node, Change::Auto)
             .expect("automatic event has no identity preconditions");
     }
-    fn write_node(&mut self, mut node: Node, change: Change) -> Result<()> {
+    fn write_node(&mut self, node: Node, change: Change) -> Result<()> {
+        self.write_node_at(node, change, chrono::Utc::now().timestamp())
+    }
+    fn write_node_at(&mut self, mut node: Node, change: Change, published: i64) -> Result<()> {
         node.objective_id = self.current.clone();
         if let Some(index) = self.nodes.iter().position(|n| {
             n.objective_id == self.current
@@ -966,10 +969,7 @@ impl Feed {
         }
         self.revision += 1;
         node.seq = self.revision;
-        // Backfilled records carry publication time. Live updates get a new time.
-        if change != Change::Create || node.at == 0 {
-            node.at = chrono::Utc::now().timestamp();
-        }
+        node.at = published;
         if node.id.is_empty() {
             node.id = format!("n{}", self.revision)
         }

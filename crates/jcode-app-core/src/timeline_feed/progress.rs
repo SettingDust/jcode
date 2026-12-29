@@ -67,60 +67,65 @@ fn canonical(s: &str) -> String {
         .join(" ")
 }
 
-fn local_kind(text: &str) -> Option<&'static str> {
-    let text = text.trim_start_matches(['-', ' ', '*']).to_lowercase();
-    if text.contains(['?', '？']) || text.contains("如果") || text.contains("预计") {
-        return None;
-    }
-    for (kind, markers) in [
-        (
-            "verification",
-            &[
-                "已验证",
-                "已复现",
-                "复测通过",
-                "复测失败",
-                "测试通过",
-                "测试失败",
-                "验证通过",
-                "验证失败",
-                "tests passed",
-                "tests failed",
-                "verified that ",
-            ][..],
-        ),
-        (
-            "decision",
-            &["已决定", "已改用", "决定采用", "we decided to "][..],
-        ),
-        (
-            "discovery",
-            &["已确认", "已定位", "查明了", "我发现", "i found that "][..],
-        ),
-        (
-            "progress",
-            &[
-                "已修复",
-                "已完成",
-                "已提交",
-                "我已修复",
-                "我已完成",
-                "fixed ",
-                "implemented ",
-            ][..],
-        ),
-    ] {
-        if markers.iter().any(|prefix| text.starts_with(prefix)) {
-            return Some(kind);
-        }
-    }
-    None
+mod local;
+use local::local_kind;
+
+// Only an explicit, complete check name can connect two standalone verdicts.
+// A shared tool, timestamp, number of tests or task label is not an identity.
+fn check_verdict(text: &str) -> Option<(&str, bool)> {
+    let line = text.trim_end_matches(['。', '.', '！', '!']);
+    let (name, passed) = [
+        ("复测通过", true),
+        ("测试通过", true),
+        ("测试失败", false),
+        ("复测失败", false),
+        (" tests passed", true),
+        (" tests failed", false),
+    ]
+    .into_iter()
+    .find_map(|(suffix, passed)| line.strip_suffix(suffix).map(|name| (name.trim(), passed)))?;
+    let key = name.strip_prefix('`')?.strip_suffix('`')?;
+    (key.len() >= 5
+        && key.contains([':', '_', '/', '.'])
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_:-./".contains(c)))
+    .then_some((key, passed))
+}
+
+fn prior_check<'a>(feed: &'a Feed, text: &str) -> Option<(&'a Node, bool)> {
+    let (name, passed) = check_verdict(text)?;
+    let mut hits = feed
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.objective_id == feed.current
+                && n.source.starts_with("message:")
+                && n.work_id.starts_with("public:")
+                && n.kind == "verification"
+        })
+        .filter_map(|n| {
+            let (key, old) = check_verdict(&n.title)?;
+            (key == name).then_some((n, old == passed))
+        });
+    let hit = hits.next()?;
+    hits.next().is_none().then_some(hit)
+}
+
+fn revision_ids(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|id| {
+            (7..=40).contains(&id.len())
+                && id.bytes().all(|c| c.is_ascii_hexdigit())
+                && id.bytes().any(|c| c.is_ascii_alphabetic())
+        })
 }
 
 #[derive(Default)]
 struct Known {
     sources: HashSet<String>,
     texts: HashSet<String>,
+    revisions: HashSet<String>,
     other_end: i64,
 }
 impl Known {
@@ -139,6 +144,13 @@ impl Known {
                 seen.other_end = seen.other_end.max(n.at);
                 continue;
             }
+            if !n.evidence.is_empty() || n.title.contains("提交") {
+                seen.revisions.extend(
+                    revision_ids(&n.evidence)
+                        .chain(revision_ids(&n.title))
+                        .map(str::to_owned),
+                );
+            }
             for field in [&n.title, &n.detail, &n.verification, &n.evidence] {
                 if !field.is_empty() {
                     seen.texts.insert(canonical(field));
@@ -147,10 +159,31 @@ impl Known {
         }
         seen
     }
+    fn repeated_delivery(&self, text: &str) -> bool {
+        if !text.contains("提交")
+            || [
+                "失败",
+                "撤销",
+                "回退",
+                "回滚",
+                "未提交",
+                "已部署",
+                "已推送",
+                "阻塞",
+            ]
+            .iter()
+            .any(|x| text.contains(x))
+        {
+            return false;
+        }
+        let mut ids = revision_ids(text);
+        ids.next().is_some_and(|id| self.revisions.contains(id)) && ids.next().is_none()
+    }
     fn missing(&mut self, p: &Passage) -> bool {
         p.at > self.other_end
             && self.sources.insert(p.source.clone())
-            && self.texts.insert(canonical(&p.text))
+            && !self.repeated_delivery(&p.text)
+            && (check_verdict(&p.text).is_some() || self.texts.insert(canonical(&p.text)))
     }
 }
 
@@ -200,20 +233,76 @@ fn commit(
             if feed.current.is_empty() {
                 feed.apply(&Input::default(), None)?;
             }
-            feed.write_node(
+            let mut work_id = format!("public:{}", p.source);
+            let mut change = Change::Create;
+            if kind == "verification"
+                && let Some((previous, unchanged)) = prior_check(feed, &p.text)
+            {
+                if unchanged || previous.at >= p.at {
+                    continue;
+                }
+                work_id.clone_from(&previous.work_id);
+                change = Change::Update;
+            }
+            feed.write_node_at(
                 Node {
                     kind: kind.clone(),
                     title: p.text,
-                    at: p.at,
-                    work_id: format!("public:{}", p.source),
+                    work_id,
                     source: p.source,
                     ..Default::default()
                 },
-                Change::Create,
+                change,
+                p.at,
             )?;
         }
         Ok(())
     })
+}
+
+// Prefer concrete faults and decisions over routine status recaps. Retain chronology
+// at commit time, even when a more important item was selected first.
+fn local_picks(batch: &[Passage], feed: &Feed) -> Vec<(usize, String)> {
+    // Count earlier selections too. Otherwise removing the chosen paragraph
+    // before selection promotes a different paragraph on every replay.
+    let mut progress_blocks: HashSet<_> = feed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "progress" && n.source.starts_with("message:"))
+        .filter_map(|n| n.source.rsplit_once(':').map(|(block, _)| block))
+        .collect();
+    let mut picks: Vec<_> = batch
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, p)| {
+            let kind = local_kind(&p.text)?;
+            if kind == "progress"
+                && let Some((block, _)) = p.source.rsplit_once(':')
+                && !progress_blocks.insert(block)
+            {
+                return None;
+            }
+            Some((i, kind.to_owned()))
+        })
+        .collect();
+    picks.sort_by_key(|(i, kind)| {
+        let text = &batch[*i].text;
+        if check_verdict(text).is_some()
+            || ["失败", "超时", "复现", "复测", "复拍", "暴露", "failed"]
+                .iter()
+                .any(|x| text.contains(x))
+        {
+            0
+        } else if matches!(kind.as_str(), "discovery" | "decision") {
+            1
+        } else if kind == "verification" {
+            2
+        } else {
+            3
+        }
+    });
+    picks
 }
 
 async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
@@ -226,7 +315,34 @@ async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
     })
     .await??;
     let mut known = Known::new(&feed);
-    batch.retain(|p| known.missing(p));
+    // A final response can repeat a recorded commit in a different paragraph.
+    // Suppress its generic completion headline, never its discoveries or failures.
+    let delivered: HashSet<_> = batch
+        .iter()
+        .filter(|p| known.repeated_delivery(&p.text))
+        .filter_map(|p| p.source.rsplit_once(':').map(|(block, _)| block.to_owned()))
+        .collect();
+    // Replaying a full batch must not promote the next five previously skipped items.
+    let remaining = 5usize.saturating_sub(
+        batch
+            .iter()
+            .filter(|p| known.sources.contains(&p.source))
+            .count(),
+    );
+    if remaining == 0 {
+        return Ok(());
+    }
+    batch.retain(|p| {
+        let headline = p
+            .source
+            .rsplit_once(':')
+            .is_some_and(|(block, index)| index == "0" && delivered.contains(block))
+            && (p.text.contains("已完成") || p.text.contains("已经完成"))
+            && !p.text.contains("失败")
+            && !p.text.contains("超时")
+            && !p.text.contains("阻塞");
+        !headline && known.missing(p)
+    });
     if batch.is_empty() {
         return Ok(());
     }
@@ -239,17 +355,12 @@ async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
     } else {
         model
     };
-    let picks = if model.is_empty() || model == "local" {
-        batch
-            .iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(i, p)| local_kind(&p.text).map(|kind| (i, kind.to_owned())))
-            .take(5)
-            .collect()
+    let mut picks: Vec<(usize, String)> = if model.is_empty() || model == "local" {
+        local_picks(&batch, &feed)
     } else {
         crate::timeline_model::select_progress(&model, &material(&feed, &batch)).await?
     };
+    picks.truncate(remaining);
     if picks.is_empty() {
         return Ok(());
     }
@@ -401,6 +512,84 @@ mod tests {
         assert!(!input.contains("内部摘要") && !input.contains("工具私有内容"));
         assert_eq!(local_kind(&batch[0].text), Some("verification"));
         assert_eq!(local_kind("我会继续等待构建。"), None);
+    }
+    #[tokio::test]
+    async fn replay_over_the_limit_does_not_keep_adding_older_results() -> Result<()> {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let id = "timeline-public-batch";
+        crate::timeline_reports::save_model(id, "local")?;
+        let mut messages = vec![message("bug", "首轮测试失败。", 10)];
+        for i in 1..=8 {
+            messages.push(message(
+                &format!("m{i}"),
+                &format!("已完成第 {i} 个改动。"),
+                10 + i,
+            ));
+        }
+        recover(id.into(), passages(&messages, "")).await?;
+        let before = load(id)?;
+        assert_eq!(before.nodes.len(), 5);
+        assert_eq!(before.nodes[0].title, "首轮测试失败。");
+        recover(id.into(), passages(&messages, "")).await?;
+        assert_eq!(load(id)?.revision, before.revision);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn repeated_multi_paragraph_reply_does_not_promote_siblings() -> Result<()> {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let id = "timeline-public-paragraphs";
+        crate::timeline_reports::save_model(id, "local")?;
+        let messages = [message(
+            "multi",
+            "终端已接入共享投影。\n\n两端均已接入三档阅读。",
+            10,
+        )];
+        for _ in 0..2 {
+            recover(id.into(), passages(&messages, "")).await?;
+            assert_eq!(load(id)?.nodes.len(), 1);
+        }
+        Ok(())
+    }
+    #[test]
+    fn same_commit_does_not_hide_a_rollback_or_later_failure() {
+        let known = Known {
+            revisions: HashSet::from(["afe123456".into()]),
+            ..Default::default()
+        };
+        assert!(known.repeated_delivery("已完成修复，本地提交 `afe123456`。"));
+        for text in [
+            "已回滚提交 afe123456。",
+            "提交 afe123456 后测试失败。",
+            "已提交 afe123456 和 bfe123456。",
+            "已提交 afe123457。",
+        ] {
+            assert!(!known.repeated_delivery(text));
+        }
+    }
+    #[test]
+    fn explicit_check_recovery_preserves_failure_and_rejects_late_verdict() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events.json");
+        let write = |id: &str, text: &str, at| {
+            let batch = passages(&[message(id, text, at)], "");
+            let kind = local_kind(text).unwrap();
+            commit(&path, &read(&path)?.current, batch, vec![(0, kind.into())])
+        };
+        assert!(write("a", "`layout::minutes` 测试失败。", 10)?);
+        assert!(write("b", "`layout::minutes` 复测通过。", 20)?);
+        assert!(!write("c", "`layout::minutes` 测试失败。", 15)?);
+        assert!(!write("d", "`layout::minutes` 测试通过。", 21)?);
+        let feed = read(&path)?;
+        assert_eq!(feed.nodes.len(), 1);
+        let node = &feed.nodes[0];
+        assert_eq!(node.at, 20);
+        assert_eq!(node.history[0].at, 10);
+        assert_eq!(node.history[0].source, "message:a:0:0");
+        assert_eq!(node.source, "message:b:0:0");
+        assert!(write("e", "`layout::minutes` 测试失败。", 30)?);
+        assert!(write("f", "`layout::hours` 测试通过。", 31)?);
+        assert_eq!(read(&path)?.nodes.len(), 2);
+        Ok(())
     }
     #[test]
     fn replay_is_idempotent_and_preserves_original_time() -> Result<()> {
