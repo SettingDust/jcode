@@ -127,7 +127,7 @@ fn kitty_is_tmux() -> bool {
         || jcode_env::var("TERM_PROGRAM").is_ok_and(|term_program| term_program == "tmux")
 }
 
-fn kitty_transmit_payload(bytes: &[u8], id: u32, format: &str) -> String {
+fn kitty_transmit_payload(bytes: &[u8], id: u32, format: &str, cells: (u16, u16)) -> String {
     use std::fmt::Write as _;
 
     let (start, escape, end) = Parser::escape_tmux(kitty_is_tmux());
@@ -148,12 +148,17 @@ fn kitty_transmit_payload(bytes: &[u8], id: u32, format: &str) -> String {
         match i {
             0 => {
                 let more = if chunk_count > 1 { 1 } else { 0 };
-                let action = if runtime::use_classic_kitty() {
-                    "a=t"
+                let _ = write!(data, "_Gq=2,i={id},");
+                if runtime::use_classic_kitty() {
+                    data.push_str("a=t");
                 } else {
-                    "a=T,U=1"
-                };
-                let _ = write!(data, "_Gq=2,i={id},{action},{format},t=d,m={more};");
+                    // The terminal's pixel size per cell can differ from our estimate.
+                    // Map the whole image to the same grid the placeholders address,
+                    // even when a scrolled viewport only paints part of that grid.
+                    let (cols, rows) = cells;
+                    let _ = write!(data, "a=T,U=1,c={cols},r={rows}");
+                }
+                let _ = write!(data, ",{format},t=d,m={more};");
             }
             n if n + 1 == chunk_count => {
                 data.push_str("_Gq=2,m=0;");
@@ -194,7 +199,7 @@ pub(super) fn take_kitty_delete_payloads() -> String {
     payloads
 }
 
-fn kitty_transmit_virtual(img: &DynamicImage, id: u32) -> String {
+fn kitty_transmit_virtual(img: &DynamicImage, id: u32, cells: (u16, u16)) -> String {
     // Kitty accepts PNG payloads directly (`f=100`). Mermaid and generated
     // images compress especially well, while the previous raw RGBA upload sent
     // width*height*4 bytes plus base64 overhead. A 780x585 sequence diagram was
@@ -202,20 +207,24 @@ fn kitty_transmit_virtual(img: &DynamicImage, id: u32) -> String {
     // exceed 20 MiB and block the terminal flush for several seconds.
     let mut png = std::io::Cursor::new(Vec::new());
     if img.write_to(&mut png, image::ImageFormat::Png).is_ok() {
-        return kitty_transmit_payload(png.get_ref(), id, "f=100");
+        return kitty_transmit_payload(png.get_ref(), id, "f=100", cells);
     }
 
     // Encoding should only fail for an unsupported in-memory image shape. Keep
     // the raw path as a defense-in-depth fallback rather than dropping the image.
     let (w, h) = (img.width(), img.height());
     let rgba = img.to_rgba8();
-    kitty_transmit_payload(rgba.as_raw(), id, &format!("f=32,s={w},v={h}"))
+    kitty_transmit_payload(rgba.as_raw(), id, &format!("f=32,s={w},v={h}"), cells)
 }
 
 /// Reuse an already-compressed PNG when the transmitted pixels are byte-for-byte
 /// the on-disk source. This avoids a full DynamicImage -> PNG deflate pass for
 /// unscaled Mermaid diagrams and small PNG screenshots.
-fn kitty_transmit_png_path(path: &Path, id: u32) -> Option<String> {
+fn kitty_transmit_png_path(
+    path: &Path,
+    id: u32,
+    cells: (u16, u16),
+) -> Option<String> {
     if !path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -227,7 +236,7 @@ fn kitty_transmit_png_path(path: &Path, id: u32) -> Option<String> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
-    Some(kitty_transmit_payload(&bytes, id, "f=100"))
+    Some(kitty_transmit_payload(&bytes, id, "f=100", cells))
 }
 
 fn kitty_scaled_image_for_zoom(source: &DynamicImage, zoom_percent: u8) -> Cow<'_, DynamicImage> {
@@ -293,11 +302,12 @@ pub(super) fn ensure_kitty_viewport_state(
         .map(|state| state.unique_id)
         .unwrap_or_else(|| kitty_viewport_unique_id(hash));
 
+    let cells = (full_cols, full_rows);
     let pending_transmit = if zoom_percent == 100 {
-        kitty_transmit_png_path(source_path, unique_id)
-            .unwrap_or_else(|| kitty_transmit_virtual(&scaled, unique_id))
+        kitty_transmit_png_path(source_path, unique_id, cells)
+            .unwrap_or_else(|| kitty_transmit_virtual(&scaled, unique_id, cells))
     } else {
-        kitty_transmit_virtual(&scaled, unique_id)
+        kitty_transmit_virtual(&scaled, unique_id, cells)
     };
     let pending_transmit_bytes = pending_transmit.len();
     cache.insert(
@@ -372,11 +382,12 @@ pub(super) fn ensure_kitty_fit_state(
     let unique_id = existing_unique_id
         .filter(|_| !runtime::use_classic_kitty())
         .unwrap_or_else(|| kitty_viewport_unique_id(hash));
+    let cells = (full_cols, full_rows);
     let pending_transmit = if matches!(&scaled, Cow::Borrowed(_)) {
-        kitty_transmit_png_path(source_path, unique_id)
-            .unwrap_or_else(|| kitty_transmit_virtual(&scaled, unique_id))
+        kitty_transmit_png_path(source_path, unique_id, cells)
+            .unwrap_or_else(|| kitty_transmit_virtual(&scaled, unique_id, cells))
     } else {
-        kitty_transmit_virtual(&scaled, unique_id)
+        kitty_transmit_virtual(&scaled, unique_id, cells)
     };
     let pending_transmit_bytes = pending_transmit.len();
 
@@ -1654,7 +1665,8 @@ mod kitty_viewport_leak_tests {
             256,
             image::Rgba([245, 245, 245, 255]),
         ));
-        let transmit = kitty_transmit_virtual(&image, 7);
+        let transmit = kitty_transmit_virtual(&image, 7, (32, 16));
+        assert!(transmit.contains("a=T,U=1,c=32,r=16,"));
         let raw_base64_bytes = (256usize * 256 * 4).div_ceil(3) * 4;
 
         assert!(transmit.contains("f=100"));
@@ -1802,14 +1814,15 @@ mod kitty_viewport_leak_tests {
             .write_image(pixels.as_raw(), 7, 5, image::ExtendedColorType::Rgba8)
             .expect("encode fixture");
         let path = std::env::temp_dir().join(format!(
-            "jcode-kitty-source-{}-{}.png",
+            "jcode-kitty-source-{}-{:?}.png",
             std::process::id(),
-            std::thread::current().name().unwrap_or("test")
+            std::thread::current().id()
         ));
         fs::write(&path, &png).expect("write fixture");
 
-        let actual = kitty_transmit_png_path(&path, 19).expect("direct PNG transmit");
-        let expected = kitty_transmit_payload(&png, 19, "f=100");
+        let actual = kitty_transmit_png_path(&path, 19, (1, 1)).expect("direct PNG transmit");
+        let expected = kitty_transmit_payload(&png, 19, "f=100", (1, 1));
+        assert!(actual.contains("a=T,U=1,c=1,r=1,"));
         assert_eq!(actual, expected, "source PNG bytes must not be re-encoded");
 
         let _ = fs::remove_file(path);

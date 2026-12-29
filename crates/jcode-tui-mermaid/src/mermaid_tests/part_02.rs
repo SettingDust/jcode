@@ -388,9 +388,9 @@ fn image_state_cache_enforces_source_byte_budget() {
 #[test]
 fn png_dimension_probe_needs_only_the_header() {
     let path = std::env::temp_dir().join(format!(
-        "jcode-png-header-{}-{}.png",
+        "jcode-png-header-{}-{:?}.png",
         std::process::id(),
-        std::thread::current().name().unwrap_or("test")
+        std::thread::current().id()
     ));
     let mut header = [0u8; 24];
     header[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
