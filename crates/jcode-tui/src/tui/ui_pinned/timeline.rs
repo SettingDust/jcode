@@ -671,6 +671,75 @@ mod layout_tests {
         assert!(lines[anchor - 2].to_string().ends_with("02:17"));
     }
     #[test]
+    fn projected_levels_at_42_columns() {
+        use crate::timeline_feed::{Feed, Node, Objective, Task};
+        let goal = |id: &str, name: &str| Objective {
+            id: id.into(),
+            title: id.into(),
+            tasks: ["a", "b"]
+                .map(|key| Task {
+                    id: key.into(),
+                    title: name.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        let feed = Feed {
+            current: "current".into(),
+            objectives: vec![goal("old", "验证输入"), goal("current", "测试")],
+            nodes: [
+                (1, "task", "任务变更"),
+                (2, "progress", "后台工作"),
+                (3, "result", "交付结论很长很长也要给两个关联任务留出位置"),
+            ]
+            .map(|(seq, kind, title)| Node {
+                id: format!("n{seq}"),
+                seq,
+                at: 120,
+                objective_id: if seq == 2 { "old" } else { "current" }.into(),
+                task_ids: if seq == 3 {
+                    vec!["a".into(), "b".into()]
+                } else {
+                    vec!["a".into()]
+                },
+                kind: kind.into(),
+                title: title.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+            ..Default::default()
+        };
+        let [standard, detail, overview] = crate::tui::App::timeline_level_samples(feed);
+        for (content, progress, task) in [
+            (standard, true, false),
+            (detail, true, true),
+            (overview, false, false),
+        ] {
+            let (lines, _) = rows(&content, 42);
+            assert!(lines.iter().all(|line| line.width() <= 42));
+            let rendered: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            assert!(
+                rendered
+                    .iter()
+                    .any(|s| s.contains("交付结论") && s.ends_with("01/02")),
+                "{rendered:?}"
+            );
+            assert_eq!(
+                rendered
+                    .iter()
+                    .any(|s| s.contains("后台工作") && s.ends_with("验证输入")),
+                progress
+            );
+            assert_eq!(
+                rendered
+                    .iter()
+                    .any(|s| s.contains("任务变更") && s.ends_with("01")),
+                task
+            );
+        }
+    }
+    #[test]
     fn mixed_task_suffixes_at_42_columns() {
         for suffix in ["16:22 01/04", "验证输入"] {
             let text = format!("  › ◇ 很长的工作标题不应挤掉行尾任务关联和时间\t{suffix}");

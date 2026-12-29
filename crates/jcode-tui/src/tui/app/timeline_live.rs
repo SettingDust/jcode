@@ -67,6 +67,18 @@ pub(super) struct Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl App {
+        pub(crate) fn timeline_level_samples(feed: Feed) -> [String; 3] {
+            let mut browser = Browser::default();
+            browser.refresh(feed);
+            std::array::from_fn(|_| {
+                let content = browser.render();
+                browser.level = browser.level.next();
+                content
+            })
+        }
+    }
+
     fn sample() -> Browser {
         let mut b = Browser::default();
         b.feed.current = "o".into();
