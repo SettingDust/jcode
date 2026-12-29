@@ -656,7 +656,7 @@ test('adjacent repeated summaries still expand to original text and mixed rows i
     feed.objectives[1].title='终端交互体验改进第二轮';
     feed.nodes[0].title='修复窗口位置';
     feed.reports=[{id:'r',minutes:15,start:0,end:900,progress:['修复窗口位置。'],text:'完整记录'}];
-    feed.projection=[{id:'old',level:'standard',labels:[]}];
+    feed.projection=[{id:'old',level:'standard',labels:[],origin:'终端交互…第二轮'}];
     render();
     assert.ok(texts.some(x=>x.endsWith('终端交互…第二轮')));
     assert.ok(texts.includes('修复窗口位置')&&!texts.includes('修复窗口位置。'));
@@ -664,7 +664,7 @@ test('adjacent repeated summaries still expand to original text and mixed rows i
     assert.ok(!texts.includes(feed.reports[0].progress[0]));
     feed.reports[0].progress=['修复窗口位置。'];
     feed.objectives[1].title='';render();
-    assert.ok(texts.some(x=>x.endsWith('其他目标')));
+    assert.ok(!texts.some(x=>x.endsWith('其他目标')));
     await click('reports');await click('summary-r');assert.ok(texts.includes('修复窗口位置。'));
     await click('raw');assert.ok(texts.includes('完整记录'));
   }
@@ -680,7 +680,7 @@ test('mixed rows lead with the whole verdict and never call a previous goal curr
   feed.projection=[{id:feed.nodes[0].id,level:'standard',labels:[]}];
   render();
   assert.ok(texts.includes('复测未通过 · '+key));
-  assert.ok(texts.some(x=>x.endsWith('其他目标')));
+  assert.ok(!texts.some(x=>x.endsWith('其他目标')));
 });
 test('Pencil 04 keeps the same three Todo rows while filtering completed work',async()=>{
   const {feed,render,click,hasButton,texts}=fixture();
@@ -731,7 +731,7 @@ test('catch-up shows delivery once while the work keeps its own title and detail
   feed.nodes.push({...feed.nodes[2],id:'latest',seq:4,at:111,kind:'result',title:'支持引用',detail:'保留原草稿'});
   feed.projection.unshift({id:'latest',level:'overview',attention:'result',labels:[],delivery});render();
   for(const line of ['支持引用','保留原草稿',delivery])assert.equal(texts.filter(t=>t===line).length,1);
-  await click('catch-up');assert.ok(texts.includes('尚未部署'));
+  await click('catch-up');assert.ok(texts.includes(delivery)&&!texts.includes('尚未部署'));
 });
 
 test('one return highlights Core attention, ignores delayed work and evidence, and keeps a fixed cutoff',async()=>{
@@ -790,12 +790,62 @@ test('a disappeared work falls back to the nearest visible time and missing sour
   assert.equal(state.selected,'other');assert.equal(state.expanded,null);assert.equal(state.events.index,0);
 });
 
-test('delivery separates only the explicit Core deployment suffix',()=>{
+test('delivery separates only structured deployment',()=>{
   const {feed,render,texts}=fixture();
   feed.nodes[2].kind='result';feed.projection=[{id:'linked',level:'overview',labels:[],attention:'result'}];
-  for(const status of ['已部署','尚未部署','已回滚']){
-    feed.projection[0].delivery='本地 · 已提交 · 验证通过 · '+status;render();
+  for(const [deployment,status] of Object.entries({deployed:'已部署',not_deployed:'尚未部署',rolled_back:'已回滚'})){
+    feed.projection[0].delivery={scope:'本地',committed:true,verified:true,deployment};render();
     assert.ok(texts.includes('本地 · 已提交 · 验证通过')&&texts.includes(status));
   }
   delete feed.projection[0].delivery;render();assert.ok(!texts.includes('已回滚'));
+});
+
+test('collapsed Core text leaves original verification intact when opened',async()=>{
+  const {feed,render,texts,click}=fixture();
+  Object.assign(feed.nodes[0],{kind:'verification',title:'`raw` 测试通过',detail:'原始正文'});
+  feed.projection=[{id:'old',level:'overview',headline:'通过 · 检查',summary:'正文',labels:['原任务']}];render();
+  assert.ok(['通过 · 检查','正文','原任务'].every(x=>texts.includes(x))&&!texts.includes('原始正文'));
+  await click('old');assert.ok(texts.includes('`raw` 测试通过')&&texts.includes('原始正文'));
+});
+
+function returnAfter(seconds,rows){
+  const f=fixture(),{feed,state,render}=f;
+  const now=10000;
+  const {catchUp}=runInNewContext(source+'\n;({catchUp})',{Date:{now:()=>now*1000}});
+  feed.nodes=rows.map(({id,kind='progress',at=now,seq},i)=>({...feed.nodes[2],id,kind,at,seq:seq??i+2}));
+  feed.projection=rows.map(row=>({level:'overview',...row}));
+  feed.revision=rows.length+1;Object.assign(state,{seen:1,away:true,leftAt:now-seconds});
+  catchUp(state,feed);render();return f;
+}
+
+test('short returns require explicit deployment, recovery or rank zero',()=>{
+  const result={id:'result',attention:'result',rank:1,kind:'result'};
+  for(const delivery of [undefined,'本地 · 已部署',{scope:'本地',verified:true}]){
+    assert.ok(!returnAfter(59,[{...result,delivery},{id:'decision',rank:2}]).state.brief);
+  }
+  for(const row of [{...result,delivery:{scope:'本地',deployment:'deployed'}},{id:'recovery',attention:'recovery',rank:1},{id:'urgent',rank:0}]){
+    const {state,texts}=returnAfter(59,[row]);assert.equal(state.brief.important[0].id,row.id);assert.ok(!texts.includes('0 分钟'));
+  }
+  assert.equal(returnAfter(60,[result]).state.brief.important[0].id,'result');
+});
+
+test('return bounds, versions and ordinary work do not raise the featured level',async()=>{
+  const {state,click}=returnAfter(60,[{id:'read',seq:1,rank:0},{id:'future',at:10001,rank:0},
+    {id:'late',at:9939,rank:0},{id:'task',kind:'task',rank:3},{id:'worker',kind:'delegation',rank:3},
+    {id:'ordinary',level:'detail',rank:3},{id:'selected',level:'standard',at:9940,rank:2}]);
+  assert.equal(state.brief.count,2);await click('changes');
+  assert.equal(state.level,'standard');assert.equal(state.selected,'selected');assert.equal(state.expanded,'selected');
+});
+
+test('catch-up keeps the original projected headline when a later revision arrives',()=>{
+  const {feed,state,render,texts}=returnAfter(10,[{id:'urgent',rank:0,headline:'初次失败'}]);
+  assert.equal(state.brief.headline,'初次失败');
+  feed.projection[0].headline='后来通过';feed.revision++;render();
+  assert.ok(texts.includes('初次失败')&&texts.includes('后来通过'));
+});
+
+test('a routine task alone does not become an overview outcome',()=>{
+  const {state,render,hasButton}=returnAfter(120,[{id:'taskOnly',kind:'task',rank:3,level:'detail'}]);
+  state.level='overview';render();assert.ok(!state.brief&&!hasButton('taskOnly'));
+  state.level='detail';render();assert.ok(hasButton('taskOnly'));
 });

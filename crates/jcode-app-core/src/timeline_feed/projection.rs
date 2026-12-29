@@ -1,7 +1,9 @@
 use super::progress::check_verdict;
-use super::{Feed, Node};
+use super::{Delivery, Feed, Node};
+use regex::Regex;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// Rows refer to the original data. Clients own layout and the reading cursor.
 #[derive(Debug, Clone, Serialize)]
@@ -12,7 +14,36 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<String>,
+    pub delivery: Option<Delivery>,
+    pub rank: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+// Display overrides only. Keep the original text for proof, history and quotes.
+fn plain(text: &str) -> Option<String> {
+    if !text.contains(['*', '`']) {
+        return None;
+    }
+    static MARKUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\*\*([^*\n]+)\*\*|`([^`\n]+)`").unwrap());
+    match MARKUP.replace_all(text, "$1$2") {
+        std::borrow::Cow::Owned(clean) => Some(clean),
+        _ => None,
+    }
+}
+
+fn headline(n: &Node) -> Option<String> {
+    if n.kind == "verification"
+        && let Some((name, verdict, _)) = super::progress::named_check(&n.title)
+    {
+        return Some(format!("{verdict} · {name}"));
+    }
+    plain(&n.title)
 }
 
 impl Node {
@@ -80,7 +111,18 @@ impl Feed {
 
     pub fn projection(&self) -> Vec<Row> {
         let mut labels = HashMap::new();
+        let mut goals = HashMap::new();
+        let mut titles = HashMap::new();
+        for n in &self.nodes {
+            let first = titles
+                .entry(n.title.as_str())
+                .or_insert(Some(n.objective_id.as_str()));
+            if *first != Some(n.objective_id.as_str()) {
+                *first = None;
+            }
+        }
         for goal in &self.objectives {
+            goals.insert(goal.id.as_str(), goal.title.trim());
             for (i, task) in goal
                 .tasks
                 .iter()
@@ -105,6 +147,31 @@ impl Feed {
                 .filter_map(|id| labels.get(&(n.objective_id.as_str(), id.as_str())).cloned())
                 .collect();
             let attention = n.attention();
+            let rank = match attention {
+                Some("action" | "failure") => 0,
+                Some("result" | "recovery") => 1,
+                Some(_) => 2,
+                None => 3,
+            };
+            // Avoid repeating a project label on every historical row. Keep it for
+            // ambiguous titles and checks where the affected target matters.
+            let origin = if n.objective_id != self.current
+                && !n.objective_id.is_empty()
+                && n.task_ids.is_empty()
+                && (rank == 0 || n.kind == "verification" || titles[n.title.as_str()].is_none())
+            {
+                let name = goals
+                    .get(n.objective_id.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                match name {
+                    "" | "当前目标" => Some("其他目标".to_owned()),
+                    name if n.title.contains(name) => None,
+                    name => Some(name.to_owned()),
+                }
+            } else {
+                None
+            };
             let level = if attention.is_some() {
                 "overview"
             } else if matches!(n.kind.as_str(), "task" | "delegation") {
@@ -119,7 +186,11 @@ impl Feed {
                     attention,
                     level,
                     labels: task_labels,
-                    delivery: n.delivery.as_ref().map(super::Delivery::label),
+                    delivery: n.delivery.clone(),
+                    rank,
+                    origin,
+                    headline: headline(n),
+                    summary: plain(&n.detail),
                 },
             ));
         }
@@ -197,5 +268,65 @@ mod tests {
         assert_eq!(n.attention(), Some("action"));
         n.status = "in_progress".into();
         assert_eq!(n.attention(), None);
+    }
+    #[test]
+    fn negative_check_is_urgent_without_rewriting_source() {
+        let title = "`layout::minutes` 复测未通过。";
+        let mut f = Feed::default();
+        f.nodes.push(Node {
+            title: title.into(),
+            kind: "verification".into(),
+            objective_id: "old".into(),
+            seq: 1,
+            ..Default::default()
+        });
+        let row = f.projection().remove(0);
+        assert_eq!(
+            (row.rank, row.attention, row.level),
+            (0, Some("failure"), "overview")
+        );
+        assert_eq!(row.origin.as_deref(), Some("其他目标"));
+        assert_eq!(
+            row.headline.as_deref(),
+            Some("复测未通过 · layout::minutes")
+        );
+        assert_eq!(f.nodes[0].title, title);
+        let failed = f.nodes[0].clone();
+        f.nodes[0].history.push(failed);
+        f.nodes[0].seq = 2;
+        f.nodes[0].title = "`layout::minutes` 复测通过。".into();
+        let row = f.projection().remove(0);
+        assert_eq!((row.rank, row.attention), (1, Some("recovery")));
+    }
+    #[test]
+    fn compact_rows_keep_original_facts_and_disambiguate_only_when_needed() {
+        let mut feed = Feed {
+            current: "new".into(),
+            ..Default::default()
+        };
+        feed.objectives.push(Objective {
+            id: "old".into(),
+            title: "桌面".into(),
+            ..Default::default()
+        });
+        feed.nodes.push(Node {
+            title: "**支持引用**".into(),
+            detail: "保留 `draft_id` 和 a*b".into(),
+            kind: "result".into(),
+            objective_id: "old".into(),
+            ..Default::default()
+        });
+        let r = feed.projection().remove(0);
+        assert_eq!(r.origin, None);
+        assert_eq!(r.headline.as_deref(), Some("支持引用"));
+        assert_eq!(r.summary.as_deref(), Some("保留 draft_id 和 a*b"));
+        assert_eq!(feed.nodes[0].detail, "保留 `draft_id` 和 a*b");
+        feed.nodes.push(Node {
+            objective_id: "new".into(),
+            ..feed.nodes[0].clone()
+        });
+        let rows = feed.projection();
+        assert_eq!(rows[0].origin.as_deref(), Some("桌面"));
+        assert_eq!(rows[1].origin, None);
     }
 }

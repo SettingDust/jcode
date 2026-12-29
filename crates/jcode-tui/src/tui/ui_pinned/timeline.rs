@@ -291,10 +291,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             continue;
         }
         if let Some(label) = row.strip_prefix("◇ ") {
-            let (left, right) = label
-                .rsplit_once(" · ")
-                .filter(|(_, v)| matches!(*v, "尚未部署" | "已部署" | "已回滚"))
-                .unwrap_or((label, ""));
+            let (left, right) = label.split_once('\t').unwrap_or((label, ""));
             result.push(columns(
                 Line::styled(left.to_owned(), Style::default().fg(rgb(122, 207, 193))),
                 right,
@@ -935,6 +932,12 @@ fn draw_body(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn timeline_delivery_scope_is_not_a_status_column() {
+        let (rendered, _) = rows("◇ 演示 · 已部署", 42);
+        assert!(rendered[0].to_string().contains("演示 · 已部署"));
+    }
+
     #[test]
     fn collapsed_report_keeps_status_at_42_columns() {
         let title =

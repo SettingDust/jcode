@@ -62,6 +62,13 @@ pub enum Deployment {
 }
 impl Delivery {
     pub fn label(&self) -> String {
+        let (scope, status) = self.label_parts();
+        match status {
+            Some(status) => format!("{scope} · {status}"),
+            None => scope,
+        }
+    }
+    pub fn label_parts(&self) -> (String, Option<&'static str>) {
         let mut parts = vec![self.scope.as_str()];
         if self.committed {
             parts.push("已提交");
@@ -69,14 +76,12 @@ impl Delivery {
         if self.verified {
             parts.push("验证通过");
         }
-        if let Some(status) = &self.deployment {
-            parts.push(match status {
-                Deployment::NotDeployed => "尚未部署",
-                Deployment::Deployed => "已部署",
-                Deployment::RolledBack => "已回滚",
-            });
-        }
-        parts.join(" · ")
+        let deployment = self.deployment.as_ref().map(|status| match status {
+            Deployment::NotDeployed => "尚未部署",
+            Deployment::Deployed => "已部署",
+            Deployment::RolledBack => "已回滚",
+        });
+        (parts.join(" · "), deployment)
     }
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -218,10 +223,7 @@ mod tests {
             serde_json::json!({"objective":"release","events":[{"work_id":"build","title":"构建","kind":"result","delivery":{"scope":"v1","committed":true,"verified":true}}]}),
         )?;
         feed.apply(&input, None)?;
-        assert_eq!(
-            feed.projection()[0].delivery.as_deref(),
-            Some("v1 · 已提交 · 验证通过")
-        );
+        assert_eq!(feed.projection()[0].delivery, input.events[0].delivery);
         let key = feed.nodes[0].source_key();
         input.events[0].delivery.as_mut().unwrap().deployment = Some(Deployment::Deployed);
         feed.apply(&input, None)?;

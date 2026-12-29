@@ -31,9 +31,13 @@ impl Level {
             || (self == Self::Standard && level == "standard")
     }
 }
+#[derive(Clone)]
 struct Entry {
     attention: Option<&'static str>,
-    delivery: Option<String>,
+    delivery: Option<crate::timeline_feed::Delivery>,
+    rank: u8,
+    headline: Option<String>,
+    summary: Option<String>,
     index: usize,
     level: &'static str,
     labels: String,
@@ -58,7 +62,7 @@ pub(super) struct Browser {
     before_filter: Option<String>,
     expanded_tracks: bool,
     folded_goals: std::collections::HashSet<String>,
-    frozen: Option<Vec<(Node, String)>>,
+    frozen: Option<Vec<(Node, Option<Entry>)>>,
     level: Level,
     projection: Option<Vec<Entry>>,
     other_task: Option<(String, String)>,
@@ -151,7 +155,7 @@ mod tests {
             f.nodes[3].delivery=Some(serde_json::from_value(serde_json::json!({"scope":"本地","committed":true,"verified":true,"deployment":"not_deployed"})).unwrap());
             b.refresh(f);
             let overview = b.render();
-            assert!(overview.contains("尚未部署"));
+            assert!(overview.contains("验证通过\t尚未部署"));
             b.away = Some((3, stamp(21, 59)));
             assert!(b.review_at(stamp(22, 25)));
             let review = b.render();
@@ -203,7 +207,10 @@ mod tests {
         }];
         b.reproject();
         let view = b.render();
-        assert!(view.contains("部署检查"), "{view}");
+        assert!(!view.contains("部署检查"), "{view}");
+        b.feed.nodes[0].kind = "verification".into();
+        b.reproject();
+        assert!(b.render().contains("部署检查"));
         assert_eq!(view.matches("复测通过").count(), 1);
         assert_eq!(b.nodes().last().unwrap().detail, "复测通过");
     }
@@ -533,9 +540,59 @@ mod tests {
         });
         b.feed.revision = 2;
         b.reproject();
-        assert!(b.visibility(true));
+        let (_, start) = b.away.unwrap();
+        assert!(b.review_at(start + 60));
         assert!(b.render().contains("改用新坐标"));
         assert!(s.contains("1/1") && s.contains("linked") && !s.contains("other"));
+    }
+    #[test]
+    fn short_review_prioritizes_named_failure_and_preserves_source() {
+        let mut b = sample();
+        b.feed.revision = 3;
+        for (i, n) in b.feed.nodes.iter_mut().enumerate() {
+            n.seq = i as u64 + 1;
+            n.at = 12 - i as i64;
+        }
+        let raw = "`timeline::view` 测试失败";
+        b.feed.nodes[2].title = raw.into();
+        b.feed.nodes[2].detail = "**待查** `case`".into();
+        b.reproject();
+        b.away = Some((0, 10));
+        assert!(b.review_at(12));
+        assert_eq!(b.review_id.as_deref(), Some("verification"));
+        assert!(!b.brief.contains("分钟"));
+        b.filter = 2;
+        b.level = Level::Detail;
+        assert_eq!(b.nodes().count(), 1);
+        let display = b.render();
+        assert!(display.contains("待查 case") && !display.contains(raw));
+        b.open = true;
+        b.freeze();
+        b.feed.nodes[2].title = "新的检查".into();
+        b.reproject();
+        b.source = true;
+        assert!(b.render().contains(raw));
+    }
+    #[test]
+    fn review_counts_ordinary_work_but_skips_task_noise() {
+        let mut b = sample();
+        b.feed.revision = 3;
+        for (i, n) in b.feed.nodes.iter_mut().enumerate() {
+            n.seq = i as u64 + 1;
+            n.at = 10 + i as i64;
+            n.kind = ["task", "delegation", "progress"][i].into();
+        }
+        b.reproject();
+        b.away = Some((0, 10));
+        assert!(b.review_at(70));
+        assert!(b.brief.contains("新增 1 条") && !b.brief.contains("查看变化"));
+        assert!(b.review_id.is_none());
+        b.feed.nodes[0].kind = "decision".into();
+        b.reproject();
+        b.away = Some((0, 10));
+        assert!(b.review_at(70));
+        assert!(b.brief.contains("2 项"));
+        assert_eq!(b.review_id.as_deref(), Some("decision"));
     }
     #[test]
     fn timeline_ignores_evidence_backfill_and_rollback() {
@@ -550,8 +607,10 @@ mod tests {
         b.away = Some((2, 25));
         assert!(!b.review_at(30));
         b.away = Some((2, 10));
-        assert!(b.review_at(30));
-        assert!(!b.review_at(31));
+        assert!(!b.review_at(69));
+        b.away = Some((2, 10));
+        assert!(b.review_at(70));
+        assert!(!b.review_at(71));
         let mut old = b.feed.clone();
         old.revision = 1;
         b.refresh(old);
@@ -581,6 +640,15 @@ fn icon(s: &str) -> &'static str {
         _ => "\u{f111}",
     }
 }
+fn delivery_row(delivery: &crate::timeline_feed::Delivery) -> String {
+    let (scope, deployment) = delivery.label_parts();
+    let mut row = line(&scope);
+    if let Some(status) = deployment {
+        row.push('\t');
+        row.push_str(status);
+    }
+    row
+}
 fn line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -603,41 +671,49 @@ impl Browser {
         let Some((rev, start)) = self.away.take() else {
             return false;
         };
-        let mut updates = self
+        let elapsed = now.saturating_sub(start);
+        let mut count = 0;
+        let best = self
             .scoped()
-            .filter(|(_, n)| {
-                n.seq > rev && n.seq <= self.feed.revision && n.at >= start && n.at <= now
+            .filter(|(e, n)| {
+                n.seq > rev
+                    && n.seq <= self.feed.revision
+                    && (start..=now).contains(&n.at)
+                    && !(e.rank == 3 && matches!(n.kind.as_str(), "task" | "delegation"))
             })
-            .collect::<Vec<_>>();
-        updates.sort_by_key(|(entry, n)| {
-            (
-                match entry.attention {
-                    Some("action" | "failure") => 0,
-                    Some("result" | "recovery") => 1,
-                    Some(_) => 2,
-                    None => 3,
-                },
-                std::cmp::Reverse((n.at, n.seq)),
-            )
-        });
-        let Some(&(entry, n)) = updates.first() else {
-            return false;
-        };
+            .inspect(|_| count += 1)
+            .filter(|(e, _)| {
+                e.rank < 3
+                    && (elapsed >= 60
+                        || e.rank == 0
+                        || e.attention == Some("recovery")
+                        || (e.attention == Some("result")
+                            && e.delivery.as_ref().is_some_and(|d| d.deployment.is_some())))
+            })
+            .min_by_key(|(e, n)| (e.rank, std::cmp::Reverse((n.at, n.seq))));
         let mut text = format!("◆ 离开期间  {} – {}\tEsc", clock(start), clock(now));
-        if let Some(label) = entry.delivery.as_deref() {
-            let _ = write!(text, "\n◇ {}", line(label));
-        } else if entry.attention.is_some() {
-            let _ = write!(text, "\n› {}", line(&n.title));
+        let Some((entry, n)) = best else {
+            if count == 0 || elapsed < 60 {
+                return false;
+            }
+            self.review_id = None;
+            self.brief = format!("{text}\n◆ 新增 {count} 条");
+            return true;
+        };
+        if let Some(delivery) = &entry.delivery {
+            let _ = write!(text, "\n◇ {}", delivery_row(delivery));
+        } else {
+            let _ = write!(
+                text,
+                "\n› {}",
+                line(entry.headline.as_deref().unwrap_or(&n.title))
+            );
         }
-        let _ = write!(
-            text,
-            "\n◆ Enter 查看变化 · {} 项\t{} 分钟",
-            updates.len(),
-            (now - start).max(0) / 60
-        );
-        let id = n.id.clone();
-        drop(updates);
-        self.review_id = Some(id);
+        let _ = write!(text, "\n◆ Enter 查看变化 · {count} 项");
+        if elapsed >= 60 {
+            let _ = write!(text, "\t{} 分钟", elapsed / 60);
+        }
+        self.review_id = Some(n.id.clone());
         self.brief = text;
         true
     }
@@ -650,7 +726,7 @@ impl Browser {
         if self.frozen.is_none() && (self.open || self.cursor > 0) && !self.focus_tasks {
             let rows: Vec<_> = self
                 .entries()
-                .map(|(n, labels)| (n.clone(), labels.to_owned()))
+                .map(|(n, entry)| (n.clone(), entry.cloned()))
                 .collect();
             if !rows.is_empty() {
                 self.frozen_revision = self.feed.revision;
@@ -754,28 +830,16 @@ impl Browser {
                 .filter_map(|row| {
                     let index = work.get(&row.id)?;
                     let mut labels = line(&row.labels.join("/"));
-                    if labels.is_empty() {
-                        let node = &self.feed.nodes[*index];
-                        if node.task_ids.is_empty()
-                            && !node.objective_id.is_empty()
-                            && node.objective_id != self.feed.current
-                        {
-                            let name = self
-                                .feed
-                                .objectives
-                                .iter()
-                                .find(|o| o.id == node.objective_id)
-                                .map(|o| o.title.as_str())
-                                .filter(|s| !matches!(s.trim(), "" | "当前目标"))
-                                .unwrap_or("其他目标");
-                            labels = jcode_tui_render::truncate_line_with_ellipsis_to_width(
-                                &ratatui::text::Line::from(line(name)),
-                                10,
-                            )
-                            .to_string();
+                    if let Some(origin) = row.origin {
+                        if !labels.is_empty() {
+                            labels.push(' ');
                         }
+                        labels.push_str(&line(&origin));
                     }
                     Some(Entry {
+                        rank: row.rank,
+                        headline: row.headline,
+                        summary: row.summary,
                         attention: row.attention,
                         delivery: row.delivery,
                         index: *index,
@@ -804,18 +868,15 @@ impl Browser {
                     matches!(n.kind.as_str(), "verification" | "result" | "decision")
                         || n.status == "completed"
                 }
-                2 => matches!(
-                    n.status.as_str(),
-                    "failed" | "needs_user" | "blocked" | "needs_review"
-                ),
+                2 => matches!(n.attention(), Some("action" | "failure")),
                 _ => true,
             }
     }
-    fn entries(&self) -> impl Iterator<Item = (&Node, &str)> {
+    fn entries(&self) -> impl Iterator<Item = (&Node, Option<&Entry>)> {
         if let Some(rows) = &self.frozen {
             return rows
                 .iter()
-                .map(|(n, labels)| (n, labels.as_str()))
+                .map(|(n, entry)| (n, entry.as_ref()))
                 .collect::<Vec<_>>()
                 .into_iter();
         }
@@ -823,13 +884,13 @@ impl Browser {
             let mut rows: Vec<_> = self
                 .scoped()
                 .filter(|(e, _)| self.level.includes(e.level))
-                .map(|(e, n)| (n, e.labels.as_str()))
+                .map(|(e, n)| (n, Some(e)))
                 .collect();
             if rows.is_empty()
                 && self.level == Level::Overview
                 && let Some((e, n)) = self.scoped().find(|(e, _)| e.level == "standard")
             {
-                rows.push((n, e.labels.as_str()));
+                rows.push((n, Some(e)));
             }
             rows
         } else {
@@ -840,7 +901,7 @@ impl Browser {
                 .iter()
                 .rev()
                 .filter(|n| self.matches(n))
-                .map(|n| (n, ""))
+                .map(|n| (n, None))
                 .collect();
             raw.sort_by_key(|(n, _)| std::cmp::Reverse((n.at, n.seq)));
             raw
@@ -1156,9 +1217,9 @@ impl Browser {
         } else if let Some(text) = self
             .scoped()
             .find(|(_, n)| n.kind == "result" && n.objective_id == self.feed.current)
-            .and_then(|(e, _)| e.delivery.as_deref())
+            .and_then(|(e, _)| e.delivery.as_ref())
         {
-            let _ = writeln!(s, "◇ {}", line(text));
+            let _ = writeln!(s, "◇ {}", delivery_row(text));
         }
         if let Some(i) = tasks.iter().position(|t| Some(&t.id) == self.task.as_ref()) {
             let _ = writeln!(
@@ -1199,7 +1260,10 @@ impl Browser {
             .skip(self.cursor.saturating_sub(2))
             .take(15)
             .collect();
-        for (i, (n, labels)) in visible {
+        for (i, (n, entry)) in visible {
+            let labels = entry.map_or("", |e| e.labels.as_str());
+            let title = entry.and_then(|e| e.headline.as_ref()).unwrap_or(&n.title);
+            let detail = entry.and_then(|e| e.summary.as_ref()).unwrap_or(&n.detail);
             let active = !self.focus_tasks && self.cursor == i && self.brief.is_empty();
             let time = if minute.replace(n.at.div_euclid(60)) == Some(n.at.div_euclid(60)) {
                 String::new()
@@ -1211,12 +1275,12 @@ impl Browser {
                 s,
                 "{}\t{time}\t{}\t{}",
                 if active { "▶" } else { "▷" },
-                line(&n.title),
+                line(title),
                 labels.replace('/', " ")
             );
             let expanded = active && self.open;
-            let mut seen = vec![&n.title];
-            for value in [&n.metric, &n.detail, &n.verification, &n.evidence] {
+            let mut seen = vec![title];
+            for value in [&n.metric, detail, &n.verification, &n.evidence] {
                 if value.is_empty() || seen.contains(&value) {
                     continue;
                 }

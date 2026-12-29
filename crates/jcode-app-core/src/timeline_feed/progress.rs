@@ -73,8 +73,15 @@ use local::local_kind;
 // Only an explicit, complete check name can connect two standalone verdicts.
 // A shared tool, timestamp, number of tests or task label is not an identity.
 pub(super) fn check_verdict(text: &str) -> Option<(&str, bool)> {
+    named_check(text).map(|(name, _, passed)| (name, passed))
+}
+
+pub(super) fn named_check(text: &str) -> Option<(&str, &str, bool)> {
     let line = text.trim_end_matches(['。', '.', '！', '!']);
-    let (name, passed) = [
+    let (name, verdict, passed) = [
+        ("测试未通过", false),
+        ("复测未通过", false),
+        ("未通过", false),
         ("复测通过", true),
         ("测试通过", true),
         ("测试失败", false),
@@ -83,14 +90,17 @@ pub(super) fn check_verdict(text: &str) -> Option<(&str, bool)> {
         (" tests failed", false),
     ]
     .into_iter()
-    .find_map(|(suffix, passed)| line.strip_suffix(suffix).map(|name| (name.trim(), passed)))?;
+    .find_map(|(suffix, passed)| {
+        line.strip_suffix(suffix)
+            .map(|name| (name.trim(), suffix.trim(), passed))
+    })?;
     let key = name.strip_prefix('`')?.strip_suffix('`')?;
     (key.len() >= 5
         && key.contains([':', '_', '/', '.'])
         && key
             .chars()
             .all(|c| c.is_alphanumeric() || "_:-./".contains(c)))
-    .then_some((key, passed))
+    .then_some((key, verdict, passed))
 }
 
 fn prior_check<'a>(feed: &'a Feed, text: &str) -> Option<(&'a Node, bool)> {
@@ -287,7 +297,11 @@ fn local_picks(batch: &[Passage], feed: &Feed) -> Vec<(usize, String)> {
         .enumerate()
         .rev()
         .filter_map(|(i, p)| {
-            let kind = local_kind(&p.text)?;
+            let kind = if check_verdict(&p.text).is_some() {
+                "verification"
+            } else {
+                local_kind(&p.text)?
+            };
             if kind == "progress"
                 && let Some((block, _)) = p.source.rsplit_once(':')
                 && !progress_blocks.insert(block)
