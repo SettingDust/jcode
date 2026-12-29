@@ -157,13 +157,128 @@ impl Window {
     }
 }
 
-async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String, Summary) {
+fn status_label(status: &str) -> &'static str {
+    match status {
+        "completed" => "已完成",
+        "failed" => "失败",
+        "cancelled" => "已取消",
+        "blocked" => "受阻",
+        "needs_user" => "需要你",
+        "needs_review" => "待确认",
+        "in_progress" => "进行中",
+        "waiting" => "等待中",
+        _ => "",
+    }
+}
+
+fn clock(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+// Reconstruct context only from pinned revisions. Legacy windows keep their saved text.
+impl Window {
+    fn material(
+        &self,
+        feed: &crate::timeline_feed::Feed,
+        history: &[Report],
+        leaf: bool,
+    ) -> Option<(String, Vec<String>)> {
+        if self.sources.is_empty() {
+            return None;
+        }
+        let mut rows = Vec::new();
+        let mut headlines = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut bytes = 0;
+        for key in self.sources.iter().rev() {
+            if bytes >= INPUT_BYTES {
+                break;
+            }
+            if leaf {
+                key.rsplit_once('@')?;
+                let n = feed.source(key)?;
+                let goal = feed
+                    .objectives
+                    .iter()
+                    .find(|g| g.id == n.objective_id)
+                    .map(|g| g.title.as_str())
+                    .unwrap_or_default();
+                let detail = n.description();
+                let text = [goal, &n.title, &detail]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                rows.push(format!(
+                    "[{} {} {}] {}",
+                    clock(n.at),
+                    n.kind,
+                    n.status,
+                    text
+                ));
+                bytes += text.len() + 1;
+                // Keep the full sequence for the model, but never show a superseded local verdict.
+                if !seen.insert(&n.id) {
+                    continue;
+                }
+                let important = matches!(
+                    n.status.as_str(),
+                    "failed" | "blocked" | "needs_user" | "needs_review"
+                );
+                let routine = matches!(n.kind.as_str(), "task" | "delegation") && !important;
+                let status = status_label(&n.status);
+                let title = if status.is_empty()
+                    || n.title.starts_with(status)
+                    || (!routine && n.status == "completed")
+                {
+                    n.title.clone()
+                } else {
+                    format!("{status} · {}", n.title)
+                };
+                headlines.push((routine, title));
+            } else {
+                let r = history.iter().rev().find(|r| r.id == *key)?;
+                rows.push(format!("[{}–{}]\n{}", clock(r.start), clock(r.end), r.text));
+                bytes += r.text.len() + 1;
+                // Older children can contain superseded failures and requests.
+                if headlines.is_empty() {
+                    headlines.extend(r.summary.progress.iter().map(|s| (false, s.clone())));
+                }
+            }
+        }
+        rows.reverse();
+        headlines.sort_by_key(|(routine, _)| *routine);
+        let mut progress = Vec::new();
+        for (routine, title) in headlines {
+            if progress.len() == 2 || (routine && !progress.is_empty()) {
+                break;
+            }
+            if !title.is_empty() && !progress.contains(&title) {
+                progress.push(title);
+            }
+        }
+        Some((tail(&rows.join("\n"), INPUT_BYTES).to_owned(), progress))
+    }
+}
+
+async fn summarize(
+    model: &str,
+    minutes: u32,
+    input: &str,
+    context: Option<(String, Vec<String>)>,
+) -> (String, String, Summary) {
     let label = if model.is_empty() {
         "local".to_owned()
     } else {
         let result = tokio::time::timeout(
             Duration::from_secs(60),
-            crate::timeline_model::summarize(model, minutes, input),
+            crate::timeline_model::summarize(
+                model,
+                minutes,
+                context.as_ref().map_or(input, |(text, _)| text.as_str()),
+            ),
         )
         .await;
         if let Ok(Ok(text)) = result
@@ -191,7 +306,10 @@ async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String, S
         .collect::<Vec<_>>();
     lines.dedup();
     let text = tail(&lines.join("\n"), TEXT_BYTES).to_owned();
-    let progress = text.lines().rev().take(3).map(str::to_owned).collect();
+    let progress = context
+        .map(|(_, titles)| titles)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| text.lines().rev().take(2).map(str::to_owned).collect());
     (
         text,
         label,
@@ -204,7 +322,8 @@ async fn summarize(model: &str, minutes: u32, input: &str) -> (String, String, S
 
 impl State {
     async fn advance(&mut self, now: i64, material: &str, model: &str) -> Result<bool> {
-        self.advance_with_source(now, material, model, None).await
+        self.advance_with_source(now, material, model, None, None)
+            .await
     }
 
     async fn advance_with_source(
@@ -213,6 +332,7 @@ impl State {
         material: &str,
         model: &str,
         source: Option<String>,
+        feed: Option<&crate::timeline_feed::Feed>,
     ) -> Result<bool> {
         ensure!(
             (0..=i64::MAX - 14400).contains(&now),
@@ -226,12 +346,13 @@ impl State {
             if window.input.is_empty() || end > now {
                 continue;
             }
+            let context = feed.and_then(|f| window.material(f, &self.history, level == 0));
             let Window {
                 start,
                 input,
                 sources,
             } = std::mem::take(&mut self.pending[level]);
-            let (text, model, summary) = summarize(model, minutes, &input).await;
+            let (text, model, summary) = summarize(model, minutes, &input, context).await;
             let id = format!("r{minutes}-{start}");
             if level + 1 < LEVELS.len() {
                 let parent = &mut self.pending[level + 1];
@@ -333,28 +454,21 @@ impl State {
                 .find(|o| o.id == n.objective_id)
                 .map(|o| o.title.as_str())
                 .unwrap_or_default();
-            let status = match n.status.as_str() {
-                "completed" => "已完成",
-                "failed" => "失败",
-                "cancelled" => "已取消",
-                "blocked" => "受阻",
-                "needs_user" => "需要你",
-                "needs_review" => "待确认",
-                "in_progress" => "进行中",
-                "waiting" => "等待中",
-                _ => "",
-            };
+            let status = status_label(&n.status);
             let text = [n.title.as_str(), status, n.description().as_str(), goal]
                 .into_iter()
                 .filter(|x| !x.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            self.advance_with_source(n.at, &text, model, Some(n.source_key()))
+            self.advance_with_source(n.at, &text, model, Some(n.source_key()), Some(feed))
                 .await?;
             self.through = n.seq;
             changed = true;
         }
-        Ok(self.advance(now, "", model).await? || changed)
+        Ok(self
+            .advance_with_source(now, "", model, None, Some(feed))
+            .await?
+            || changed)
     }
 }
 pub async fn tick_feed(session: &str) -> Result<Vec<Report>> {
@@ -472,6 +586,43 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn local_reports_prefer_recovery_over_tasks_and_stale_checks() -> Result<()> {
+        use crate::timeline_feed::{Feed, Node};
+        let node = |id: &str, seq: u64, at: i64, kind: &str, status: &str, title: &str| Node {
+            id: id.into(),
+            seq,
+            at,
+            kind: kind.into(),
+            status: status.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let mut recovered = node("a", 2, 40, "verification", "completed", "索引已恢复");
+        recovered
+            .history
+            .push(node("a", 1, 20, "verification", "failed", "索引断开"));
+        let feed = Feed {
+            nodes: vec![
+                recovered,
+                node("b", 3, 60, "delegation", "completed", "编写脚本"),
+                node("c", 4, 70, "task", "blocked", "邮件发送"),
+            ],
+            ..Default::default()
+        };
+        let mut state = State::default();
+        state.ingest(&feed, 80, "").await?;
+        let (input, _) = state.pending[0].material(&feed, &[], true).unwrap();
+        assert!(input.contains("verification failed") && input.contains("delegation completed"));
+        assert!(input.find("索引断开").unwrap() < input.find("索引已恢复").unwrap());
+        state.ingest(&feed, 920, "").await?;
+        let r = &state.history[0];
+        assert_eq!(r.summary.progress, ["受阻 · 邮件发送", "索引已恢复"]);
+        assert_eq!(r.node_ids, ["a@1", "a@2", "b@3", "c@4"]);
+        assert!(r.text.contains("编写脚本"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn delayed_tick_keeps_recovery_out_of_the_failure_window() -> Result<()> {
         use crate::timeline_feed::{Feed, Node};
         let mut state = State::default();
@@ -504,6 +655,21 @@ mod tests {
         );
         assert!(feed.source("n1@3").is_none());
         assert_eq!(state.history[1].node_ids, ["n1@2"]);
+        let (material, _) = state.pending[1]
+            .material(&feed, &state.history, false)
+            .unwrap();
+        assert_eq!(
+            material,
+            format!(
+                "[{}–{}]\n失败\n[{}–{}]\n通过",
+                clock(20),
+                clock(920),
+                clock(920),
+                clock(1820)
+            )
+        );
+        state.ingest(&feed, 3620, "").await?;
+        assert_eq!(state.history[2].summary.progress, ["通过"]);
         Ok(())
     }
     #[tokio::test]
