@@ -220,15 +220,23 @@ mod tests {
     fn delivery_belongs_to_one_result_revision() -> Result<()> {
         let mut feed = Feed::default();
         let mut input: Input = serde_json::from_value(
-            serde_json::json!({"objective":"release","events":[{"work_id":"build","title":"构建","kind":"result","delivery":{"scope":"v1","committed":true,"verified":true}}]}),
+            serde_json::json!({"objective":"release","events":[{"work_id":"build","title":"时间线可分开查看工作和摘要，尚未上线","kind":"result","verification":"179 项定向测试通过","delivery":{"scope":"v1","committed":true,"verified":true}}]}),
         )?;
         feed.apply(&input, None)?;
         assert_eq!(feed.projection()[0].delivery, input.events[0].delivery);
         let key = feed.nodes[0].source_key();
+        let id = feed.nodes[0].id.clone();
+        input.events[0].change = Change::Update;
+        input.events[0].title = "时间线已在本机生效，摘要可从底栏查看".into();
+        input.events[0].verification = "四个入口与共享服务版本一致".into();
         input.events[0].delivery.as_mut().unwrap().deployment = Some(Deployment::Deployed);
         feed.apply(&input, None)?;
         assert!(feed.nodes[0].description().contains("已部署"));
-        assert!(!feed.source(&key).unwrap().description().contains("已部署"));
+        assert_eq!(feed.nodes.len(), 1);
+        assert_eq!(feed.nodes[0].id, id);
+        let previous = feed.source(&key).unwrap();
+        assert_eq!(previous.verification, "179 项定向测试通过");
+        assert!(!previous.description().contains("已部署"));
         input.events[0].delivery = None;
         input.events[0].change = Change::Evidence;
         input.events[0].evidence = "验收记录".into();
@@ -1258,16 +1266,16 @@ impl Feed {
 }
 pub fn schema() -> serde_json::Value {
     serde_json::json!({"type":"object","additionalProperties":false,
-"description":"Publish public milestones with or without task edits. Keep the same objective key for follow-ups. No private reasoning or worker internals.",
+"description":"Publish public outcomes and decisions. Keep the objective and work_id for the same deliverable through implementation, verification and deployment, even across turns. Skip routine steps, private reasoning and worker internals.",
 "properties":{"objective":{"type":"string","minLength":1},"title":{"type":"string","minLength":1},"status":{"type":"string","enum":["in_progress","completed","needs_review","blocked","cancelled"]},
 "events":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","title"],"properties":{
 "change":{"type":"string","enum":["create","update","evidence"],"description":"Use work_id. Create once, update a conclusion, or add detail/evidence without moving the work. Omit for automatic upsert."},
 "status":{"type":"string","enum":["in_progress","blocked","failed","needs_review","completed","cancelled"]},
-"kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1},"detail":{"type":"string"},
+"kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1,"description":"State what changed for the user and whether it is usable. Keep the latest conclusion understandable on its own. Put test counts and commit IDs in verification or evidence."},"detail":{"type":"string","description":"Explain impact, a key trade-off or a remaining limitation without repeating the title. Say what the user needs to decide only when action is required."},
 "metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
 "verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
 "delivery":{"type":"object","additionalProperties":false,"required":["scope"],"description":"For result only. Supply the complete set of confirmed facts for a single artifact or version on each update. Omit unknown deployment.","properties":{"scope":{"type":"string","minLength":1},"committed":{"type":"boolean"},"verified":{"type":"boolean"},"deployment":{"type":"string","enum":["not_deployed","deployed","rolled_back"]}}},
-"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Stable work key. Updates with the same key reuse one timeline item."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
+"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Choose a stable key for the deliverable, e.g. timeline-reading. Reuse it when the conclusion changes. Give independent deliverables distinct keys. Do not derive it from a stage, timestamp or commit."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
 }
 pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem]) -> Result<()> {
     read(&path(session)?)?.apply(input, Some((plan, items)))
