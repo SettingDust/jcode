@@ -290,8 +290,27 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         if row.starts_with("R 摘要 ") {
             continue;
         }
+        if let Some(label) = row.strip_prefix("◇ ") {
+            let (left, right) = label
+                .rsplit_once(" · ")
+                .filter(|(_, v)| matches!(*v, "尚未部署" | "已部署" | "已回滚"))
+                .unwrap_or((label, ""));
+            result.push(columns(
+                Line::styled(left.to_owned(), Style::default().fg(rgb(122, 207, 193))),
+                right,
+                if right == "已部署" {
+                    rgb(122, 207, 193)
+                } else {
+                    rgb(246, 218, 154)
+                },
+                width,
+            ));
+            continue;
+        }
+        if row.starts_with("◆ 离开期间") {
+            anchor = Some(result.len());
+        }
         if let Some(level) = row.strip_prefix("时间线\t") {
-            result.push(Line::default());
             let mut tabs = Line::from("时间线    ");
             for name in ["概览", "标准", "详细"] {
                 let style = if name == level {
@@ -307,8 +326,27 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             result.push(fit(&tabs, width));
             continue;
         }
+        if let Some(text) = row.strip_prefix("▿ ") {
+            let style = Style::default().fg(if text.ends_with('？') {
+                rgb(246, 218, 154)
+            } else {
+                dim_color()
+            });
+            for part in markdown::wrap_line(
+                Line::styled(text.to_owned(), style),
+                width.saturating_sub(9).max(1),
+            ) {
+                let mut item = Line::from("│        ");
+                item.spans.extend(part.spans);
+                item.style = item.style.bg(rgb(41, 45, 66));
+                result.push(fit(&item, width));
+            }
+            continue;
+        }
         if row.starts_with(['▶', '▷', '▸', '·', '▹', '▪', '↵'])
-            && (content.contains("时间线\t") || content.contains("◆ 工作来源"))
+            && (content.contains("时间线\t")
+                || content.contains("◆ 工作来源")
+                || content.starts_with("◆ 时段报告"))
         {
             let (left, right) = row.split_once('\t').unwrap_or((row, ""));
             if summary && let Some(text) = row.strip_prefix("▹ ") {
@@ -413,11 +451,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     .strip_prefix("▹ ")
                     .or_else(|| left.strip_prefix("↵ ").filter(|_| summary))
                     .unwrap_or(left);
-                let indent = if left.starts_with("▹ ") && Line::from(text).width() + 9 > width {
-                    "     "
-                } else {
-                    "       "
-                };
+                let indent = "       ";
                 let ink = if left.starts_with(['↵', '▪']) {
                     accent_color()
                 } else {
@@ -445,7 +479,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     }),
                 ),
             );
-            if highlighted || summary {
+            if highlighted {
                 item.style = item.style.bg(if summary {
                     rgb(41, 36, 61)
                 } else {
@@ -637,6 +671,7 @@ pub(super) fn draw(
             {
                 "目标  G"
             }
+            TimelineView::Live if content.starts_with("◆ 时段报告") => "回顾",
             TimelineView::Live if duration.is_some() => duration.unwrap_or_default(),
             TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 周期",
             TimelineView::Live if title_width >= 30 => "Timeline R 周期",
@@ -702,6 +737,7 @@ pub(super) fn draw(
         }
         if let Some(p) = percent
             && !content.contains("时间线\t")
+            && !content.starts_with("◆ 时段报告")
             && !content.contains("◆ 工作来源")
             && !content.contains("◆ 引用到主输入栏")
             && duration.is_none()
@@ -758,13 +794,15 @@ pub(super) fn draw(
             "←→ 选择  S 打开  Esc 返回"
         } else if content.contains("摘要\t") && content.contains("↵ 收起") {
             "Q 引用  Esc 返回"
+        } else if content.starts_with("◆ 时段报告") {
+            "↑↓ 选择  Enter 展开  R 周期  Esc 返回"
         } else if let Some(period) = content.lines().find(|row| row.starts_with("R 摘要 ")) {
             let keys = if content.contains("Space 筛选") {
                 "Tab 焦点  ↵ 筛选"
             } else if content.contains("Esc 清除") {
                 "Tab 焦点  Esc 清除"
             } else {
-                "Tab 焦点  ←→ 粒度  End 最新"
+                "Tab 焦点  ←→ 粒度  ↵ 展开"
             };
             footer = format!("{keys}  {period}");
             &footer
@@ -972,6 +1010,24 @@ mod layout_tests {
         assert!(lines[anchor - 2].to_string().ends_with("02:17"));
     }
     #[test]
+    fn timeline_return_at_42_columns() {
+        for (name, content) in ["overview", "review", "decision"]
+            .into_iter()
+            .zip(crate::tui::App::timeline_return_samples())
+        {
+            let (lines, _) = rows(&content, 42);
+            assert!(lines.iter().all(|line| line.width() <= 42));
+            let text = lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("概览"));
+            assert_eq!(text.contains("离开期间"), name == "review");
+            assert_eq!(text.contains("为什么不再缩短"), name == "decision");
+        }
+    }
+    #[test]
     fn projected_levels_at_42_columns() {
         use crate::timeline_feed::{Feed, Node, Objective, Task};
         let goal = |id: &str, name: &str| Objective {
@@ -1011,7 +1067,7 @@ mod layout_tests {
             .to_vec(),
             ..Default::default()
         };
-        let [standard, detail, overview] = crate::tui::App::timeline_level_samples(feed);
+        let [overview, standard, detail] = crate::tui::App::timeline_level_samples(feed);
         for (content, progress, task) in [
             (standard, true, false),
             (detail, true, true),

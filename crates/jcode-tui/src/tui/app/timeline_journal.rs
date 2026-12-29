@@ -19,6 +19,8 @@ pub(super) struct Journal {
     feed_checked: Option<Instant>,
     model: String,
     reports: Vec<Report>,
+    return_scroll: Option<(usize, bool)>,
+    return_work: Option<(String, i64)>,
     filter: Option<u32>,
     anchor: Option<i64>,
     reading: Option<String>,
@@ -131,14 +133,6 @@ impl Journal {
         }
         out
     }
-    pub(super) fn cycle_inline(&mut self, b: &mut super::timeline_live::Browser) {
-        self.filter = Some(match self.filter {
-            Some(15) => 60,
-            Some(60) => 240,
-            _ => 15,
-        });
-        self.locate(b, false);
-    }
     fn close_inline(&mut self) {
         self.reading = None;
         self.source_node = None;
@@ -148,52 +142,37 @@ impl Journal {
         self.raw = false;
         self.settings = false;
     }
-    fn locate(&mut self, b: &mut super::timeline_live::Browser, explicit: bool) {
-        let selected = b.selected();
-        let reading = selected.is_some_and(|n| n.kind == "report");
-        if reading {
-            if let Some(r) = self
-                .reports
-                .iter()
-                .find(|r| Some(&r.id) == selected.map(|n| &n.id))
-            {
-                if !self.anchor.is_some_and(|t| r.start <= t && t < r.end) {
-                    self.anchor = Some(r.start + (r.end - r.start) / 2);
-                }
-            }
-        } else if !explicit {
-            self.anchor = None;
+    pub(super) fn browsing(&self) -> bool {
+        self.return_scroll.is_some()
+    }
+    fn enter_reports(&mut self, b: &super::timeline_live::Browser, scroll: (usize, bool)) {
+        if !self.browsing() {
+            self.return_scroll = Some(scroll);
+            self.return_work = b.selected().map(|n| (n.id.clone(), n.at));
+            self.anchor = self.return_work.as_ref().map(|(_, at)| *at);
         }
-        let open = explicit || (reading && b.open);
-        let work = selected
-            .filter(|_| !explicit && !reading && (b.cursor > 0 || b.open))
-            .map(|n| n.id.clone());
+        self.filter.get_or_insert(15);
         self.close_inline();
-        b.resume_latest();
-        self.sync_inline(b);
-        let rows = self.rows();
-        let target = self.position(&rows).map(|i| rows[i].id.clone());
-        let id = work.or_else(|| target.filter(|_| explicit || reading));
-        let pos = id
-            .as_ref()
-            .and_then(|id| b.nodes().position(|n| n.id == *id));
-        if let (Some(id), Some(pos)) = (id, pos) {
-            b.cursor = pos;
-            if open {
-                b.open = true;
-                self.reading = Some(id);
-            }
+        if self.anchor.is_none() {
+            self.select_report(0);
+        }
+    }
+    fn select_report(&mut self, i: usize) {
+        if let Some(r) = self.rows().get(i) {
+            self.anchor = Some(r.start + (r.end - r.start) / 2);
         }
     }
     pub(super) fn inline_target(&self, b: &super::timeline_live::Browser) -> Option<String> {
-        let row = b.selected()?;
-        if b.open && row.kind == "report" {
+        if self.browsing() {
             if let Some(key) = &self.source_node {
                 return (key.contains('@') && b.feed.source(key).is_some()).then(|| key.clone());
             }
-            return self.reading.clone();
+            return self.reading.clone().or_else(|| {
+                let rows = self.rows();
+                Some(rows[self.position(&rows)?].id.clone())
+            });
         }
-        Some(row.id.clone())
+        Some(b.selected()?.id.clone())
     }
     fn panel_target(
         &self,
@@ -226,9 +205,8 @@ impl Journal {
         b: &super::timeline_live::Browser,
     ) -> Option<crate::timeline_feed::Node> {
         let mut key = self.inline_target(b)?;
-        let row = b.selected()?;
-        if row.kind != "report" {
-            return Some(row.clone());
+        if !self.browsing() {
+            return b.selected().cloned();
         }
         if self.selecting && self.source_node.is_none() {
             let r = self.reports.iter().find(|r| r.id == key)?;
@@ -248,73 +226,65 @@ impl Journal {
         Some(n)
     }
     pub(super) fn render_live(&self, b: &super::timeline_live::Browser) -> String {
-        let detail = (self.settings
-            || (b.open
-                && self.reading.is_some()
-                && b.selected().is_some_and(|n| n.kind == "report")))
-        .then(|| self.report_text(&b.feed));
-        b.render_inline(detail.as_deref())
-    }
-
-    fn sync_inline(&self, b: &mut super::timeline_live::Browser) {
-        let period = self.filter.unwrap_or(15);
-        let rows = self
-            .reports
-            .iter()
-            .rev()
-            .filter(|r| r.minutes == period)
-            .map(|r| crate::timeline_feed::Node {
-                id: r.id.clone(),
-                at: r.end,
-                kind: "report".into(),
-                title: headline(r),
-                metric: {
-                    let range = interval(r);
-                    if range.matches(' ').count() == 1 {
-                        range.split_once(' ').unwrap().1.replace('–', " – ")
-                    } else {
-                        range
-                    }
-                },
-                objective_id: b.feed.current.clone(),
-                task_ids: if r.child_report_ids.is_empty() && !r.node_ids.is_empty() {
-                    let mut common: Vec<_> = b
-                        .feed
-                        .objective()
-                        .into_iter()
-                        .flat_map(|o| &o.tasks)
-                        .map(|t| t.id.clone())
-                        .collect();
-                    for key in &r.node_ids {
-                        let Some(node) = b
-                            .feed
-                            .source(key)
-                            .filter(|n| key.contains('@') && n.objective_id == b.feed.current)
-                        else {
-                            common.clear();
-                            break;
-                        };
-                        common.retain(|id| node.task_ids.contains(id));
-                        if common.is_empty() {
-                            break;
-                        }
-                    }
-                    common
+        if b.quote.is_some() {
+            return b.render();
+        }
+        if self.settings {
+            return self.report_text(&b.feed);
+        }
+        if !self.browsing() {
+            return b.render();
+        }
+        let mut out = format!(
+            "◆ 时段报告  {}m\tR 周期  Esc 返回\n",
+            self.filter.unwrap_or(15)
+        );
+        if let Some(id) = &self.reading {
+            if let Some(r) = self.reports.iter().find(|r| &r.id == id) {
+                let _ = writeln!(out, "▶\t摘要\t{}\t↵ 收起", interval(r));
+            }
+            for row in self.report_text(&b.feed).lines() {
+                if row.starts_with("↵ ") {
+                    let _ = writeln!(out, "{row}");
                 } else {
-                    Vec::new()
-                },
-                detail: r.text.clone(),
-                ..Default::default()
-            })
-            .collect();
-        b.set_reports(rows, period, &self.reports);
+                    let _ = writeln!(out, "▹ {}", row.strip_prefix("│ ").unwrap_or(row));
+                }
+            }
+        } else {
+            let rows = self.rows();
+            let pos = self.position(&rows);
+            if pos.is_none() {
+                let _ = writeln!(
+                    out,
+                    "! {} 暂无摘要",
+                    self.anchor.map(time).unwrap_or_default()
+                );
+            }
+            for (i, r) in rows
+                .iter()
+                .enumerate()
+                .skip(pos.unwrap_or(0).saturating_sub(2))
+                .take(15)
+            {
+                let _ = writeln!(
+                    out,
+                    "{}\t摘要\t{}\t↵ 展开\n▹ {}",
+                    if Some(i) == pos { "▶" } else { "▷" },
+                    interval(r),
+                    headline(r)
+                );
+            }
+        }
+        out
     }
     fn rows(&self) -> Vec<&Report> {
-        self.reports
+        let mut rows: Vec<_> = self
+            .reports
             .iter()
-            .rev()
-            .filter(|r| self.filter.is_none_or(|m| r.minutes == m))
-            .collect()
+            .filter(|r| r.minutes == self.filter.unwrap_or(15))
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.end));
+        rows
     }
     fn position(&self, rows: &[&Report]) -> Option<usize> {
         if let Some(t) = self.anchor {
@@ -469,7 +439,6 @@ impl App {
             session,
             ..Default::default()
         };
-        self.journal.sync_inline(&mut self.timeline.browser);
         if self.timeline.view == TimelineView::Discussion {
             self.timeline.view = TimelineView::Live;
         }
@@ -480,19 +449,22 @@ impl App {
             return false;
         }
         let mut changed = self.journal.poll();
-        if changed {
-            self.journal.sync_inline(&mut self.timeline.browser);
+        let mut received = false;
+        let visible = self.client_focused
+            && self.timeline_visible()
+            && self.timeline.view == TimelineView::Live
+            && !self.journal.browsing();
+        if !visible {
+            self.timeline.browser.visibility(false);
         }
         if let Some(rx) = &self.journal.feed_read {
             match rx.try_recv() {
                 Ok((feed, action)) => {
+                    received = true;
                     self.journal.feed_read = None;
                     if feed.revision != self.timeline.browser.feed.revision {
                         let browser = &mut self.timeline.browser;
                         browser.refresh(feed);
-                        if !self.journal.reports.is_empty() {
-                            self.journal.sync_inline(browser);
-                        }
                         changed = true;
                     }
                     if let Some(a) = action
@@ -543,10 +515,9 @@ impl App {
                 }
             });
         }
-        let visible = self.client_focused
-            && self.timeline_visible()
-            && self.timeline.view == TimelineView::Live;
-        changed |= self.timeline.browser.visibility(visible);
+        if visible && received {
+            changed |= self.timeline.browser.visibility(true);
+        }
         if changed && self.todos_view_enabled {
             self.refresh_todos_view_now();
         }
@@ -647,10 +618,10 @@ impl App {
                 }
             };
             self.timeline.view = TimelineView::Live;
-            self.journal.locate(&mut self.timeline.browser, true);
-            if self.journal.reading.is_none() {
-                self.set_status_notice("当前范围没有可显示的摘要");
-            }
+            self.journal.enter_reports(
+                &self.timeline.browser,
+                (self.diff_pane_scroll, self.diff_pane_auto_scroll),
+            );
         } else {
             if self.journal.reply.is_some() {
                 self.set_status_notice("A Timeline answer is pending");
@@ -767,6 +738,9 @@ impl App {
             self.timeline.view = TimelineView::Discussion;
         }
         self.set_todos_view_enabled(true, true);
+        if cmd == "reports" {
+            self.diff_pane_focus = true;
+        }
         self.diff_pane_auto_scroll = true;
         self.diff_pane_scroll = usize::MAX;
         true
@@ -892,29 +866,59 @@ impl App {
         }
         let b = &mut self.timeline.browser;
         let j = &mut self.journal;
-        if !b.open || (!j.settings && !b.selected().is_some_and(|n| n.kind == "report")) {
-            j.close_inline();
-        }
-        if b.quote.is_some() || b.source {
+        if b.quote.is_some() || (b.source && !j.browsing()) {
             return false;
         }
-
-        if code == Char(',') && !j.settings && !b.focus_tasks && b.selected().is_some() {
-            j.settings = !j.settings;
-            b.open = true;
-        } else if j.settings {
+        if j.settings {
             if !matches!(code, Esc | Enter | Char('s')) {
-                return false;
+                return true;
             }
             j.settings = false;
-            b.open = j.reading.is_some();
-        } else if code == Enter
-            && !b.open
-            && !b.focus_tasks
-            && let Some(n) = b.selected().filter(|n| n.kind == "report")
-        {
-            j.reading = Some(n.id.clone());
-            b.open = true;
+        } else if code == Char(',') {
+            j.settings = true;
+        } else if matches!(code, Char('r' | 'R')) {
+            if j.browsing() {
+                j.filter = Some(match j.filter {
+                    Some(15) => 60,
+                    Some(60) => 240,
+                    _ => 15,
+                });
+            }
+            j.enter_reports(b, (self.diff_pane_scroll, self.diff_pane_auto_scroll));
+        } else if !j.browsing() {
+            return false;
+        } else if j.reading.is_none() {
+            let rows = j.rows();
+            let pos = j.position(&rows);
+            match code {
+                Esc => {
+                    let (scroll, auto) = j.return_scroll.take().unwrap();
+                    if let Some((id, at)) = j.return_work.take() {
+                        let pos = b
+                            .nodes()
+                            .enumerate()
+                            .min_by_key(|(_, n)| (n.id != id, n.at.abs_diff(at)))
+                            .map(|(i, _)| i);
+                        b.cursor = pos.unwrap_or(0);
+                    }
+                    self.refresh_todos_view_now();
+                    self.diff_pane_scroll = scroll;
+                    self.diff_pane_auto_scroll = auto;
+                    return true;
+                }
+                Enter => j.reading = pos.map(|i| rows[i].id.clone()),
+                Up | Down | Home | End => {
+                    let last = rows.len().saturating_sub(1);
+                    let next = match code {
+                        Home => 0,
+                        End => last,
+                        Up => pos.map_or(0, |i| i.saturating_sub(1)),
+                        _ => pos.map_or(0, |i| (i + 1).min(last)),
+                    };
+                    j.select_report(next);
+                }
+                _ => return false,
+            }
         } else if j.source_node.is_some() {
             if code != Esc {
                 return false;
@@ -924,7 +928,7 @@ impl App {
             match code {
                 Esc if j.selecting => j.selecting = false,
                 Esc if j.raw => j.raw = false,
-                Esc | Enter => {
+                Esc | Enter if !j.selecting => {
                     j.raw = false;
                     if let Some((id, index)) = j.parents.pop() {
                         j.reading = Some(id);
@@ -932,11 +936,10 @@ impl App {
                         j.selecting = true;
                     } else {
                         j.close_inline();
-                        b.resume_if_latest();
                     }
                 }
                 Left | Right if !j.selecting => return true,
-                Left | Right | Tab | Char('s' | 'S') if !j.raw => {
+                Left | Right | Enter | Char('s' | 'S') if !j.raw => {
                     let Some(r) = j.reports.iter().find(|r| Some(&r.id) == j.reading.as_ref())
                     else {
                         return false;
@@ -952,8 +955,13 @@ impl App {
                     } else if code == Right {
                         j.source = (j.source + 1) % count;
                     } else if let Some(id) = r.node_ids.get(j.source) {
-                        j.source_node = Some(id.clone());
+                        if id.contains('@') && b.feed.source(id).is_some() {
+                            j.source_node = Some(id.clone());
+                        }
                     } else if let Some(id) = r.child_report_ids.get(j.source - r.node_ids.len()) {
+                        if !j.reports.iter().any(|r| r.id == *id) {
+                            return true;
+                        }
                         j.parents.push((r.id.clone(), j.source));
                         j.reading = Some(id.clone());
                         j.source = 0;
@@ -1042,7 +1050,7 @@ mod reading_tests {
             id: "g".into(),
             ..Default::default()
         });
-        j.sync_inline(&mut b);
+        j.enter_reports(&b, (0, true));
         let view = j.render_live(&b);
         assert!(view.find("新报告").unwrap() < view.find("旧报告").unwrap());
         assert!(!view.contains("附录"));
@@ -1054,13 +1062,11 @@ mod reading_tests {
         assert_eq!(j.position(&j.rows()), Some(1));
         j.anchor = Some(2700);
         assert_eq!(j.position(&j.rows()), None);
+        assert!(j.render_live(&b).contains("暂无摘要"));
         j.anchor = Some(900);
-        j.locate(&mut b, true);
-        assert_eq!(b.cursor, 1);
-        assert!(j.render_live(&b).contains("附录"));
-        j.cycle_inline(&mut b);
-        assert_eq!(b.selected().unwrap().title, "小时");
-        assert!(b.open);
+        assert!(j.render_live(&b).contains("新报告"));
+        assert_eq!(b.cursor, 0);
+        assert!(!b.open);
     }
     #[test]
     fn timeline_inline_source_returns_to_report_and_quotes_pinned_version() {
@@ -1096,16 +1102,11 @@ mod reading_tests {
         });
         b.feed.nodes[0].history[0].objective_id = "g".into();
         b.feed.nodes[0].history[0].task_ids = vec!["t".into()];
-        app.journal.sync_inline(b);
-        b.task = Some("t".into());
-        assert_eq!(b.nodes().next().unwrap().id, "r");
-        app.journal.reports[0].node_ids.push("unavailable".into());
-        app.journal.sync_inline(b);
-        assert!(b.nodes().next().is_none());
-        app.journal.reports[0].node_ids.pop();
-        b.task = None;
-        app.journal.sync_inline(b);
-        b.cursor = 1;
+        b.feed.nodes[0].at = 899;
+        b.open = true;
+        app.diff_pane_scroll = 7;
+        assert!(app.report_key(Char('r')));
+        assert_eq!(app.timeline.browser.nodes().count(), 1);
         assert!(app.report_key(Enter));
         assert!(
             !app.journal
@@ -1131,7 +1132,7 @@ mod reading_tests {
         let b = &app.timeline.browser;
         let view = app.journal.render_live(b);
         assert!(
-            view.contains("新结论") && view.contains("旧结论") && view.contains("Esc 返回来源")
+            !view.contains("新结论") && view.contains("旧结论") && view.contains("Esc 返回来源")
         );
         let quoted = app.journal.inline_quote(b).unwrap();
         assert_eq!(
@@ -1146,8 +1147,10 @@ mod reading_tests {
         assert!(app.timeline.browser.open);
         assert!(app.report_key(Esc));
         assert!(app.report_key(Enter));
-        assert!(!app.timeline.browser.open);
-        assert_eq!(app.timeline.browser.cursor, 1);
+        assert!(app.report_key(Esc));
+        assert!(app.timeline.browser.open);
+        assert_eq!(app.diff_pane_scroll, 7);
+        assert_eq!(app.timeline.browser.selected().unwrap().id, "n");
     }
     #[test]
     fn timeline_child_source_back_and_original() {
@@ -1165,10 +1168,14 @@ mod reading_tests {
             {"id":"child","minutes":15,"start":0,"end":900,"model":"hidden","text":"另外的记录","progress":["子结论"]},
             {"id":"parent","minutes":60,"start":0,"end":3600,"model":"hidden","text":"小时结论","nodeIds":["missing@1"],"childReportIds":["child"]}
         ])).unwrap();
-        app.journal.sync_inline(b);
-        for code in [Enter, Char('s'), Right] {
+        assert!(app.report_key(Char('r')));
+        for code in [Enter, Char('s')] {
             assert!(app.report_key(code));
         }
+        assert!(app.journal.inline_quote(&app.timeline.browser).is_none());
+        assert!(app.report_key(Enter));
+        assert!(app.journal.source_node.is_none());
+        assert!(app.report_key(Right));
         assert_eq!(
             app.journal
                 .inline_quote(&app.timeline.browser)

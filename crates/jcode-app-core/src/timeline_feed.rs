@@ -41,6 +41,44 @@ pub struct Task {
     pub owner: String,
     pub reason: String,
 }
+/// Facts asserted together for one published result. Missing facts remain unknown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    pub scope: String,
+    #[serde(default)]
+    pub committed: bool,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub deployment: Option<Deployment>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deployment {
+    NotDeployed,
+    Deployed,
+    RolledBack,
+}
+impl Delivery {
+    pub fn label(&self) -> String {
+        let mut parts = vec![self.scope.as_str()];
+        if self.committed {
+            parts.push("已提交");
+        }
+        if self.verified {
+            parts.push("验证通过");
+        }
+        if let Some(status) = &self.deployment {
+            parts.push(match status {
+                Deployment::NotDeployed => "尚未部署",
+                Deployment::Deployed => "已部署",
+                Deployment::RolledBack => "已回滚",
+            });
+        }
+        parts.join(" · ")
+    }
+}
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Node {
     pub id: String,
@@ -56,6 +94,8 @@ pub struct Node {
     pub metric: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub verification: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub evidence: String,
     pub source: String,
@@ -91,6 +131,8 @@ pub struct Event {
     pub detail: String,
     pub metric: String,
     pub verification: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
     pub evidence: String,
     pub task_ids: Vec<String>,
     pub source: String,
@@ -168,6 +210,33 @@ mod tests {
         feed.current = "other".into();
         feed.push(failure);
         assert_eq!(feed.nodes.len(), 2);
+    }
+    #[test]
+    fn delivery_belongs_to_one_result_revision() -> Result<()> {
+        let mut feed = Feed::default();
+        let mut input: Input = serde_json::from_value(
+            serde_json::json!({"objective":"release","events":[{"work_id":"build","title":"构建","kind":"result","delivery":{"scope":"v1","committed":true,"verified":true}}]}),
+        )?;
+        feed.apply(&input, None)?;
+        assert_eq!(
+            feed.projection()[0].delivery.as_deref(),
+            Some("v1 · 已提交 · 验证通过")
+        );
+        let key = feed.nodes[0].source_key();
+        input.events[0].delivery.as_mut().unwrap().deployment = Some(Deployment::Deployed);
+        feed.apply(&input, None)?;
+        assert!(feed.nodes[0].description().contains("已部署"));
+        assert!(!feed.source(&key).unwrap().description().contains("已部署"));
+        input.events[0].delivery = None;
+        input.events[0].change = Change::Evidence;
+        input.events[0].evidence = "验收记录".into();
+        feed.apply(&input, None)?;
+        assert!(feed.nodes[0].description().contains("已部署"));
+        input.events[0].change = Change::Update;
+        input.events[0].title = "新版本".into();
+        feed.apply(&input, None)?;
+        assert!(feed.projection()[0].delivery.is_none());
+        Ok(())
     }
     #[test]
     fn work_id_updates_one_result_and_keeps_task_links() -> Result<()> {
@@ -738,7 +807,13 @@ mod tests {
 }
 impl Node {
     pub fn description(&self) -> String {
+        let delivery = self
+            .delivery
+            .as_ref()
+            .map(Delivery::label)
+            .unwrap_or_default();
         [
+            &delivery,
             &self.metric,
             &self.detail,
             &self.verification,
@@ -919,6 +994,7 @@ impl Feed {
                 node.status.clone_from(&old.status);
                 node.metric.clone_from(&old.metric);
                 node.verification.clone_from(&old.verification);
+                node.delivery.clone_from(&old.delivery);
                 node.task_ids.clone_from(&old.task_ids);
                 node.source.clone_from(&old.source);
             }
@@ -940,12 +1016,14 @@ impl Feed {
                 &node.status,
                 &node.metric,
                 &node.verification,
+                &node.delivery,
             ) == (
                 old.kind.as_str(),
                 &old.title,
                 &old.status,
                 &old.metric,
                 &old.verification,
+                &old.delivery,
             ) {
                 // Detail-only edits invalidate snapshots, not the report cursor or reading order.
                 if node.detail.is_empty() {
@@ -1115,6 +1193,17 @@ impl Feed {
                 !event.title.trim().is_empty(),
                 "activity event requires a public title"
             );
+            let mut delivery = event.delivery.clone();
+            if let Some(d) = &mut delivery {
+                d.scope = public(&d.scope);
+                ensure!(
+                    event.kind == "result"
+                        && event.change != Change::Evidence
+                        && !d.scope.is_empty()
+                        && (d.verified || d.committed || d.deployment.is_some()),
+                    "delivery requires a scoped result and an explicit fact"
+                );
+            }
             let mut ids = vec![];
             for key in &event.task_ids {
                 let matches: Vec<_> = obj
@@ -1146,6 +1235,7 @@ impl Feed {
                     detail: public(&event.detail),
                     metric: public(&event.metric),
                     verification: public(&event.verification),
+                    delivery,
                     evidence: public(&event.evidence),
                     source,
                     work_id: public(&event.work_id),
@@ -1174,6 +1264,7 @@ pub fn schema() -> serde_json::Value {
 "kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1},"detail":{"type":"string"},
 "metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
 "verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
+"delivery":{"type":"object","additionalProperties":false,"required":["scope"],"description":"For result only. Supply the complete set of confirmed facts for a single artifact or version on each update. Omit unknown deployment.","properties":{"scope":{"type":"string","minLength":1},"committed":{"type":"boolean"},"verified":{"type":"boolean"},"deployment":{"type":"string","enum":["not_deployed","deployed","rolled_back"]}}},
 "evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Stable work key. Updates with the same key reuse one timeline item."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
 }
 pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem]) -> Result<()> {

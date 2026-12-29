@@ -579,15 +579,16 @@ impl App {
             .timeline
             .project(session_id.as_deref(), todos, plan, &[], &tasks);
         match view {
-            TimelineView::Live if self.timeline.browser.feed.objective().is_some() => {
+            TimelineView::Live
+                if self.journal.browsing() || self.timeline.browser.feed.objective().is_some() =>
+            {
                 self.timeline.title = self
                     .timeline
                     .browser
                     .feed
                     .objective()
-                    .unwrap()
-                    .title
-                    .clone();
+                    .map(|goal| goal.title.clone())
+                    .unwrap_or_else(|| "会话回顾".into());
                 body = self.journal.render_live(&self.timeline.browser);
             }
             TimelineView::Live => {

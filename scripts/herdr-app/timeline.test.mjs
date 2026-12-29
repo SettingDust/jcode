@@ -124,7 +124,7 @@ test('return distinguishes routine events from important updates and supports di
   assert.ok(texts.includes('新增 1 条 ↑'));assert.equal(state.brief.important.length,0);
   await click('catch-up');state.away=true;
   feed.revision=3;feed.nodes.push({...feed.nodes.at(-1),seq:3,id:'choice',kind:'decision',title:'回访判断'});render();
-  assert.ok(texts.includes('新增 1 条 ↑'));assert.equal(state.brief.important[0].id,'choice');
+  assert.ok(texts.includes('离开期间'));assert.equal(state.brief.important[0].id,'choice');
   await click('catch-up');render();assert.equal(state.brief,null);
 });
 
@@ -150,8 +150,8 @@ test('event task_ids render task numbers at the end of the row',()=>{
   assert.equal(texts[texts.indexOf('已完成构建')+1],'01');
 });
 
-test('collapsed summaries preserve deployment status and similar product names',()=>{
-  const {feed,render,texts,truncated}=fixture();
+test('collapsed summaries preserve deployment status and similar product names',async()=>{
+  const {feed,render,texts,truncated,click}=fixture();await click('reports');
   for(const title of ['桌面和终端窄栏结论截断已修复并在回放中验证，本地提交未推送或部署。','白鹭洲站 Luma-Q7 已完成声学校准，白鹭州站 Luma-Q7S 暂缓校准。']){
     feed.reports=[{id:'brief',minutes:15,start:0,end:900,progress:[title],text:'进展 · '+title}];
     render();assert.ok(texts.includes(title)&&!truncated.has(title));
@@ -162,7 +162,7 @@ test('structured summary keeps one conclusion and quotes it separately from the 
   const {feed,state,texts,calls,click,render,hasButton}=fixture();
   feed.reports=[{id:'brief',minutes:15,start:0,end:900,progress:['测试通过。'],next:['测试通过','检查正式窗口。'],
     text:'进展 · 测试通过。\n下一步 · 测试通过\n检查正式窗口。',nodeIds:['linked'],model:'internal'}];
-  render();await click('summary-brief');
+  render();await click('reports');await click('summary-brief');
   assert.ok(!hasButton('raw')&&!hasButton('summary-source-brief-linked'));
   assert.ok(texts.includes('检查正式窗口。')&&!texts.includes('测试通过')&&!texts.includes('internal'));
   const scroll=state.events;
@@ -173,11 +173,11 @@ test('structured summary keeps one conclusion and quotes it separately from the 
   assert.equal(state.inlineReport,'brief');assert.equal(state.events,scroll);
 });
 
-test('saved summary renders inline and links back to its source event',async()=>{
+test('saved summary opens separately and links back to its source event',async()=>{
   const {hasSource,feed,render,texts,click,state,calls}=fixture();
   feed.reports=[{id:'summary',minutes:15,start:0,end:900,text:'阶段摘要',nodeIds:['linked']}];
   render();
-  assert.ok(texts.indexOf('阶段摘要')>=0&&texts.indexOf('阶段摘要')<texts.indexOf('linked'));
+  assert.ok(!texts.includes('阶段摘要'));await click('reports');assert.ok(texts.includes('阶段摘要')&&!texts.includes('linked'));
   await click('summary-summary');await click('all-sources');assert.ok(hasSource('summary','linked','linked')&&texts.some(x=>/^\d\d:\d\d  linked$/.test(x)));
   assert.equal(calls.length,0);assert.ok(!state.reports);
   await click('summary-source-summary-linked');assert.equal(state.node,'linked');
@@ -199,7 +199,7 @@ test('reading stays anchored through rollups, sources, node discussion and back'
   ];
   await click('reports');assert.ok(texts.indexOf('已提交，未部署。')>=0&&texts.indexOf('已提交，未部署。')<texts.indexOf('旧报告。'));
   await click('summary-b');assert.ok(!texts.includes('正文')&&texts.includes('需要你'));
-  assert.ok(texts.includes('linked')&&!texts.includes('报告详情'));
+  assert.ok(!texts.includes('linked')&&!texts.includes('报告详情'));
   await click('period60');assert.equal(state.anchor,1350);
   await click('summary-h');await click('all-sources');const scroll=state.events;
   await click('child-b');await click('all-sources');assert.ok(texts.includes('选一个窗口'));
@@ -207,7 +207,7 @@ test('reading stays anchored through rollups, sources, node discussion and back'
   await click('raw');assert.ok(texts.includes('正文'));await click('detail-back');assert.equal(state.events,scroll);
   await click('period15');assert.equal(state.anchor,1350);
   feed.reports.push({id:'c',minutes:15,start:1800,end:2700,text:'新报告'});render();
-  await click('period60');await click('period15');assert.equal(state.events.index,1);
+  await click('period60');await click('period15');assert.equal(state.journal.index,1);
   await click('period240');assert.ok(texts.includes('当前粒度暂无报告'));
   await click('settings');await click('reduce');await click('settings');assert.equal(motions.length,0);
   await click('return-live');await click('fold');assert.equal(motions.length,0);
@@ -234,14 +234,14 @@ test('separate result fields survive details and delegation IDs stay private',as
   Object.assign(feed.nodes[2],{metric:'38 px → 10 px',verification:'缩放通过',evidence:'位置截图',detail:'长说明'.repeat(60)});
   Object.assign(feed.nodes[1],{kind:'delegation',detail:'session_hog_124_xyz'});render();
   assert.ok(texts.includes('hog')&&!texts.join('').includes('session_hog'));
-  for(const key of ['38 px → 10 px','缩放通过','长说明'.repeat(60)])assert.ok(texts.includes(key));
   assert.ok(!texts.includes('位置截图'));await click('linked');assert.ok(texts.includes('位置截图'));
+  for(const key of ['38 px → 10 px','缩放通过','长说明'.repeat(60)])assert.ok(texts.includes(key));
   await click('proof-linked');assert.ok(texts.includes('缩放通过')&&texts.includes('位置截图'));
 });
 test('legacy reports have no invented sources, footer returns to live',async()=>{
   const {click,texts}=fixture();await click('reports');await click('period60');
   await click('summary-legacy');assert.ok(texts.includes('小时报告')&&!texts.some(x=>x.startsWith('定位到 ')));
-  await click('return-live');assert.ok(texts.includes('linked'));
+  await click('return-live');assert.ok(!texts.includes('linked'));await click('return-live');assert.ok(texts.includes('linked'));
 });
 test('fade only for new events, never polling, replay or reduced motion',()=>{
   const {feed,render,state,timers}=fixture();
@@ -298,8 +298,8 @@ test('review keeps stale worker snapshots in raw history and shows the submitted
   feed.objectives[0].status='needs_review';
   Object.assign(feed.nodes[1],{kind:'delegation',title:'旧委派',status:'pending',task_ids:['retired']});
   Object.assign(feed.nodes[2],{kind:'result',title:'已提交',verification:'待手测',metric:'12 项通过'});
-  feed.projection=[{id:'linked',kind:'work',level:'standard'},{id:'other',kind:'work',level:'detail'}];
-  render();assert.ok(texts.includes('待确认')&&!texts.includes('旧委派'));
+  feed.projection=[{id:'linked',level:'standard'},{id:'other',level:'detail'}];
+  render();assert.ok(texts.includes('待确认')&&!texts.includes('旧委派'));await click('linked');
   assert.ok(texts.includes('待手测')&&texts.includes('12 项通过'));
   await click('level-detail');assert.ok(texts.includes('旧委派'));
   await click('other');await click('proof-other');assert.equal(state.node,'other');
@@ -309,15 +309,15 @@ test('archived delivery has a compact count and preserves navigation and raw evi
   const {feed,render,click,texts,state}=fixture();
   Object.assign(feed.objectives[1],{status:'completed',tasks:[{id:'b',title:'核查',status:'completed'}]});
   Object.assign(feed.nodes[0],{kind:'result',metric:'12 项通过',verification:'待手测'});
-  render();await click('goals');await click('goalold');
+  render();await click('goals');await click('goalold');await click('old');
   assert.ok(texts.includes('1 / 1')&&texts.includes('12 项通过')&&texts.includes('待手测'));
-  await click('level-detail');await click('old');await click('proof-old');assert.equal(state.node,'old');
+  await click('level-detail');await click('proof-old');assert.equal(state.node,'old');
   await click('back');await click('now');assert.equal(state.activeGoal,'g');
 });
-test('review separates measured counts and explicit checks without inferring passes',()=>{
-  const {feed,render,texts}=fixture();feed.objectives[0].status='needs_review';
+test('review separates measured counts and explicit checks without inferring passes',async()=>{
+  const {feed,render,texts,click}=fixture();feed.objectives[0].status='needs_review';
   Object.assign(feed.nodes[2],{kind:'result',title:'请试用拖动手感',detail:'位置恢复已通过，可选快 / 慢',metric:'92 项定向测试通过，16 个原生场景，11 个终端状态检查'});
-  render();const result=feed.nodes[2];
+  render();const result=feed.nodes[2];await click('linked');
   assert.ok([result.title,result.detail,result.metric].every(x=>texts.includes(x)));
   assert.ok(!texts.some(x=>/场景通过|状态检查通过/.test(x)));
 });
@@ -350,15 +350,15 @@ test('sparse delivery preserves real milestones and leaves goal updates unnumber
   feed.nodes=[node('旧快照','task',1,completed),node('旧委派','delegation',2,completed),
     node('构建完成','task',3,completed),node('原生回放','verification',4),
     node('已上线','result',5,{verification,metric:'74 项定向测试通过，22 张原生图，20 张终端图'})];
-  feed.projection=feed.nodes.slice().reverse().map(({id,seq})=>({kind:'work',id,level:seq<3?'detail':'standard',labels:seq<=3?['01']:[]}));
-  render();
+  feed.projection=feed.nodes.slice().reverse().map(({id,seq})=>({id,level:seq<3?'detail':'standard',labels:seq<=3?['01']:[]}));
+  render();await click('level-standard');await click('已上线');
   for(const text of [feed.nodes.at(-1).metric,verification,'构建完成','原生回放'])assert.ok(texts.includes(text),text);
   assert.ok(!texts.includes('旧快照')&&!texts.includes('旧委派')&&!texts.includes('22 张通过'));
   assert.ok(!texts.includes('构建'));
   assert.equal(texts.filter(t=>t==='01').length,1);
   await click('all-tasks');assert.ok(texts.includes('构建'));
   assert.equal(texts.filter(t=>t==='01').length,2);
-  await click('已上线');await click('proof-已上线');assert.ok(state.node==='已上线'&&texts.includes(verification));
+  await click('proof-已上线');assert.ok(state.node==='已上线'&&texts.includes(verification));
   await click('back');await click('level-detail');assert.ok(texts.includes('旧快照')&&texts.includes('旧委派'));
 });
 
@@ -376,7 +376,7 @@ test('task tags preserve real boundaries and handoff verification',async()=>{
   render();
   assert.equal(texts.filter(t=>t==='01').length,3);
   assert.deepEqual(texts.filter(x=>['发布','回放'].includes(x)),['发布','回放','发布']);
-  assert.ok(texts.includes(feed.nodes[3].title)&&texts.includes(verification));
+  assert.ok(texts.includes(feed.nodes[3].title)&&!texts.includes(verification));
   await click('published');await click('proof-published');assert.ok(texts.includes(verification));
 });
 
@@ -389,7 +389,7 @@ test('activity-only delivery keeps the original handoff and hides a copied termi
   feed.nodes=[{...event,id:'work',title:'压缩版本证据',at:1,seq:1,kind:'progress'},
     {...event,id:'stale',at:2,seq:2,kind:'task',title:'构建',status:'completed',task_ids:['a']},
     {...event,id:'done',at:2,seq:3,kind:'result',title:'已更新',evidence:'c119f97df',verification}];
-  render();assert.ok(!texts.includes('Todo')&&texts.includes(verification));
+  render();assert.ok(!texts.includes('Todo')&&!texts.includes(verification));
   await click('done');assert.ok(texts.includes('c119f97df'));
   assert.ok(texts.lastIndexOf('已更新')<texts.indexOf('压缩版本证据')&&texts.includes('已更新'));
   await click('proof-done');assert.ok(texts.includes(verification));await click('back');
@@ -483,7 +483,7 @@ test('reopening reports preserves the anchor and latest is explicit',async()=>{
   feed.reports=[{id:'one',start:0,end:900,minutes:15,text:'旧报告'}];
   await click('reports');await click('return-live');
   feed.reports.push({id:'two',start:900,end:1800,minutes:15,text:'新报告'});
-  await click('reports');assert.equal(state.anchor,450);await click('jump-summary');assert.equal(state.events.index,1);
+  await click('reports');assert.equal(state.anchor,450);await click('jump-summary');assert.equal(state.journal.index,1);
   await click('latest');assert.equal(state.anchor,1350);
 });
 test('review elsewhere is visible, later tasks without nodes remain reachable',async()=>{
@@ -537,14 +537,15 @@ test('frozen rows and summaries retain exact source versions until now',async()=
   render();state.events.y=20;
   feed.nodes[2]={...feed.nodes[2],seq:4,title:'新版本'};
   feed.reports[0]={...feed.reports[0],text:'新摘要'};feed.revision=4;render();
-  assert.ok(texts.includes('linked')&&texts.includes('旧摘要')&&!texts.includes('新摘要'));
+  assert.ok(texts.includes('linked')&&!texts.includes('旧摘要')&&!texts.includes('新摘要'));await click('reports');assert.ok(texts.includes('新摘要'));
   await click('summary-r');await click('all-sources');assert.ok(texts.includes('来源已移出历史')&&!hasSource('r','linked','linked'));
   await click('summary-source-r-linked@2');assert.ok(texts.includes('旧版本'));
-  assert.equal(calls.at(-1).node,'linked@2');await click('back');await click('now');
-  assert.ok(texts.includes('新版本')&&texts.includes('新摘要'));
+  assert.equal(calls.at(-1).node,'linked@2');await click('back');
+
   await click('summary-quote-r-linked@2');assert.ok(texts.some(x=>x.includes('不会自动发送')));
   await click('confirm-quote');assert.equal(calls.at(-1).node,'linked@2');assert.equal(calls.at(-1).action,'quote');
   assert.equal(state.node,null);assert.equal(state.inlineReport,'r');assert.ok(!state.quoteDraft);
+  for(let i=0;i<3;i++)await click('return-live');assert.ok(texts.includes('linked'));await click('now');assert.ok(texts.includes('新版本')&&!texts.includes('新摘要'));
 });
 
 test('a goal switch and a new summary wait for return to live',async()=>{
@@ -556,10 +557,10 @@ test('a goal switch and a new summary wait for return to live',async()=>{
   feed.reports=[{id:'later',minutes:15,start:0,end:900,text:'新增摘要'}];
   render();
   assert.equal(state.activeGoal,'g');
-  assert.ok(!texts.includes('新增摘要')&&texts.some(t=>t.includes('1 项更新')));
+  assert.ok(!texts.includes('新增摘要')&&!texts.some(t=>t.includes('1 项更新')));
   await click('now');
   assert.equal(state.activeGoal,'old');
-  assert.ok(texts.includes('新增摘要'));
+  assert.ok(!texts.includes('新增摘要'));await click('reports');assert.ok(texts.includes('新增摘要'));
 });
 
 test('Core order, cumulative levels, labels and version history in both layouts',async()=>{
@@ -568,14 +569,15 @@ test('Core order, cumulative levels, labels and version history in both layouts'
     if(tracks)feed.objectives[0].tasks=[];
     feed.nodes[2].history=[{at:12,title:'先前标题',detail:'先前说明'}];
     feed.reports[0].id='r';
-    const work=(id,level)=>({kind:'work',level,id,labels:['任务甲','任务乙'],minutes:0});
-    feed.projection=[work('other','overview'),{kind:'summary',id:'r',level:'standard',labels:[],minutes:60},work('linked','standard'),work('old','detail')];
+    const work=(id,level)=>({level,id,labels:['任务甲','任务乙']});
+    feed.projection=[work('other','overview'),work('linked','standard'),work('old','detail')];
     render();assert.ok(!texts.includes('小时报告'));state.minutes=60;render();
-    assert.ok(texts.indexOf('other')>=0&&texts.indexOf('other')<texts.indexOf('小时报告')&&texts.indexOf('小时报告')<texts.indexOf('linked'));
-    assert.ok(texts.includes('摘要 · 1 小时 ⌄')&&!texts.includes('old')&&texts.includes('任务甲 / 任务乙'));
+    assert.equal(state.level,'overview');assert.ok(!texts.includes('linked'));await click('level-standard');
+    assert.ok(texts.indexOf('other')>=0&&texts.indexOf('other')<texts.indexOf('linked')&&!texts.includes('小时报告'));
+    assert.ok(texts.includes('时段摘要 ›')&&!texts.includes('old')&&texts.includes('任务甲 / 任务乙'));
     assert.ok(!texts.includes('先前标题'));await click('linked');assert.ok(texts.includes('先前说明'));await click('toggle-linked');
     await click('level-overview');assert.ok(texts.includes('other')&&!texts.includes('小时报告')&&!texts.includes('linked'));
-    await click('level-detail');assert.ok(['other','小时报告','linked','old'].every(x=>texts.includes(x)));
+    await click('level-detail');assert.ok(['other','linked','old'].every(x=>texts.includes(x)));
     assert.ok(texts.includes('先前标题')&&!texts.includes('先前说明'));
     await click('linked');assert.ok(texts.includes('先前说明'));await click('proof-linked');
     assert.ok(texts.includes('较早的记录')&&texts.includes('先前说明'));await click('back');
@@ -585,24 +587,26 @@ test('Core order, cumulative levels, labels and version history in both layouts'
 
 test('period and source navigation retain task scope, level and expanded row',async()=>{
   const {hasSource,feed,state,click,texts}=fixture();
-  feed.reports=[{id:'match',minutes:60,start:0,end:3600,text:'仅构建',nodeIds:['linked']},
+  feed.reports=[{id:'match',minutes:60,start:0,end:3600,text:'仅构建',nodeIds:['linked@3']},
     {id:'mixed',minutes:60,start:0,end:3600,text:'混合内容',nodeIds:['linked','other']}];
-  feed.projection=['match','mixed','linked'].map(id=>({id,kind:id==='linked'?'work':'summary',level:'standard',labels:[],minutes:60}));
-  await click('taska');await click('level-detail');await click('reports');await click('period60');
-  assert.ok(texts.includes('仅构建')&&!texts.includes('混合内容'));
+  feed.sources={'linked@3':{...feed.nodes[2],id:'linked@3'}};
+  feed.projection=[{id:'linked',level:'standard',labels:[]}];
+  await click('taska');await click('level-detail');await click('linked');await click('reports');await click('period60');
+  assert.ok(texts.includes('仅构建')&&texts.includes('混合内容'));
   await click('summary-match');await click('all-sources');const scroll=state.events;
-  await click('summary-source-match-linked');await click('back');
+  await click('summary-source-match-linked@3');await click('back');
   assert.equal(state.events,scroll);assert.equal(state.task,'a');assert.equal(state.level,'detail');
-  assert.ok(hasSource('match','linked','linked'));await click('summary-match');assert.ok(!hasSource('match','linked','linked'));
+  assert.ok(hasSource('match','linked@3','linked'));await click('summary-match');assert.ok(!hasSource('match','linked@3','linked'));
+  await click('return-live');assert.equal(state.expanded,'linked');assert.equal(state.events,scroll);
 });
 
-test('locating a saved interval extends mixed pagination and retains newer events',async()=>{
+test('locating a saved interval leaves work pagination unchanged',async()=>{
   const {hasSource,feed,render,click,texts,state}=fixture();
   feed.reports=[{id:'past',minutes:15,start:0,end:900,text:'更早摘要',nodeIds:['linked']}];
   for(let i=0;i<35;i++)feed.nodes.push({...feed.nodes[2],at:1000+i,title:'更新'+i,id:'new'+i});
   render();assert.ok(!texts.includes('更早摘要'));
   await click('reports');await click('jump-summary');
-  assert.equal(state.events.index,35);assert.ok(texts.includes('更新34')&&texts.includes('更早摘要'));
+  assert.equal(state.journal.index,0);assert.equal(state.limit,30);assert.ok(!texts.includes('更新34')&&texts.includes('更早摘要'));
   await click('summary-past');await click('all-sources');const scroll=state.events;
   await click('summary-source-past-linked');await click('back');
   assert.equal(state.events,scroll);assert.ok(hasSource('past','linked','linked'));
@@ -612,14 +616,14 @@ test('completed timeline locates a summary at the first row',async()=>{
   const {hasSource,feed,render,click,state,texts}=fixture();
   feed.objectives[0].status='completed';
   feed.reports=[{id:'saved',minutes:15,start:0,end:900,text:'交付摘要',nodeIds:['linked']}];
-  render();await click('reports');await click('jump-summary');assert.equal(state.events.index,0);
+  render();await click('reports');await click('jump-summary');assert.equal(state.journal.index,0);
   await click('summary-saved');await click('all-sources');assert.ok(hasSource('saved','linked','linked'));
 });
 
 test('expanding an unstructured summary replaces the preview',async()=>{
   const {feed,render,texts,click,hasButton}=fixture();
   feed.reports=[{id:'plain',minutes:15,start:0,end:900,text:'首句。补充说明。'}];
-  render();assert.ok(texts.includes('首句。'));
+  render();await click('reports');assert.ok(texts.includes('首句。'));
   await click('summary-plain');
   assert.deepEqual(texts.filter(t=>t.includes('首句')),['首句。补充说明。']);
   assert.ok(!hasButton('raw'));
@@ -639,9 +643,9 @@ test('300 px keeps later failure and recovery conclusions on wrapping lines',asy
     const verification='重新加载后再次运行全部检查，已恢复';
     feed.nodes=[{...base,kind:'result',seq:1},{...base,id:'failure',kind:'verification',seq:2,title,status:'failed'},
       {...base,id:'retry',kind:'verification',seq:3,title:'复查',verification}];
-    render();
+    render();assert.ok(!texts.includes(verification));await click('retry');
     for(const text of [title,verification])assert.ok(texts.includes(text)&&!truncated.has(text),text);
-    await click('retry');await click('proof-retry');assert.equal(state.node,'retry');
+    await click('proof-retry');assert.equal(state.node,'retry');
   }
 });
 
@@ -652,7 +656,7 @@ test('adjacent repeated summaries still expand to original text and mixed rows i
     feed.objectives[1].title='终端交互体验改进第二轮';
     feed.nodes[0].title='修复窗口位置';
     feed.reports=[{id:'r',minutes:15,start:0,end:900,progress:['修复窗口位置。'],text:'完整记录'}];
-    feed.projection=['r','old'].map(id=>({kind:id==='r'?'summary':'work',id,level:'standard',labels:[],minutes:15}));
+    feed.projection=[{id:'old',level:'standard',labels:[]}];
     render();
     assert.ok(texts.some(x=>x.endsWith('终端交互…第二轮')));
     assert.ok(texts.includes('修复窗口位置')&&!texts.includes('修复窗口位置。'));
@@ -661,7 +665,7 @@ test('adjacent repeated summaries still expand to original text and mixed rows i
     feed.reports[0].progress=['修复窗口位置。'];
     feed.objectives[1].title='';render();
     assert.ok(texts.some(x=>x.endsWith('其他目标')));
-    await click('summary-r');assert.ok(texts.includes('修复窗口位置。'));
+    await click('reports');await click('summary-r');assert.ok(texts.includes('修复窗口位置。'));
     await click('raw');assert.ok(texts.includes('完整记录'));
   }
 });
@@ -673,7 +677,7 @@ test('mixed rows lead with the whole verdict and never call a previous goal curr
   feed.objectives[1].title='当前目标';
   const key='layout::long_session_sidebar_minutes';
   feed.nodes=[{...feed.nodes[0],kind:'verification',task_ids:[],title:'`'+key+'` 复测未通过。'}];
-  feed.projection=[{kind:'work',id:feed.nodes[0].id,level:'standard',labels:[]}];
+  feed.projection=[{id:feed.nodes[0].id,level:'standard',labels:[]}];
   render();
   assert.ok(texts.includes('复测未通过 · '+key));
   assert.ok(texts.some(x=>x.endsWith('其他目标')));
@@ -683,9 +687,115 @@ test('Pencil 04 keeps the same three Todo rows while filtering completed work',a
   feed.objectives[0].status='completed';
   feed.objectives[0].tasks=Array.from({length:22},(_,i)=>({id:String(i+1),title:'工作'+(i+1),status:'completed'}));
   feed.nodes=['19','21','22'].map(id=>({id:'n'+id,title:'成果'+id,task_ids:[id],objective_id:'g',kind:'progress',at:+id}));
-  feed.projection=feed.nodes.map(n=>({kind:'work',id:n.id,level:'standard',labels:n.task_ids}));
-  render();await click('task19');
+  feed.projection=feed.nodes.map(n=>({id:n.id,level:'standard',labels:n.task_ids}));
+  render();await click('level-standard');await click('task19');
   for(const id of ['19','21','22'])assert.ok(hasButton('task'+id));
   assert.ok(texts.includes('成果19')&&!texts.includes('成果21'));
   await click('clear');assert.ok(texts.includes('成果21'));
+});
+
+test('overview fallback follows the filtered objective, preserves independent IDs and starts folded',async()=>{
+  const {feed,state,render,click,texts,hasButton}=fixture();
+  feed.nodes[0].task_ids=['a'];
+  feed.nodes[2].title=feed.nodes[1].title='同一分钟的进展';
+  feed.projection=[{id:'old',level:'overview',labels:[]},{id:'other',level:'standard',labels:[]},{id:'linked',level:'standard',labels:['01']}];
+  delete state.events;delete state.activeGoal;render();
+  assert.equal(state.level,'overview');assert.ok(state.folded&&!hasButton('taska'));
+  await click('fold');await click('taska');
+  assert.ok(hasButton('linked')&&!hasButton('other')&&!hasButton('old'));
+  assert.equal(texts.filter(t=>t==='同一分钟的进展').length,1);
+  await click('clear');await click('level-standard');render();
+  assert.ok(hasButton('linked')&&hasButton('other'));assert.equal(state.level,'standard');
+});
+
+test('delivery uses only the latest matching result and never fills an absent scope from another release',async()=>{
+  const {feed,render,click,texts}=fixture();
+  feed.nodes.forEach(n=>n.kind='result');
+  const row=(id,delivery)=>({id,delivery,level:'overview',labels:[],attention:'result'});
+  feed.projection=[row('old','其他目标已部署'),row('other'),row('linked','旧版已部署')];
+  feed.objectives[0].status='completed';render();
+  assert.ok(!texts.some(t=>t.includes('部署')));
+  feed.projection[1].delivery='本地提交 · 验证通过';render();
+  assert.ok(texts.includes('本地提交 · 验证通过')&&!texts.includes('旧版已部署'));
+  await click('taska');assert.ok(texts.includes('旧版已部署')&&!texts.includes('本地提交 · 验证通过'));
+  feed.projection[2].delivery='部署已撤回';render();assert.ok(texts.includes('部署已撤回')&&!texts.includes('旧版已部署'));
+  await click('clear');await click('goals');await click('goalold');assert.ok(!texts.includes('其他目标已部署'));
+});
+
+test('catch-up shows delivery once while the work keeps its own title and detail',async()=>{
+  const {feed,render,state,texts,click}=fixture();
+  feed.revision=3;feed.nodes.forEach((n,i)=>Object.assign(n,{at:100+i,seq:i+1}));
+  feed.projection=feed.nodes.map(n=>({id:n.id,level:'overview',labels:[]}));render();
+  state.away=true;state.leftAt=110;feed.revision=4;
+  const delivery='客户端 · 已提交 · 尚未部署';
+  feed.nodes.push({...feed.nodes[2],id:'latest',seq:4,at:111,kind:'result',title:'支持引用',detail:'保留原草稿'});
+  feed.projection.unshift({id:'latest',level:'overview',attention:'result',labels:[],delivery});render();
+  for(const line of ['支持引用','保留原草稿',delivery])assert.equal(texts.filter(t=>t===line).length,1);
+  await click('catch-up');assert.ok(texts.includes('尚未部署'));
+});
+
+test('one return highlights Core attention, ignores delayed work and evidence, and keeps a fixed cutoff',async()=>{
+  const {feed,render,click,state,texts}=fixture();
+  feed.revision=3;feed.nodes.forEach((n,i)=>Object.assign(n,{at:100+i,seq:i+1}));
+  feed.projection=feed.nodes.map(n=>({id:n.id,level:'overview',labels:[]}));render();
+  state.away=true;state.leftAt=110;feed.revision=4;feed.nodes[2].evidence='补充证据';render();assert.ok(!state.brief);
+  state.away=true;state.leftAt=110;
+  const add=(id,at,attention,level='overview')=>{
+    feed.nodes.push({...feed.nodes[2],at,seq:++feed.revision,id,title:id,kind:id==='新版'?'result':'progress'});
+    feed.projection.unshift({id,attention,level,labels:[],delivery:id==='新版'?'新版已验证':undefined});
+  };
+  add('迟到',90,'action');add('复测通过',111,'recovery');add('需处理',112,'action');add('决定',113,'decision');add('新版',114,'result');
+  render();assert.equal(state.brief.count,4);assert.equal(state.brief.important[0].id,'需处理');
+  assert.ok(!texts.includes('新版已验证'));const cutoff=state.brief.cutoff;
+  add('后续',115,undefined,'detail');render();assert.equal(state.brief.cutoff,cutoff);assert.equal(state.brief.count,4);
+  await click('changes');assert.equal(state.selected,'需处理');assert.ok(!state.brief&&texts.includes('新版已验证'));
+  state.away=true;render();assert.ok(!state.brief);
+  state.away=true;feed.revision=1;render();assert.equal(state.seen,1);assert.ok(!state.brief);
+});
+
+test('return while frozen defers the first snapshot until live and excludes later polling',async()=>{
+  const {feed,state,render,click}=fixture();
+  feed.revision=3;feed.nodes.forEach((n,i)=>n.seq=i+1);render();state.events.y=12;state.away=true;state.leftAt=110;
+  feed.nodes.push({...feed.nodes[2],id:'first',seq:4,kind:'decision'});feed.revision=4;render();
+  assert.equal(state.seen,3);assert.ok(!state.brief);
+  feed.nodes.push({...feed.nodes[2],id:'later',seq:5,kind:'result'});feed.revision=5;render();
+  await click('updates');assert.equal(state.brief.cutoff,4);assert.equal(state.brief.count,1);
+  await click('catch-up');render();assert.ok(!state.brief);
+});
+
+test('journal restores a selected work, scroll, parent sources and child report in reverse order',async()=>{
+  const {feed,state,click,render,hasButton,texts}=fixture();
+  feed.revision=3;feed.sources={};feed.reports=[{id:'h',minutes:60,start:0,end:3600,text:'父',childReportIds:['c']},
+    {id:'c',minutes:15,start:0,end:900,text:'子',nodeIds:['linked@2']}];render();
+  await click('linked');const scroll=state.events;scroll.y=22;render();
+  await click('reports');assert.equal(state.anchor,123);await click('period60');await click('summary-h');await click('all-sources');
+  const parent=state.journal;await click('child-c');await click('all-sources');
+  assert.ok(texts.includes('来源已移出历史')&&!hasButton('summary-quote-c-linked@2'));
+  await click('return-live');assert.equal(state.inlineReport,'c');await click('return-live');assert.equal(state.journal,parent);
+  assert.ok(hasButton('child-c'));await click('return-live');await click('return-live');await click('return-live');
+  assert.equal(state.events,scroll);assert.equal(state.events.y,22);assert.equal(state.expanded,'linked');assert.equal(state.frozen,3);
+});
+
+test('a disappeared work falls back to the nearest visible time and missing sources cannot be quoted',async()=>{
+  const {feed,render,click,state,texts,hasButton}=fixture();
+  feed.nodes[0].at=10;feed.nodes[1].at=110;feed.nodes[2].at=120;
+  feed.projection=feed.nodes.slice().reverse().map(({id})=>({id,level:'overview',labels:[]}));
+  feed.reports=[{id:'s',minutes:15,start:0,end:900,text:'摘要正文',nodeIds:['linked@3','linked']}];
+  feed.sources={'linked@3':{...feed.nodes[2],id:'linked@3'}};
+  feed.revision=3;render();await click('linked');await click('reports');await click('summary-s');await click('all-sources');
+  assert.ok(!hasButton('summary-quote-s-linked'));await click('summary-quote-s-linked@3');
+  feed.sources={};feed.revision=4;render();assert.ok(!hasButton('confirm-quote')&&texts.includes('来源已移出历史'));
+  await click('back');feed.nodes.pop();feed.projection.shift();feed.revision=5;
+  for(let i=0;i<3;i++)await click('return-live');
+  assert.equal(state.selected,'other');assert.equal(state.expanded,null);assert.equal(state.events.index,0);
+});
+
+test('delivery separates only the explicit Core deployment suffix',()=>{
+  const {feed,render,texts}=fixture();
+  feed.nodes[2].kind='result';feed.projection=[{id:'linked',level:'overview',labels:[],attention:'result'}];
+  for(const status of ['已部署','尚未部署','已回滚']){
+    feed.projection[0].delivery='本地 · 已提交 · 验证通过 · '+status;render();
+    assert.ok(texts.includes('本地 · 已提交 · 验证通过')&&texts.includes(status));
+  }
+  delete feed.projection[0].delivery;render();assert.ok(!texts.includes('已回滚'));
 });

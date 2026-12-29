@@ -366,7 +366,7 @@ fn attach_timeline(
     timeline["thread"] = value["timelineThread"].take();
     timeline["label"] = value["timelineLabel"].take();
     timeline["reports"] = json!(reports);
-    timeline["projection"] = json!(feed.projection(reports));
+    timeline["projection"] = json!(feed.projection());
     let mut sources = serde_json::Map::new();
     for key in reports.iter().flat_map(|r| &r.node_ids) {
         if key.contains('@')
@@ -513,7 +513,10 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources["n1@1"]["title"], "失败");
         assert_eq!(sources["n1@1"]["id"], "n1@1");
-        assert_eq!(data["timeline"]["projection"][0]["kind"], "summary");
+        let rows = data["timeline"]["projection"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "n1");
+        assert_eq!(data["timeline"]["reports"][0]["id"], "r");
     }
     #[test]
     fn timeline_live_and_panel_share_ids_across_long_history() {
@@ -533,6 +536,7 @@ mod tests {
                     id: format!("n{i}"),
                     seq: i,
                     objective_id: "a".into(),
+                    kind: "result".into(),
                     title: format!("坐标 {i}"),
                     ..Default::default()
                 })

@@ -7,6 +7,12 @@ import { context } from './context.js';
 
 const caption = (t, text) => div().text_size(11.5).text_color(t.muted).child(text);
 import { timeline, prepareTimeline } from './timeline.js';
+function leaveTimeline(selection){
+  if(!selection||selection.away)return;
+  selection.leftAt=Math.floor(Date.now()/1000);
+  selection.away=true;
+  selection.awaitingSnapshot=true;
+}
 export default class Panel extends View {
   init(_, cx) {
     this.sessions = new Map();
@@ -23,7 +29,7 @@ export default class Panel extends View {
       const panel=find(layout(),'panel');
       this.timelineWidth=panel?.size?.px;
       if (!id || !panel || panel.hidden || find(panel,'panel-body')?.active!=='timeline') {
-        if(this.selection)this.selection.away=true;
+        leaveTimeline(this.selection);
         return;
       }
     }
@@ -53,7 +59,7 @@ export default class Panel extends View {
       if (current()?.address !== id) return;
       if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
         this.scroll = ScrollHandle.new();
-        if (this.selection) { this.selection.away=true; this.selection.page = null; this.selection.entry = null; }
+        if (this.selection) { if(this.kind==='Timeline')leaveTimeline(this.selection); this.selection.page = null; this.selection.entry = null; }
         const session = data?.context?.session;
         this.selection = this.sessions.get(session) || {};
         if (session) {

@@ -72,7 +72,7 @@ use local::local_kind;
 
 // Only an explicit, complete check name can connect two standalone verdicts.
 // A shared tool, timestamp, number of tests or task label is not an identity.
-fn check_verdict(text: &str) -> Option<(&str, bool)> {
+pub(super) fn check_verdict(text: &str) -> Option<(&str, bool)> {
     let line = text.trim_end_matches(['。', '.', '！', '!']);
     let (name, passed) = [
         ("复测通过", true),

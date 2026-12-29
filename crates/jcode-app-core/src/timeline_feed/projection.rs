@@ -1,5 +1,5 @@
+use super::progress::check_verdict;
 use super::{Feed, Node};
-use crate::timeline_reports::Report;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -7,10 +7,12 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
     pub id: String,
-    pub kind: &'static str,
     pub level: &'static str,
     pub labels: Vec<String>,
-    pub minutes: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 impl Node {
@@ -18,17 +20,45 @@ impl Node {
         format!("{}@{}", self.id, self.seq)
     }
 
-    fn level(&self) -> &'static str {
-        if matches!(
-            self.status.as_str(),
-            "failed" | "blocked" | "needs_user" | "needs_review"
-        ) || matches!(self.kind.as_str(), "result" | "decision")
-        {
-            "overview"
-        } else if matches!(self.kind.as_str(), "task" | "delegation") {
-            "detail"
-        } else {
-            "standard"
+    pub fn attention(&self) -> Option<&'static str> {
+        match self.status.as_str() {
+            "needs_user" | "needs_review" => return Some("action"),
+            "failed" | "blocked" => return Some("failure"),
+            "completed"
+                if self
+                    .history
+                    .iter()
+                    .rev()
+                    .find(|n| n.seq < self.seq)
+                    .is_some_and(|n| matches!(n.status.as_str(), "failed" | "blocked")) =>
+            {
+                return Some("recovery");
+            }
+            "" if self.kind == "verification" => {
+                let (name, passed) = check_verdict(&self.title)?;
+                if !passed {
+                    return Some("failure");
+                }
+                if self
+                    .history
+                    .iter()
+                    .rev()
+                    .find(|n| n.seq < self.seq)
+                    .is_some_and(|n| {
+                        n.kind == "verification"
+                            && n.status.is_empty()
+                            && check_verdict(&n.title) == Some((name, false))
+                    })
+                {
+                    return Some("recovery");
+                }
+            }
+            _ => {}
+        }
+        match self.kind.as_str() {
+            "result" => Some("result"),
+            "decision" => Some("decision"),
+            _ => None,
         }
     }
 }
@@ -48,7 +78,7 @@ impl Feed {
             .find(|v| v.seq == seq)
     }
 
-    pub fn projection(&self, reports: &[Report]) -> Vec<Row> {
+    pub fn projection(&self) -> Vec<Row> {
         let mut labels = HashMap::new();
         for goal in &self.objectives {
             for (i, task) in goal
@@ -67,36 +97,29 @@ impl Feed {
                 }
             }
         }
-        let mut rows = Vec::with_capacity(self.nodes.len() + reports.len());
+        let mut rows = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
             let task_labels = n
                 .task_ids
                 .iter()
                 .filter_map(|id| labels.get(&(n.objective_id.as_str(), id.as_str())).cloned())
                 .collect();
+            let attention = n.attention();
+            let level = if attention.is_some() {
+                "overview"
+            } else if matches!(n.kind.as_str(), "task" | "delegation") {
+                "detail"
+            } else {
+                "standard"
+            };
             rows.push((
                 (n.at, n.seq),
                 Row {
                     id: n.id.clone(),
-                    kind: "work",
-                    level: n.level(),
+                    attention,
+                    level,
                     labels: task_labels,
-                    minutes: 0,
-                },
-            ));
-        }
-        for r in reports {
-            if r.text.trim().is_empty() && r.summary.progress.is_empty() {
-                continue;
-            }
-            rows.push((
-                (r.end, 0),
-                Row {
-                    id: r.id.clone(),
-                    kind: "summary",
-                    level: "overview",
-                    labels: vec![],
-                    minutes: r.minutes,
+                    delivery: n.delivery.as_ref().map(super::Delivery::label),
                 },
             ));
         }
@@ -110,7 +133,7 @@ mod tests {
     use super::*;
     use crate::timeline_feed::{Objective, Task};
     #[test]
-    fn mixed_rows_use_goal_scoped_labels_and_stable_ties() {
+    fn work_rows_use_goal_scoped_labels_and_stable_ties() {
         let mut feed = Feed {
             current: "now".into(),
             ..Default::default()
@@ -141,21 +164,38 @@ mod tests {
                 ..Default::default()
             });
         }
-        let report: Report = serde_json::from_value(
-            serde_json::json!({"id":"r","start":0,"end":20,"minutes":15,"model":"","text":"摘要"}),
-        )
-        .unwrap();
-        let rows = feed.projection(&[report]);
+        let rows = feed.projection();
         assert_eq!(
             rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            ["n3", "n2", "n1", "r"]
+            ["n3", "n2", "n1"]
         );
         assert!(rows[0].labels.is_empty());
         assert_eq!(rows[1].labels, ["旧任务"]);
         assert_eq!(rows[2].labels, ["01"]);
         assert_eq!(
             rows.iter().map(|r| r.level).collect::<Vec<_>>(),
-            ["standard", "overview", "detail", "overview"]
+            ["standard", "overview", "detail"]
         );
+    }
+
+    #[test]
+    fn named_check_recovery_requires_the_same_check_and_an_unambiguous_status() {
+        let mut n = Node {
+            kind: "verification".into(),
+            title: "`layout::minutes` 测试失败。".into(),
+            seq: 1,
+            ..Default::default()
+        };
+        assert_eq!(n.attention(), Some("failure"));
+        n.history.push(n.clone());
+        n.seq = 2;
+        n.title = "`layout::other` 复测通过。".into();
+        assert_eq!(n.attention(), None);
+        n.title = "`layout::minutes` 复测通过。".into();
+        assert_eq!(n.attention(), Some("recovery"));
+        n.status = "needs_review".into();
+        assert_eq!(n.attention(), Some("action"));
+        n.status = "in_progress".into();
+        assert_eq!(n.attention(), None);
     }
 }

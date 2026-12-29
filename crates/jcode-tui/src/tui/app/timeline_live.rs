@@ -1,13 +1,12 @@
 //! Both clients browse the same public node IDs. Read state stays local.
 use super::App;
 use crate::timeline_feed::{Feed, Node};
-use crate::timeline_reports::Report;
 use std::collections::HashMap;
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Level {
-    Overview,
     #[default]
+    Overview,
     Standard,
     Detail,
 }
@@ -33,7 +32,8 @@ impl Level {
     }
 }
 struct Entry {
-    summary: bool,
+    attention: Option<&'static str>,
+    delivery: Option<String>,
     index: usize,
     level: &'static str,
     labels: String,
@@ -51,18 +51,17 @@ pub(super) struct Browser {
     pub task_index: usize,
     pub folded: bool,
     filter: usize,
-    away: Option<u64>,
+    away: Option<(u64, i64)>,
+    seen_live: bool,
     brief: String,
+    review_id: Option<String>,
     before_filter: Option<String>,
     expanded_tracks: bool,
     folded_goals: std::collections::HashSet<String>,
     frozen: Option<Vec<(Node, String)>>,
     level: Level,
-    reports: Vec<Report>,
     projection: Option<Vec<Entry>>,
     other_task: Option<(String, String)>,
-    summaries: Vec<Node>,
-    period: u32,
     pub(super) source: bool,
     pub(super) quote: Option<Node>,
     draft: String,
@@ -84,6 +83,88 @@ mod tests {
         }
     }
 
+    impl App {
+        pub(crate) fn timeline_return_samples() -> [String; 3] {
+            use chrono::TimeZone;
+            let stamp = |h, m| {
+                chrono::Local
+                    .with_ymd_and_hms(2026, 12, 29, h, m, 0)
+                    .single()
+                    .unwrap()
+                    .timestamp()
+            };
+            let mut b = sample();
+            let mut f = b.feed.clone();
+            f.revision = 4;
+            f.objectives[0].tasks = (1..=11)
+                .map(|i| crate::timeline_feed::Task {
+                    id: i.to_string(),
+                    status: "completed".into(),
+                    ..Default::default()
+                })
+                .collect();
+            f.nodes = [
+                (
+                    21,
+                    20,
+                    "decision",
+                    "先清理重复输入",
+                    "再调整摘要的生成规则。",
+                ),
+                (
+                    21,
+                    33,
+                    "decision",
+                    "缩短摘要，保留故障经过",
+                    "正文平均从 201 字减至 97 字。",
+                ),
+                (
+                    21,
+                    59,
+                    "result",
+                    "摘要生成规则已更新",
+                    "区分用户决定和委派工作。",
+                ),
+                (
+                    22,
+                    25,
+                    "result",
+                    "两端都能直接引用摘要",
+                    "已有草稿会保留，引用后不会发送。",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (h, m, k, t, d))| Node {
+                id: i.to_string(),
+                seq: i as u64 + 1,
+                at: stamp(h, m),
+                kind: k.into(),
+                title: t.into(),
+                metric: d.into(),
+                objective_id: "o".into(),
+                ..Default::default()
+            })
+            .collect();
+            f.nodes[1].detail = "为什么不再缩短？".into();
+            f.nodes[1].verification = "对照 12 个时段后发现，压到 91 字可能漏掉故障。".into();
+            f.nodes[3].delivery=Some(serde_json::from_value(serde_json::json!({"scope":"本地","committed":true,"verified":true,"deployment":"not_deployed"})).unwrap());
+            b.refresh(f);
+            let overview = b.render();
+            assert!(overview.contains("尚未部署"));
+            b.away = Some((3, stamp(21, 59)));
+            assert!(b.review_at(stamp(22, 25)));
+            let review = b.render();
+            assert_eq!(review.matches("尚未部署").count(), 1);
+            assert_eq!(review.matches("已有草稿").count(), 1);
+            b.brief.clear();
+            b.review_id = None;
+            assert!(!b.visibility(true));
+            b.cursor = 2;
+            b.open = true;
+            [overview, review, b.render()]
+        }
+    }
     fn sample() -> Browser {
         let mut b = Browser::default();
         b.feed.current = "o".into();
@@ -105,7 +186,7 @@ mod tests {
         b
     }
     #[test]
-    fn adjacent_report_keeps_original_work_and_goal() {
+    fn work_keeps_original_goal() {
         let mut b = sample();
         b.feed.objectives.push(crate::timeline_feed::Objective {
             id: "other".into(),
@@ -120,27 +201,11 @@ mod tests {
             detail: "复测通过".into(),
             ..Default::default()
         }];
-        let report: Report = serde_json::from_value(serde_json::json!({"id":"r","start":0,"end":900,"minutes":15,"model":"","text":"复测通过"})).unwrap();
-        b.set_reports(
-            vec![Node {
-                id: "r".into(),
-                kind: "report".into(),
-                title: "复测通过".into(),
-                ..Default::default()
-            }],
-            15,
-            &[report],
-        );
+        b.reproject();
         let view = b.render();
         assert!(view.contains("部署检查"), "{view}");
         assert_eq!(view.matches("复测通过").count(), 1);
         assert_eq!(b.nodes().last().unwrap().detail, "复测通过");
-        assert!(repeats_work(
-            "复用主轮结束和压缩完成入口…",
-            "复用主轮结束和压缩完成入口，只记录公开消息"
-        ));
-        assert!(repeats_work("检查完成 · 附加说明", "检查完成。"));
-        assert!(!repeats_work("检查完成后失败", "检查完成"));
     }
     #[test]
     fn completed_plan_retains_fold_and_task_identity() {
@@ -160,7 +225,7 @@ mod tests {
         assert!(
             s.contains("Todo  15/15")
                 && s.contains("P 全部任务")
-                && s.contains("任务14")
+                && !s.contains("任务14")
                 && s.contains("时间线")
         );
         assert!(!s.contains("任务13"));
@@ -334,6 +399,7 @@ mod tests {
     #[test]
     fn reading_keeps_original_body_until_released() {
         let mut b = sample();
+        b.level = Level::Standard;
         b.open = true;
         let mut next = b.feed.clone();
         next.nodes[2].title = "新版本".into();
@@ -346,23 +412,10 @@ mod tests {
         assert_eq!(b.selected().unwrap().title, "新版本");
     }
     #[test]
-    fn reading_freezes_all_rows_across_reports_and_feed_updates() {
+    fn reading_freezes_all_rows_across_feed_updates() {
         let mut b = sample();
         b.cursor = 1;
-        let report: Report = serde_json::from_value(
-            serde_json::json!({"id":"r","start":0,"end":900,"minutes":15,"model":"","text":"摘要"}),
-        )
-        .unwrap();
-        b.set_reports(
-            vec![Node {
-                id: "r".into(),
-                kind: "report".into(),
-                title: "摘要".into(),
-                ..Default::default()
-            }],
-            15,
-            &[report],
-        );
+        b.level = Level::Standard;
         let mut next = b.feed.clone();
         next.nodes[0].title = "更新".into();
         next.nodes[0].at = 10;
@@ -375,7 +428,7 @@ mod tests {
         assert_eq!(b.selected().unwrap().title, "decision");
         b.cursor = 0;
         b.release_at_latest();
-        assert_eq!(b.selected().unwrap().title, "摘要");
+        assert_eq!(b.selected().unwrap().title, "更新");
         assert!(b.nodes().any(|n| n.title == "更新"));
     }
     #[test]
@@ -466,16 +519,43 @@ mod tests {
         let s = b.render();
         assert!(s.contains("仅任务 01 · 1 项") && s.contains("▸ 01"));
         b.feed.revision = 1;
+        assert!(!b.visibility(true));
         b.visibility(false);
         b.feed.nodes.push(Node {
+            id: "new".into(),
+            objective_id: "o".into(),
+            task_ids: vec!["t".into()],
             seq: 2,
+            at: chrono::Local::now().timestamp(),
             kind: "decision".into(),
             title: "改用新坐标".into(),
             ..Default::default()
         });
+        b.feed.revision = 2;
+        b.reproject();
         assert!(b.visibility(true));
         assert!(b.render().contains("改用新坐标"));
         assert!(s.contains("1/1") && s.contains("linked") && !s.contains("other"));
+    }
+    #[test]
+    fn timeline_ignores_evidence_backfill_and_rollback() {
+        let mut b = sample();
+        b.feed.revision = 3;
+        b.feed.nodes[1].seq = 2;
+        b.feed.nodes[1].at = 20;
+        b.reproject();
+        b.away = Some((2, 10));
+        assert!(!b.review_at(30));
+        b.feed.nodes[1].seq = 3;
+        b.away = Some((2, 25));
+        assert!(!b.review_at(30));
+        b.away = Some((2, 10));
+        assert!(b.review_at(30));
+        assert!(!b.review_at(31));
+        let mut old = b.feed.clone();
+        old.revision = 1;
+        b.refresh(old);
+        assert!(b.brief.is_empty());
     }
 }
 fn running(status: &str) -> bool {
@@ -501,58 +581,64 @@ fn icon(s: &str) -> &'static str {
         _ => "\u{f111}",
     }
 }
-// Compare the visible preview only. An expanded report always keeps its source text.
-fn repeats_work(preview: &str, title: &str) -> bool {
-    let preview = line(preview);
-    let title = line(title);
-    let punctuation = ['。', '.', '！', '!'];
-    let title = title.trim_end_matches(punctuation);
-    if title.is_empty() {
-        return false;
-    }
-    let first = preview
-        .split_once(" · ")
-        .map_or(preview.as_str(), |(head, _)| head);
-    first.trim_end_matches(punctuation) == title
-        || first
-            .strip_suffix('…')
-            .is_some_and(|part| part.chars().count() >= 12 && title.starts_with(part))
-}
 fn line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 impl Browser {
     pub(super) fn visibility(&mut self, visible: bool) -> bool {
         if !visible {
-            if self.feed.revision > 0 {
-                self.away.get_or_insert(self.feed.revision);
+            if self.seen_live && self.feed.revision > 0 {
+                self.away
+                    .get_or_insert_with(|| (self.feed.revision, chrono::Local::now().timestamp()));
             }
             return false;
         }
-        let Some(rev) = self.away.take() else {
-            return false;
-        };
-        let updates = self.feed.nodes.iter().rev().take_while(|n| n.seq > rev);
-        let count = updates.clone().count();
-        if count == 0 {
+        self.seen_live = true;
+        if self.frozen.is_some() || self.open || self.cursor > 0 || self.quote.is_some() {
             return false;
         }
-        let highlights = updates
-            .filter(|n| {
-                matches!(n.kind.as_str(), "result" | "decision" | "verification")
-                    || matches!(
-                        n.status.as_str(),
-                        "needs_user" | "failed" | "needs_review" | "blocked"
-                    )
-            })
-            .take(2)
-            .map(|n| line(&n.title))
-            .collect::<Vec<_>>();
-        self.brief = if highlights.is_empty() {
-            format!("新增 {count} 条")
-        } else {
-            format!("离开期间 · {count} 条更新\n{}", highlights.join(" · "))
+        self.review_at(chrono::Local::now().timestamp())
+    }
+    fn review_at(&mut self, now: i64) -> bool {
+        let Some((rev, start)) = self.away.take() else {
+            return false;
         };
+        let mut updates = self
+            .scoped()
+            .filter(|(_, n)| {
+                n.seq > rev && n.seq <= self.feed.revision && n.at >= start && n.at <= now
+            })
+            .collect::<Vec<_>>();
+        updates.sort_by_key(|(entry, n)| {
+            (
+                match entry.attention {
+                    Some("action" | "failure") => 0,
+                    Some("result" | "recovery") => 1,
+                    Some(_) => 2,
+                    None => 3,
+                },
+                std::cmp::Reverse((n.at, n.seq)),
+            )
+        });
+        let Some(&(entry, n)) = updates.first() else {
+            return false;
+        };
+        let mut text = format!("◆ 离开期间  {} – {}\tEsc", clock(start), clock(now));
+        if let Some(label) = entry.delivery.as_deref() {
+            let _ = write!(text, "\n◇ {}", line(label));
+        } else if entry.attention.is_some() {
+            let _ = write!(text, "\n› {}", line(&n.title));
+        }
+        let _ = write!(
+            text,
+            "\n◆ Enter 查看变化 · {} 项\t{} 分钟",
+            updates.len(),
+            (now - start).max(0) / 60
+        );
+        let id = n.id.clone();
+        drop(updates);
+        self.review_id = Some(id);
+        self.brief = text;
         true
     }
     fn release_at_latest(&mut self) {
@@ -573,6 +659,14 @@ impl Browser {
         }
     }
     pub(super) fn refresh(&mut self, feed: Feed) {
+        if feed.revision < self.feed.revision {
+            self.away = None;
+            self.brief.clear();
+            self.review_id = None;
+            self.frozen = None;
+            self.open = false;
+            self.cursor = 0;
+        }
         self.freeze();
         let id = self
             .selected()
@@ -591,8 +685,10 @@ impl Browser {
             .map(|t| t.id.clone());
         if feed.current != self.feed.current {
             let away = self.away;
+            let seen_live = self.seen_live;
             let folded_goals = std::mem::take(&mut self.folded_goals);
             *self = Self {
+                seen_live,
                 frozen: self.frozen.take(),
                 frozen_revision: self.frozen_revision,
                 source: self.source,
@@ -601,10 +697,7 @@ impl Browser {
                 supplement: std::mem::take(&mut self.supplement),
                 cursor: self.cursor,
                 folded: folded_goals.contains(&feed.current),
-                summaries: std::mem::take(&mut self.summaries),
                 level: self.level,
-                reports: std::mem::take(&mut self.reports),
-                period: self.period,
                 folded_goals,
                 away,
                 ..Default::default()
@@ -645,24 +738,6 @@ impl Browser {
         self.open = keep_open && pos.is_some();
         self.cursor = pos.unwrap_or(0);
     }
-    pub(super) fn set_reports(&mut self, reports: Vec<Node>, period: u32, source: &[Report]) {
-        let id = self
-            .selected()
-            .filter(|_| self.open || self.cursor > 0)
-            .map(|n| n.id.clone());
-        self.freeze();
-        self.summaries = reports;
-        self.period = period;
-        self.reports = source
-            .iter()
-            .filter(|r| r.minutes == period)
-            .cloned()
-            .collect();
-        self.reproject();
-        let pos = id.and_then(|id| self.nodes().position(|n| n.id == id));
-        self.cursor = pos.unwrap_or(0);
-        self.open &= pos.is_some();
-    }
     fn reproject(&mut self) {
         let index = |nodes: &[Node]| {
             nodes
@@ -672,20 +747,14 @@ impl Browser {
                 .collect::<HashMap<_, _>>()
         };
         let work = index(&self.feed.nodes);
-        let summaries = index(&self.summaries);
         self.projection = Some(
             self.feed
-                .projection(&self.reports)
+                .projection()
                 .into_iter()
                 .filter_map(|row| {
-                    let summary = row.kind == "summary";
-                    let index = if summary {
-                        summaries.get(&row.id)
-                    } else {
-                        work.get(&row.id)
-                    }?;
+                    let index = work.get(&row.id)?;
                     let mut labels = line(&row.labels.join("/"));
-                    if !summary && labels.is_empty() {
+                    if labels.is_empty() {
                         let node = &self.feed.nodes[*index];
                         if node.task_ids.is_empty()
                             && !node.objective_id.is_empty()
@@ -707,7 +776,8 @@ impl Browser {
                         }
                     }
                     Some(Entry {
-                        summary,
+                        attention: row.attention,
+                        delivery: row.delivery,
                         index: *index,
                         level: row.level,
                         labels,
@@ -719,6 +789,28 @@ impl Browser {
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         self.entries().map(|(node, _)| node)
     }
+    fn scoped(&self) -> impl Iterator<Item = (&Entry, &Node)> {
+        self.projection.iter().flatten().filter_map(|e| {
+            let n = &self.feed.nodes[e.index];
+            self.matches(n).then_some((e, n))
+        })
+    }
+    fn matches(&self, n: &Node) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(|t| n.objective_id == self.feed.current && n.task_ids.contains(t))
+            && match self.filter {
+                1 => {
+                    matches!(n.kind.as_str(), "verification" | "result" | "decision")
+                        || n.status == "completed"
+                }
+                2 => matches!(
+                    n.status.as_str(),
+                    "failed" | "needs_user" | "blocked" | "needs_review"
+                ),
+                _ => true,
+            }
+    }
     fn entries(&self) -> impl Iterator<Item = (&Node, &str)> {
         if let Some(rows) = &self.frozen {
             return rows
@@ -727,35 +819,19 @@ impl Browser {
                 .collect::<Vec<_>>()
                 .into_iter();
         }
-        let matches = |n: &Node| {
-            self.task
-                .as_ref()
-                .is_none_or(|t| n.objective_id == self.feed.current && n.task_ids.contains(t))
-                && match self.filter {
-                    1 => {
-                        matches!(n.kind.as_str(), "verification" | "result" | "decision")
-                            || n.status == "completed"
-                    }
-                    2 => matches!(
-                        n.status.as_str(),
-                        "failed" | "needs_user" | "blocked" | "needs_review"
-                    ),
-                    _ => true,
-                }
-        };
-        let rows: Vec<(&Node, &str)> = if let Some(entries) = &self.projection {
-            entries
-                .iter()
-                .filter(|e| self.level.includes(e.level))
-                .filter_map(|e| {
-                    let n = if e.summary {
-                        &self.summaries[e.index]
-                    } else {
-                        &self.feed.nodes[e.index]
-                    };
-                    matches(n).then_some((n, e.labels.as_str()))
-                })
-                .collect()
+        let rows: Vec<_> = if self.projection.is_some() {
+            let mut rows: Vec<_> = self
+                .scoped()
+                .filter(|(e, _)| self.level.includes(e.level))
+                .map(|(e, n)| (n, e.labels.as_str()))
+                .collect();
+            if rows.is_empty()
+                && self.level == Level::Overview
+                && let Some((e, n)) = self.scoped().find(|(e, _)| e.level == "standard")
+            {
+                rows.push((n, e.labels.as_str()));
+            }
+            rows
         } else {
             // Directly populated browsers have not received a snapshot yet.
             let mut raw: Vec<_> = self
@@ -763,7 +839,7 @@ impl Browser {
                 .nodes
                 .iter()
                 .rev()
-                .filter(|n| matches(n))
+                .filter(|n| self.matches(n))
                 .map(|n| (n, ""))
                 .collect();
             raw.sort_by_key(|(n, _)| std::cmp::Reverse((n.at, n.seq)));
@@ -900,20 +976,7 @@ impl Browser {
         self.other_task = Some((o.id.clone(), t.id.clone()));
         true
     }
-    pub(super) fn resume_if_latest(&mut self) {
-        self.open = false;
-        self.release_at_latest();
-    }
-    pub(super) fn resume_latest(&mut self) {
-        self.cursor = 0;
-        self.focus_tasks = false;
-        self.resume_if_latest();
-    }
-    #[cfg(test)]
-    pub fn render(&self) -> String {
-        self.render_inline(None)
-    }
-    pub(super) fn render_inline(&self, inline: Option<&str>) -> String {
+    pub(super) fn render(&self) -> String {
         if let Some((oid, tid)) = &self.other_task {
             let mut s = String::from("◆ 其他目标任务\tEsc 返回\n");
             for o in self
@@ -956,11 +1019,22 @@ impl Browser {
             }
             return s;
         }
-        let Some(goal) = self.feed.objective() else {
-            return String::new();
-        };
-
         let mut s = String::new();
+        if let Some(n) = &self.quote {
+            let _ = writeln!(
+                s,
+                "◆ 引用到主输入栏\t{}\n› {}\n│ {}\n─ Del 移除引用\n◆ 原有草稿\n│ {}\n◆ 补充内容\t可选\n│ {}\n× 加入草稿后可编辑，不会自动发送。\n× 取消后保留补充内容。",
+                clock(n.at),
+                line(&n.title),
+                line(&n.detail),
+                line(&self.draft),
+                line(&self.supplement)
+            );
+            return s;
+        }
+        let Some(goal) = self.feed.objective() else {
+            return "时间线\t概览\n│ 暂无对应进展".into();
+        };
         let tasks = goal
             .tasks
             .iter()
@@ -984,23 +1058,8 @@ impl Browser {
         if goal.status == "needs_review" {
             s.push_str("! 待确认 · L 前往主对话反馈\n");
         }
-        if !self.brief.is_empty() {
-            let _ = writeln!(s, "{}", self.brief);
-        }
         self.other_hint(&mut s);
         let selected = self.selected();
-        if let Some(n) = &self.quote {
-            let _ = writeln!(
-                s,
-                "◆ 引用到主输入栏\t{}\n› {}\n│ {}\n─ Del 移除引用\n◆ 原有草稿\n│ {}\n◆ 补充内容\t可选\n│ {}\n× 加入草稿后可编辑，不会自动发送。\n× 取消后保留补充内容。",
-                clock(n.at),
-                line(&n.title),
-                line(&n.detail),
-                line(&self.draft),
-                line(&self.supplement)
-            );
-            return s;
-        }
         if !tasks.is_empty() {
             let done = tasks.iter().filter(|t| t.status == "completed").count();
             let _ = writeln!(s, "◆ Todo  {done}/{}\tP 全部任务", tasks.len());
@@ -1009,24 +1068,11 @@ impl Browser {
             } else {
                 tasks.iter().position(|t| Some(&t.id) == self.task.as_ref())
             };
-            let linked: std::collections::HashSet<_> = self
-                .feed
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.objective_id == goal.id && !matches!(n.kind.as_str(), "task" | "delegation")
-                })
-                .flat_map(|n| n.task_ids.iter())
-                .collect();
-            let unfinished = tasks.iter().any(|t| t.status != "completed");
             let mut shown: Vec<_> = tasks
                 .iter()
                 .enumerate()
                 .filter(|(i, t)| {
-                    self.expanded_tracks
-                        || Some(*i) == active
-                        || t.status != "completed"
-                        || (!unfinished && linked.contains(&t.id))
+                    self.expanded_tracks || Some(*i) == active || t.status != "completed"
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -1105,6 +1151,15 @@ impl Browser {
             return s;
         }
         let _ = writeln!(s, "时间线\t{}", self.level.name());
+        if !self.brief.is_empty() {
+            let _ = writeln!(s, "{}", self.brief);
+        } else if let Some(text) = self
+            .scoped()
+            .find(|(_, n)| n.kind == "result" && n.objective_id == self.feed.current)
+            .and_then(|(e, _)| e.delivery.as_deref())
+        {
+            let _ = writeln!(s, "◇ {}", line(text));
+        }
         if let Some(i) = tasks.iter().position(|t| Some(&t.id) == self.task.as_ref()) {
             let _ = writeln!(
                 s,
@@ -1127,10 +1182,8 @@ impl Browser {
             && let Some(n) = selected
         {
             let updates = self
-                .feed
-                .nodes
-                .iter()
-                .filter(|n| n.seq > self.frozen_revision)
+                .scoped()
+                .filter(|(_, n)| n.seq > self.frozen_revision)
                 .count();
             if updates > 0 {
                 let _ = writeln!(s, "! 回看 · {}\t{updates} 项更新 ↑", clock(n.at));
@@ -1146,46 +1199,8 @@ impl Browser {
             .skip(self.cursor.saturating_sub(2))
             .take(15)
             .collect();
-        for (pos, &(i, (n, labels))) in visible.iter().enumerate() {
-            let adjacent = |report: bool, value: &str| {
-                [pos.checked_sub(1), Some(pos + 1)]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|j| visible.get(j))
-                    .any(|(_, (other, _))| {
-                        if report {
-                            other.kind == "report" && line(&other.title) == line(value)
-                        } else {
-                            other.kind != "report" && repeats_work(value, &other.title)
-                        }
-                    })
-            };
-            let active = !self.focus_tasks && self.cursor == i;
-            if n.kind == "report" {
-                let _ = writeln!(
-                    s,
-                    "{}\t摘要\t{}\t{}",
-                    if active { "▶" } else { "▷" },
-                    line(&n.metric),
-                    if self.open && active {
-                        "↵ 收起"
-                    } else {
-                        "↵ 展开"
-                    }
-                );
-                if active && let Some(detail) = inline {
-                    for row in detail.lines() {
-                        if let Some(action) = row.strip_prefix("↵ ") {
-                            let _ = writeln!(s, "↵ {action}");
-                        } else {
-                            let _ = writeln!(s, "▹ {}", row.strip_prefix("│ ").unwrap_or(row));
-                        }
-                    }
-                } else if !adjacent(false, &n.title) {
-                    let _ = writeln!(s, "▹ {}", line(&n.title));
-                }
-                continue;
-            }
+        for (i, (n, labels)) in visible {
+            let active = !self.focus_tasks && self.cursor == i && self.brief.is_empty();
             let time = if minute.replace(n.at.div_euclid(60)) == Some(n.at.div_euclid(60)) {
                 String::new()
             } else {
@@ -1199,20 +1214,24 @@ impl Browser {
                 line(&n.title),
                 labels.replace('/', " ")
             );
-            if active && let Some(detail) = inline {
-                let _ = writeln!(s, "{detail}");
-                continue;
-            }
             let expanded = active && self.open;
             let mut seen = vec![&n.title];
             for value in [&n.metric, &n.detail, &n.verification, &n.evidence] {
-                if value.is_empty() || seen.contains(&value) || (!expanded && adjacent(true, value))
-                {
+                if value.is_empty() || seen.contains(&value) {
                     continue;
                 }
-                let _ = writeln!(s, "▹ {}", line(value));
+                let _ = writeln!(
+                    s,
+                    "{} {}",
+                    if expanded && seen.len() > 1 {
+                        "▿"
+                    } else {
+                        "▹"
+                    },
+                    line(value)
+                );
                 seen.push(value);
-                if !expanded && seen.len() >= if active || i == 0 { 3 } else { 2 } {
+                if !expanded && seen.len() >= if i == 0 { 3 } else { 2 } {
                     break;
                 }
             }
@@ -1224,19 +1243,11 @@ impl Browser {
                     }
                 }
             }
-            if active {
-                let _ = writeln!(
-                    s,
-                    "↵ {}\tQ 引用",
-                    if expanded {
-                        "收起    S 来源"
-                    } else {
-                        "展开"
-                    }
-                );
+            if expanded {
+                let _ = writeln!(s, "↵ 收起    S 来源\tQ 引用");
             }
         }
-        let _ = writeln!(s, "R 摘要 {}m", self.period.max(15));
+        let _ = writeln!(s, "R 摘要  Q 引用");
         if self.focus_tasks {
             s.push_str("\nSpace 筛选  Enter 筛选  Tab 返回");
         }
@@ -1297,8 +1308,8 @@ impl App {
             self.refresh_todos_view_now();
             return true;
         }
-        if key == KeyCode::Char('q')
-            && !b.focus_tasks
+        if matches!(key, KeyCode::Char('q' | 'Q'))
+            && (!b.focus_tasks || self.journal.browsing())
             && b.other_task.is_none()
             && let Some(n) = self.journal.inline_quote(b)
         {
@@ -1306,6 +1317,9 @@ impl App {
             b.draft = self.input.clone();
             self.refresh_todos_view_now();
             return true;
+        }
+        if self.journal.browsing() {
+            return !matches!(key, KeyCode::Tab | KeyCode::PageUp | KeyCode::PageDown);
         }
         if b.source {
             if matches!(key, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('s')) {
@@ -1317,14 +1331,37 @@ impl App {
         if key == KeyCode::Char('s')
             && b.other_task.is_none()
             && !b.focus_tasks
-            && b.selected().is_some_and(|n| n.kind != "report")
+            && b.selected().is_some()
         {
             b.source = true;
             b.open = true;
             self.refresh_todos_view_now();
             return true;
         }
-        b.brief.clear();
+        if !b.focus_tasks && !b.brief.is_empty() && matches!(key, KeyCode::Enter | KeyCode::Esc) {
+            b.brief.clear();
+            if let Some(id) = b.review_id.take()
+                && key == KeyCode::Enter
+            {
+                b.frozen = None;
+                let level = b.scoped().find(|(_, n)| n.id == id).map(|(e, _)| e.level);
+                if let Some(level) = level
+                    && !b.level.includes(level)
+                {
+                    b.level = if level == "standard" {
+                        Level::Standard
+                    } else {
+                        Level::Detail
+                    };
+                }
+                let pos = b.nodes().position(|n| n.id == id);
+                b.cursor = pos.unwrap_or(0);
+                b.open = pos.is_some();
+            }
+            self.refresh_todos_view_now();
+            self.diff_pane_auto_scroll = true;
+            return true;
+        }
         if b.browse_other(key) {
             self.refresh_todos_view_now();
             self.diff_pane_scroll = 0;
@@ -1432,11 +1469,6 @@ impl App {
             }
             KeyCode::Esc if b.task.is_some() => b.filter_task(None),
             KeyCode::Esc if b.cursor > 0 => b.cursor = 0,
-            KeyCode::Esc if b.level != Level::Standard => {
-                b.level = Level::Standard;
-                b.cursor = 0;
-                b.open = false;
-            }
             KeyCode::Char('f') if !b.focus_tasks => {
                 b.filter = (b.filter + 1) % 3;
                 b.cursor = 0;
@@ -1457,9 +1489,6 @@ impl App {
             {
                 self.diff_pane_focus = false;
                 return true;
-            }
-            KeyCode::Char('r' | 'R') => {
-                self.journal.cycle_inline(b);
             }
             KeyCode::Char('d') if !b.focus_tasks => {
                 let Some(id) = self.journal.inline_target(b) else {
