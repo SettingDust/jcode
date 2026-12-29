@@ -2911,8 +2911,21 @@ pub(super) fn dispatch_mouse_event(
         app.handle_mouse_event(mouse);
         return None;
     };
-    let crate::tui::ui::QuickPhraseAction::Phrase(text) = hit else {
-        return None;
+    use crate::tui::ui::QuickPhraseAction;
+    let text = match hit {
+        QuickPhraseAction::JumpToBottom => {
+            if button == MouseButton::Left {
+                if app.mouse_scroll_target == Some(super::MouseScrollTarget::Chat) {
+                    app.mouse_scroll_queue = 0;
+                    app.mouse_scroll_target = None;
+                }
+                app.last_mouse_scroll = None;
+                app.follow_chat_bottom();
+            }
+            return None;
+        }
+        QuickPhraseAction::Page(_) => return None,
+        QuickPhraseAction::Phrase(text) => text,
     };
     app.set_diff_pane_focus(false);
     app.set_diagram_focus(false);

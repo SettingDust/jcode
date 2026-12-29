@@ -330,6 +330,61 @@ fn render_and_snap(
 }
 
 #[test]
+fn test_jump_to_bottom_from_quick_phrase_bar_preserves_draft() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let _lock = scroll_render_test_lock();
+    let (mut app, mut terminal) = create_scroll_test_app(100, 24, 0, 80);
+    let draft = "unfinished prompt";
+    app.input = draft.to_string();
+    app.cursor_pos = 5;
+
+    // TestBackend keeps a continuation cell after each double-width character.
+    let button = |buf: &ratatui::buffer::Buffer| {
+        (0..buf.area.height).find_map(|y| {
+            (0..=buf.area.width.saturating_sub(10)).find_map(|x| {
+                ["↓", " ", "回", "到", "底", "部"]
+                    .into_iter()
+                    .zip([0, 1, 2, 4, 6, 8])
+                    .all(|(symbol, dx)| buf[(x + dx, y)].symbol() == symbol)
+                    .then_some((x, y))
+            })
+        })
+    };
+    render_and_snap(&app, &mut terminal);
+    assert_eq!(button(terminal.backend().buffer()), None);
+
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(input::dispatch_mouse_event(&mut app, wheel).is_none());
+    let screen = render_and_snap(&app, &mut terminal);
+    assert!(app.scroll_offset > 0 && app.auto_scroll_paused);
+    let (column, row) = button(terminal.backend().buffer())
+        .unwrap_or_else(|| panic!("missing ↓ 回到底部 after scrolling up:\n{screen}"));
+    let draft_row = screen.lines().position(|line| line.contains(draft)).unwrap();
+    assert!(usize::from(row) < draft_row);
+    assert!(app.quick_phrases.update_hover(column, row));
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(input::dispatch_mouse_event(&mut app, click).is_none());
+    render_and_snap(&app, &mut terminal);
+    assert_eq!(app.scroll_offset, 0);
+    assert!(!app.auto_scroll_paused);
+    assert_eq!(app.input, draft);
+    assert_eq!(app.cursor_pos, 5);
+    assert_eq!(button(terminal.backend().buffer()), None);
+}
+
+#[test]
 fn test_blockquote_paragraph_border_is_continuous_in_terminal_cells() {
     let _lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_blockquote_copy_test_app();

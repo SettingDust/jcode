@@ -3496,15 +3496,21 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         let gap = chunks[6];
         let rule = Rect::new(gap.x, gap.bottom() - 1, gap.width, 1);
         let phrases = &crate::config::config().display.quick_phrases;
+        let jump_to_bottom = !secondary
+            && !onboarding_welcome
+            && !swarm_page_active
+            && !side_panel_fullscreen
+            && !terminal_clear_collapsed
+            && app.auto_scroll_paused()
+            && last_resolved_chat_scroll() < last_max_scroll();
         if !secondary
-            && !phrases.is_empty()
-            && rule.width >= 10
+            && ((!phrases.is_empty() && rule.width >= 10) || (jump_to_bottom && rule.width >= 3))
             && let Some(bar) = app.quick_phrase_bar()
             && app.inline_interactive_state().is_none()
             && app.prompt_history_search().is_none()
             && !input_ui::command_suggestions_active(app, &app.command_suggestions())
         {
-            bar.draw(frame, rule, phrases);
+            bar.draw(frame, rule, phrases, jump_to_bottom);
         } else {
             frame.render_widget(section_rule(rule.width), rule);
         }

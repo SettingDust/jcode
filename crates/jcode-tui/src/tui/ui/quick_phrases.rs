@@ -13,6 +13,7 @@ pub struct QuickPhraseBar {
 pub(crate) enum Action {
     Phrase(&'static str),
     Page(usize),
+    JumpToBottom,
 }
 
 impl QuickPhraseBar {
@@ -44,13 +45,41 @@ impl QuickPhraseBar {
         Some(action)
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame, area: Rect, phrases: &'static [QuickPhrase]) {
+    pub(super) fn draw(
+        &self,
+        frame: &mut Frame,
+        mut area: Rect,
+        phrases: &'static [QuickPhrase],
+        jump_to_bottom: bool,
+    ) {
         if self.start.get() >= phrases.len() {
             self.start.set(0);
         }
         let mut targets = self.targets.borrow_mut();
         let mut x = area.x;
         let style = Style::default().fg(accent_color());
+        if jump_to_bottom {
+            // Reserve the button before laying out phrases and their page control.
+            let mut label = Line::from("↓ 回到底部");
+            let reserve = if phrases.is_empty() { 0 } else { 11 };
+            if label.width() + 2 + reserve > usize::from(area.width) {
+                label = Line::from("↓");
+            }
+            let width = label.width() as u16 + 2;
+            let remaining = area.width - width;
+            let standalone = phrases.is_empty() || remaining < 11;
+            let offset = if standalone { remaining / 2 } else { remaining };
+            let rect = Rect::new(area.x + offset, area.y, width, 1);
+            if standalone {
+                frame.render_widget(section_rule(area.width), area);
+            }
+            self.draw_button(frame, rect, label, style.bold());
+            targets.push((rect, Action::JumpToBottom));
+            if standalone {
+                return;
+            }
+            area.width = remaining - 1;
+        }
         let mut items = phrases
             .iter()
             .enumerate()
@@ -117,4 +146,26 @@ impl QuickPhraseBar {
         label.spans.push(Span::raw(right));
         frame.render_widget(label.style(style), rect);
     }
+}
+
+#[test]
+fn jump_to_bottom_reserves_cells_before_paging_phrases() {
+    let bar = QuickPhraseBar::default();
+    let phrases = &crate::config::config().display.quick_phrases;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
+    terminal.draw(|frame| {
+        bar.draw(frame, Rect::new(0, 0, 20, 1), phrases, true);
+    }).unwrap();
+    assert_eq!(terminal.backend().buffer()[(18, 0)].symbol(), "↓");
+    assert_eq!(bar.click(18, 0), Some(Action::JumpToBottom));
+    assert_eq!(bar.click(16, 0), None);
+    assert!(matches!(bar.click(14, 0), Some(Action::Page(_))));
+
+    bar.clear();
+    terminal.draw(|frame| {
+        bar.draw(frame, Rect::new(0, 0, 20, 1), &[], true);
+    }).unwrap();
+    assert_eq!(bar.click(18, 0), None);
+    assert_eq!(bar.click(10, 0), Some(Action::JumpToBottom));
+    assert_eq!(terminal.backend().buffer()[(5, 0)].symbol(), "↓");
 }
