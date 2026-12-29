@@ -99,23 +99,31 @@ export default class Workers extends View {
     const session = worker.session;
     // Older clients publish the display label in the parallel agents list.
     // Only use it within this coordinator's own Workers tab.
-    const label = this.data.agents?.[index]?.[0]?.split(' · ')[0];
+    const label = worker.label || this.data.agents?.[index]?.[0]?.split(' · ')[0];
     const tab = `Workers · ${parent.split('_')[1]} · ${parent.slice(-10)}`;
-    const candidates = agents().filter(a => a.app === 'jcode' && a.address !== source.address &&
+    const candidates = () => agents().filter(a => a.app === 'jcode' && a.address !== source.address &&
       /^[\w-]+$/.test(a.address) && (session || (a.space === source.space && a.tab_name === tab)));
     this.jumping = true;
     cx.spawn(async () => {
       try {
-        const matches = await Promise.all(candidates.map(async a => {
-          const data = await snapshot(a.address);
-          return (session ? data?.context?.session === session : label && data?.timelineLabel === label) ? a : null;
+        const identities = new Map();
+        await Promise.all(candidates().map(async a => {
+          const data = await snapshot(a.address).catch(() => null);
+          const id = session ? data?.context?.session : data?.timeline?.label ?? data?.timelineLabel;
+          if (typeof id === 'string' && id.trim()) identities.set(a.address,id);
         }));
-        if (current()?.address !== source.address || this.data?.context?.session !== parent) return;
-        const live = agents();
-        const targets = matches.filter(a => a && live.some(b => b.app === 'jcode' && b.address === a.address));
+        const focus = current();
+        if (focus?.address !== source.address || focus.space !== source.space || this.id !== source.address ||
+            this.data?.context?.session !== parent) return;
+        // New or unreadable terminals may already host the requested session.
+        const live = candidates();
+        const unknown = live.some(a => !identities.has(a.address));
+        const targets = live.filter(a => identities.has(a.address) && identities.get(a.address) === (session || label));
         const target = targets.find(a => a.space === source.space) ?? targets[0];
-        if (target && (session || targets.length === 1)) {
+        if (target && (session || (!unknown && targets.length === 1))) {
           run('agent.focus', {terminal:target.address});
+        } else if (unknown) {
+          notify({title:'暂时无法确认子智能体窗口', body:'部分窗口快照不可用，请稍后重试。'});
         } else if (session && session !== parent && /^session_[\w-]+$/.test(session)) {
           run('tab.new', {space:source.space, argv:['jcode','--fresh-spawn','--resume',session]});
         } else {
@@ -176,6 +184,7 @@ export default class Workers extends View {
         setShared('jcode.collapsed.agents',true);
       }
       if (!changed && !focusChanged && this.data?.used === data?.used && this.data?.limit === data?.limit
+          && this.data?.context?.session === data?.context?.session
           && this.data?.context?.sessionCache === data?.context?.sessionCache
           && JSON.stringify(this.data?.workerTasks) === JSON.stringify(data?.workerTasks)
           && JSON.stringify(this.data?.agents) === JSON.stringify(data?.agents)

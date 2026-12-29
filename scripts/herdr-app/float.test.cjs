@@ -58,7 +58,7 @@ function harness(zoom = 1, activePanel = null) {
       props: () => options ? { ...options.props, overlay: options.id } : {},
       layout: () => ({ children: [panel] }),
       current: () => agent, agents: () => peers,
-      snapshot: async id => peers.find(a => a.address === id)?.data ?? data,
+      snapshot: async id => id === agent?.address ? data : peers.find(a => a.address === id)?.data,
       notify: ({title}) => calls.push(['notice',title]),
       shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
       run: (action, args) => calls.push([action, { ...args }]),
@@ -164,6 +164,36 @@ test('worker rows animate only while busy and focus by session, not identical ti
   assert.equal(app.calls.length,2);
 });
 
+test('unreadable live peers block resume but never hide an exact session match', async () => {
+  const app = harness();
+  app.update({context:{session:'session_parent'},workerTasks:[{task:'child',session:'session_child'}]});
+  const peer = {address:'t1',app:'jcode',space:'home',data:null};
+  app.peers.push(peer);
+  const {stack} = await app.start();
+  stack.click('worker-0');
+  await stack.settled();
+  assert.equal(app.calls[0][0],'notice');
+  peer.data = Promise.reject(new Error('read failed'));
+  app.peers.push({...peer,address:'t2',data:{context:{session:'session_child'}}});
+  stack.click('worker-0');
+  await stack.settled();
+  assert.deepEqual(app.calls[1],['agent.focus',{terminal:'t2'}]);
+  app.peers.length = 0;
+  stack.click('worker-0');
+  app.peers.push(peer);
+  await stack.settled();
+  assert.equal(app.calls[2][0],'notice');
+  stack.click('worker-0');
+  app.peers.pop();
+  await stack.settled();
+  assert.equal(app.calls[3][0],'tab.new');
+  app.peers.push(peer);
+  stack.click('worker-0');
+  app.disconnect();
+  await stack.settled();
+  assert.equal(app.calls.length,4);
+});
+
 test('legacy worker label must be unique within this parent tab', async () => {
   const app = harness();
   app.update({context:{session:'session_fox_0123456789'},agents:[['bee · Working']]});
@@ -173,6 +203,10 @@ test('legacy worker label must be unique within this parent tab', async () => {
   stack.click('worker-0');
   await stack.settled();
   assert.deepEqual(app.calls,[['agent.focus',{terminal:'t1'}]]);
+  peer.data = {timeline:{label:'bee'}};
+  stack.click('worker-0');
+  await stack.settled();
+  assert.deepEqual(app.calls.pop(),['agent.focus',{terminal:'t1'}]);
   app.peers.push({...peer,address:'t3'});
   stack.click('worker-0');
   await stack.settled();

@@ -487,11 +487,11 @@ async fn comm_message_accepts_friendly_name_dm_target() {
 #[tokio::test]
 async fn comm_message_notified_dm_queues_model_input() {
     check_friendly_dm(CommDeliveryMode::Interrupt, true).await;
-    }
+}
 
-    #[tokio::test]
-    async fn comm_message_notified_dm_falls_back_when_receiver_closed() {
-        check_friendly_dm(CommDeliveryMode::Interrupt, false).await;
+#[tokio::test]
+async fn comm_message_notified_dm_falls_back_when_receiver_closed() {
+    check_friendly_dm(CommDeliveryMode::Interrupt, false).await;
 }
 
 async fn check_friendly_dm(mode: CommDeliveryMode, connected: bool) {
@@ -609,7 +609,10 @@ async fn check_friendly_dm(mode: CommDeliveryMode, connected: bool) {
         let queue = target.lock().await.soft_interrupt_queue();
         let pending = queue.lock().unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].source, jcode_agent_runtime::SoftInterruptSource::System);
+        assert_eq!(
+            pending[0].source,
+            jcode_agent_runtime::SoftInterruptSource::System
+        );
         return;
     }
     match target_event_rx.recv().await.expect("target notification") {
@@ -962,6 +965,63 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
         child_rx.try_recv(),
         Ok(ServerEvent::Notification { .. })
     ));
+
+    // These members have notification channels but no live agent or saved session.
+    // A visible notice alone cannot acknowledge a requested model delivery.
+    let send = |id, from: &str, to: Option<&str>, mode| {
+        handle_comm_message(
+            id,
+            from.to_string(),
+            "receipt check".to_string(),
+            to.map(str::to_owned),
+            None,
+            Some(mode),
+            None,
+            None,
+            None,
+            false,
+            &client_event_tx,
+            &sessions,
+            &soft_interrupt_queues,
+            &swarm_members,
+            &swarms_by_id,
+            &channel_subscriptions,
+            &event_history,
+            &event_counter,
+            &swarm_event_tx,
+            &client_connections,
+        )
+    };
+    for (id, mode) in [
+        (3, CommDeliveryMode::Interrupt),
+        (4, CommDeliveryMode::Wake),
+    ] {
+        send(id, "sender", Some("child"), mode).await;
+        assert!(matches!(
+            child_rx.try_recv(),
+            Ok(ServerEvent::Notification { .. })
+        ));
+        assert!(matches!(client_event_rx.try_recv(),
+            Ok(ServerEvent::Error { id: reply, message, .. })
+                if reply == id && message.contains("0 of 1") && message.contains("sent to 1")));
+    }
+    child_rx.close();
+    send(5, "sender", Some("child"), CommDeliveryMode::Notify).await;
+    assert!(matches!(
+        client_event_rx.try_recv(),
+        Ok(ServerEvent::Error { id: 5, .. })
+    ));
+    send(6, "sender", None, CommDeliveryMode::Notify).await;
+    assert!(matches!(client_event_rx.try_recv(),
+        Ok(ServerEvent::Error { id: 6, message, .. }) if message.contains("1 of 2")));
+    assert!(matches!(
+        grandchild_rx.try_recv(),
+        Ok(ServerEvent::Notification { .. })
+    ));
+    send(7, "outsider", None, CommDeliveryMode::Notify).await;
+    assert!(matches!(client_event_rx.try_recv(),
+        Ok(ServerEvent::Error { id: 7, message, .. }) if message.contains("No eligible")));
+    assert!(client_event_rx.try_recv().is_err());
 }
 
 /// Cross-swarm DMs: `to_swarm` resolves a label (or id) of another live

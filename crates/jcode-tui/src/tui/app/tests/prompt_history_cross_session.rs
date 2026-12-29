@@ -61,6 +61,49 @@ fn chat_key_never_becomes_an_echo_undo_or_historical_prompt() {
 }
 
 #[test]
+fn blank_chat_enter_preserves_next_session_route_and_attachments() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+        for connected in [false, true] {
+            for (busy, fork) in [(false, true), (true, false), (false, false)] {
+                let mut app = create_test_app();
+                app.is_remote = connected;
+                app.is_processing = busy;
+                app.route_next_prompt_to_new_session = fork;
+                let images = vec![("image/png".to_string(), "AQ==".to_string())];
+                app.pending_images = images.clone();
+                for draft in [" \t\u{3000}\n", " [pasted 5 lines] "] {
+                    app.set_input_for_test(draft);
+                    if draft.contains("[pasted") {
+                        app.pasted_contents = vec!["\n\n \n\n\n".into()];
+                    }
+                    if connected {
+                        let mut connection = crate::tui::backend::RemoteConnection::dummy();
+                        let next = connection.next_request_id_for_test();
+                        rt.block_on(remote::handle_remote_key(
+                            &mut app,
+                            KeyCode::Enter,
+                            modifiers,
+                            &mut connection,
+                        ))
+                        .unwrap();
+                        assert_eq!(connection.next_request_id_for_test(), next);
+                    } else {
+                        app.handle_key(KeyCode::Enter, modifiers).unwrap();
+                    }
+                    assert_eq!(app.route_next_prompt_to_new_session, fork);
+                    assert_eq!(app.pending_images, images);
+                    assert_eq!(app.is_processing, busy);
+                    assert!(app.queued_messages.is_empty() && app.interleave_message.is_none());
+                    assert!(app.merged_prompt_history().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn chat_key_is_not_sent_queued_or_forked_by_either_enter_shortcut() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

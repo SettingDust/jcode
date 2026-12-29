@@ -15,6 +15,10 @@ impl App {
             expanded = expand_paste_placeholders(self, &self.input);
             &expanded
         };
+        // A blank prompt must not consume attachments or the next-session route.
+        if is_chat_input(self) && text.trim().is_empty() {
+            return true;
+        }
         let Some(warning) = crate::provider_catalog::chat_key_warning(text) else {
             return false;
         };

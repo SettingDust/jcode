@@ -3896,6 +3896,9 @@ impl App {
     /// Submit input - just sets up message and flags, processing happens in next loop iteration
     pub(super) fn submit_input(&mut self) {
         let command = expand_paste_placeholders(self, &self.input);
+        if is_chat_input(self) && command.trim().is_empty() {
+            return;
+        }
         if self.pending_login.is_none()
             && let Some(warning) = crate::provider_catalog::chat_key_warning(&command)
         {

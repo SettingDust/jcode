@@ -596,8 +596,29 @@ pub(crate) fn notify_turn(
     working_dir: Option<&str>,
     turn: Option<TurnDetails>,
 ) {
+    try_notify_turn(
+        kind,
+        session_id,
+        session_title,
+        body,
+        turn_id,
+        working_dir,
+        turn,
+    );
+}
+
+/// True only if a push task was scheduled. The device may still be offline.
+pub(crate) fn try_notify_turn(
+    kind: PushKind,
+    session_id: &str,
+    session_title: Option<&str>,
+    body: &str,
+    turn_id: Option<u64>,
+    working_dir: Option<&str>,
+    turn: Option<TurnDetails>,
+) -> bool {
     if cfg!(test) {
-        return;
+        return false;
     }
     let requested = kind;
     if !enabled() {
@@ -609,7 +630,7 @@ pub(crate) fn notify_turn(
             Some("disabled by config or JCODE_MOBILE_PUSH"),
             None,
         );
-        return;
+        return false;
     }
     if SUPPRESSION
         .lock()
@@ -625,7 +646,7 @@ pub(crate) fn notify_turn(
             Some("no registered devices (10 min back-off)"),
             None,
         );
-        return;
+        return false;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         record(
@@ -636,7 +657,7 @@ pub(crate) fn notify_turn(
             Some("no tokio runtime"),
             None,
         );
-        return;
+        return false;
     };
     let mut labels =
         PushLabels::for_session(session_id, working_dir, turn.as_ref().map(|t| t.elapsed));
@@ -709,6 +730,7 @@ pub(crate) fn notify_turn(
             status,
         );
     });
+    true
 }
 
 /// Record a turn that deliberately did not push, so the history explains

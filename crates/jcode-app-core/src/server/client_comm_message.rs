@@ -373,7 +373,11 @@ pub(super) async fn handle_comm_message(
             subtree_broadcast_targets
         };
 
+        let delivery_mode = resolve_comm_delivery_mode(scope, delivery, wake);
+        let external_wake = delivery_mode == CommDeliveryMode::Wake
+            && crate::config::config().server.wake_mode == crate::config::WakeMode::External;
         let mut delivered_targets = 0usize;
+        let mut notified_targets = 0usize;
         for session_id in &target_sessions {
             if !swarm_session_ids.contains(session_id) {
                 continue;
@@ -393,7 +397,6 @@ pub(super) async fn handle_comm_message(
                 } else {
                     from_label
                 };
-                let delivery_mode = resolve_comm_delivery_mode(scope, delivery, wake);
                 let notification_msg = format!("{} from {}: {}", scope_label, from_label, message);
                 let notified = fanout_session_event(
                     swarm_members,
@@ -441,49 +444,43 @@ pub(super) async fn handle_comm_message(
                     )),
                 };
 
-                match delivery_mode {
-                    CommDeliveryMode::Notify => {}
-                    CommDeliveryMode::Interrupt => {
-                        let _ = queue_soft_interrupt_for_session(
+                notified_targets += usize::from(notified > 0);
+                let enqueue = || {
+                    queue_soft_interrupt_for_session(
+                        session_id,
+                        notification_msg.clone(),
+                        false,
+                        source,
+                        soft_interrupt_queues,
+                        sessions,
+                    )
+                };
+                let accepted = match delivery_mode {
+                    CommDeliveryMode::Notify => notified > 0,
+                    CommDeliveryMode::Interrupt => enqueue().await,
+                    CommDeliveryMode::Wake if external_wake => {
+                        let scheduled = crate::mobile_push::try_notify_turn(
+                            crate::mobile_push::PushKind::Wake,
                             session_id,
-                            notification_msg.clone(),
-                            false,
-                            source,
-                            soft_interrupt_queues,
-                            sessions,
+                            None,
+                            &notification_msg,
+                            None,
+                            None,
+                            None,
+                        );
+                        let listeners = fanout_session_event(
+                            swarm_members,
+                            session_id,
+                            ServerEvent::WakeRequested {
+                                session_id: session_id.to_string(),
+                                reason: "communication_delivery".to_string(),
+                                notification: notification_msg.clone(),
+                            },
                         )
                         .await;
+                        scheduled || listeners > 0
                     }
                     CommDeliveryMode::Wake => {
-                        if crate::config::config().server.wake_mode
-                            == crate::config::WakeMode::External
-                        {
-                            crate::mobile_push::notify(
-                                crate::mobile_push::PushKind::Wake,
-                                session_id,
-                                None,
-                                &notification_msg,
-                                None,
-                            );
-                            let _ = fanout_session_event(
-                                swarm_members,
-                                session_id,
-                                ServerEvent::WakeRequested {
-                                    session_id: session_id.to_string(),
-                                    reason: "communication_delivery".to_string(),
-                                    notification: notification_msg.clone(),
-                                },
-                            )
-                            .await;
-                            jcode_base::swarm_traffic::record(
-                                &from_session,
-                                session_id,
-                                false,
-                                &message,
-                            );
-                            delivered_targets += 1;
-                            continue;
-                        }
                         let woke_immediately = run_live_turn_if_idle(
                             session_id,
                             &notification_msg,
@@ -500,21 +497,46 @@ pub(super) async fn handle_comm_message(
                         )
                         .await;
 
-                        if !woke_immediately {
-                            let _ = queue_soft_interrupt_for_session(
-                                session_id,
-                                notification_msg.clone(),
-                                false,
-                                source,
-                                soft_interrupt_queues,
-                                sessions,
-                            )
-                            .await;
-                        }
+                        woke_immediately || enqueue().await
                     }
+                };
+                if !accepted {
+                    continue;
                 }
                 jcode_base::swarm_traffic::record(&from_session, session_id, false, &message);
                 delivered_targets += 1;
+            }
+        }
+
+        let target_count = target_sessions.len();
+        if target_count == 0 || delivered_targets != target_count {
+            crate::logging::event_warn(
+                "COMM_LIFECYCLE",
+                vec![
+                    ("phase", "message_error".to_string()),
+                    ("request_id", id.to_string()),
+                    ("from_session", from_session.clone()),
+                    ("scope", scope.to_string()),
+                    ("target_count", target_count.to_string()),
+                    ("notified_targets", notified_targets.to_string()),
+                    ("delivered_targets", delivered_targets.to_string()),
+                ],
+            );
+            let message = if target_count == 0 {
+                "No eligible recipients for this message.".to_string()
+            } else {
+                format!(
+                    "{delivery_mode:?} accepted by {delivered_targets} of {target_count} targets. \
+                     Live notifications sent to {notified_targets}. Check recipients before retrying."
+                )
+            };
+            let _ = client_event_tx.send(ServerEvent::Error {
+                id,
+                message,
+                retry_after_secs: None,
+            });
+            if delivered_targets == 0 {
+                return;
             }
         }
 
@@ -552,6 +574,9 @@ pub(super) async fn handle_comm_message(
             .await;
         }
 
+        if delivered_targets < target_count {
+            return;
+        }
         let _ = client_event_tx.send(ServerEvent::Done { id });
         crate::logging::event_info(
             "COMM_LIFECYCLE",

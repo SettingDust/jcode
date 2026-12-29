@@ -141,11 +141,9 @@ impl Panels {
                             let reports =
                                 crate::timeline_reports::load(session).unwrap_or_default();
                             attach_timeline(&mut value, &feed, &reports);
-                            if history.split(&path, &mut value["timeline"]).is_err() {
-                                continue;
-                            }
                         }
-                        let _ = publish(&path, &mut previous, &value);
+                        let _ =
+                            history.publish_snapshot(&path, &mut previous, value, SystemTime::now());
                     }
                 }
                 cleanup(&path, &mut previous);
@@ -323,20 +321,49 @@ impl Drop for HistoryParts {
     }
 }
 impl HistoryParts {
-    fn split(&mut self, path: &Path, timeline: &mut Value) -> std::io::Result<()> {
+    fn publish_snapshot(
+        &mut self,
+        path: &Path,
+        previous: &mut Vec<u8>,
+        mut value: Value,
+        now: SystemTime,
+    ) -> std::io::Result<()> {
+        let next = match self.split(path, &mut value["timeline"], now) {
+            Ok(next) => next,
+            Err(_) => {
+                // Only reuse the last successfully published timeline for this session.
+                let session = value["context"]["session"].as_str().filter(|s| !s.is_empty());
+                let fallback = session.and_then(|id| {
+                    let mut old = serde_json::from_slice::<Value>(previous).ok()?;
+                    (old["context"]["session"] == id).then(|| old["timeline"].take())
+                });
+                value["timeline"] = fallback.unwrap_or_default();
+                value["timeline"].is_null().then(Self::default)
+            }
+        };
+        // Keep old files alive until the new snapshot is visible.
+        publish(path, previous, &value)?;
+        if let Some(next) = next {
+            *self = next;
+        }
+        Ok(())
+    }
+
+    fn split(
+        &self,
+        path: &Path,
+        timeline: &mut Value,
+        now: SystemTime,
+    ) -> std::io::Result<Option<Self>> {
         let raw = serde_json::to_string(timeline)?;
         if raw.len() < 192 * 1024 {
-            if !self.files.is_empty() {
-                *self = Self::default();
-            }
-            return Ok(());
+            return Ok(Some(Self::default()));
         }
         if self.bytes != raw.as_bytes() {
             let mut next = Self::default();
-            next.version = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            let stamp = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+            next.version = stamp
+                .max(self.version.parse::<u128>().unwrap_or_default() + 1)
                 .to_string();
             let mut remaining = raw.as_str();
             while !remaining.is_empty() {
@@ -351,10 +378,11 @@ impl HistoryParts {
                 remaining = tail;
             }
             next.bytes = raw.into_bytes();
-            *self = next;
+            *timeline = json!({"version":next.version,"parts":next.files.len()});
+            return Ok(Some(next));
         }
         *timeline = json!({"version":self.version,"parts":self.files.len()});
-        Ok(())
+        Ok(None)
     }
 }
 fn attach_timeline(
@@ -463,13 +491,53 @@ fn cleanup(path: &Path, previous: &mut Vec<u8>) {
 mod tests {
     use super::super::todos_view::handle_todos_view_command;
     #[test]
+    fn timeline_part_failure_keeps_panels_live_and_isolates_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t1.json");
+        let mut history = HistoryParts::default();
+        let mut previous = Vec::new();
+        let mut update = |session: &str, revision: u64| {
+            let value = json!({
+                "context": {"session":session}, "overview":revision,
+                "timeline": {"revision":revision,"detail":"x".repeat(800_000)}
+            });
+            // Windows SystemTime has 100 ns precision.
+            let now = UNIX_EPOCH + Duration::from_nanos(revision * 100);
+            history
+                .publish_snapshot(&path, &mut previous, value, now)
+                .unwrap();
+            serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        let first = update("a", 1);
+        assert_eq!(first["timeline"]["parts"], 2);
+        for revision in [2, 3] {
+            // Force persist to fail after one successful part write.
+            std::fs::create_dir(path.with_extension(format!("timeline-{revision}00-1.part")))
+                .unwrap();
+        }
+        let same = update("a", 2);
+        assert_eq!(same["overview"], 2);
+        assert_eq!(same["timeline"], first["timeline"]);
+        assert!(path.with_extension("timeline-100-1.part").is_file());
+        assert!(!path.with_extension("timeline-200-0.part").exists());
+        let switched = update("b", 3);
+        assert_eq!(switched["overview"], 3);
+        assert!(switched["timeline"].is_null());
+        assert!(!path.with_extension("timeline-100-1.part").exists());
+        assert!(!path.with_extension("timeline-300-0.part").exists());
+        assert_eq!(update("b", 4)["timeline"]["version"], "400");
+    }
+
+    #[test]
     fn timeline_live_large_snapshot_round_trips_and_cleans_up() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t1.json");
         let original = json!({"detail":"测量🐿️".repeat(170000)});
         let mut data = original.clone();
-        let mut parts = HistoryParts::default();
-        parts.split(&path, &mut data).unwrap();
+        let parts = HistoryParts::default()
+            .split(&path, &mut data, SystemTime::now())
+            .unwrap()
+            .unwrap();
         assert!(parts.files.len() > 1);
         let joined = parts
             .files
@@ -482,7 +550,12 @@ mod tests {
             .collect::<String>();
         assert_eq!(serde_json::from_str::<Value>(&joined).unwrap(), original);
         let mut retry = original.clone();
-        parts.split(&path, &mut retry).unwrap();
+        assert!(
+            parts
+                .split(&path, &mut retry, SystemTime::now())
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(retry, data);
         drop(parts);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
