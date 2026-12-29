@@ -390,8 +390,16 @@ async fn recover_at(
     .await?
 }
 
+// Interactive repository sessions also carry the canary bit. Only the explicit
+// self-dev marker distinguishes those sessions from isolated build probes.
+fn public_main_session(session: &Session) -> bool {
+    session.parent_id.is_none()
+        && !session.is_debug
+        && (!session.is_canary || session.testing_build.as_deref() == Some("self-dev"))
+}
+
 pub(crate) fn schedule(session: &Session, start: Option<usize>) {
-    if session.parent_id.is_some() || session.is_debug || session.is_canary {
+    if !public_main_session(session) {
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -501,9 +509,19 @@ mod tests {
     }
     #[tokio::test]
     async fn public_turn_is_recorded_once_across_resume() -> Result<()> {
+        check_public_turn(false).await
+    }
+    #[tokio::test]
+    async fn self_dev_main_turn_is_recorded_once_across_resume() -> Result<()> {
+        check_public_turn(true).await
+    }
+    async fn check_public_turn(self_dev: bool) -> Result<()> {
         let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
         let mut agent =
             crate::agent::Agent::new(Arc::new(PublicReply), crate::tool::Registry::empty());
+        if self_dev {
+            agent.set_canary("self-dev");
+        }
         let id = agent.session_id().to_owned();
         crate::timeline_reports::save_model(&id, "local")?;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -523,10 +541,32 @@ mod tests {
         assert_eq!(feed.nodes.len(), 1);
         assert_eq!(feed.nodes[0].title, "已复现构建失败。未部署。");
         let session = Session::load(&id)?;
+        assert_eq!(session.is_canary, self_dev);
+        assert!(public_main_session(&session));
         let batch = passages(&session.messages, "已复现构建失败。未部署。内部线索");
         assert_eq!(feed.nodes[0].source, batch[0].source);
         recover(id.clone(), batch).await?;
         assert_eq!(load(&id)?.revision, feed.revision);
+        Ok(())
+    }
+
+    #[test]
+    fn self_dev_marker_does_not_admit_debug_workers_or_build_probes() -> Result<()> {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let mut agent =
+            crate::agent::Agent::new(Arc::new(PublicReply), crate::tool::Registry::empty());
+        agent.set_canary("self-dev");
+        let mut session = Session::load(agent.session_id())?;
+        session.is_debug = true;
+        assert!(!public_main_session(&session));
+        session.is_debug = false;
+        session.parent_id = Some("parent".into());
+        assert!(!public_main_session(&session));
+        session.parent_id = None;
+        session.set_canary("build-test");
+        assert!(!public_main_session(&session));
+        session.testing_build = None;
+        assert!(!public_main_session(&session));
         Ok(())
     }
 

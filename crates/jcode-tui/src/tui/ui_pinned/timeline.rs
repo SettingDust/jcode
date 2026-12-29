@@ -39,6 +39,57 @@ fn columns(left: Line<'static>, right: &str, color: Color, width: usize) -> Line
     line
 }
 
+fn work_columns(mut left: Line<'static>, right: &str, color: Color, width: usize) -> Line<'static> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let reserve = if right.is_empty() || width < 12 {
+        0
+    } else {
+        right.width().min(width / 2).min(width - 9) + 1
+    };
+    let available = width.saturating_sub(reserve);
+    let total = left.width();
+    if total > available
+        && let Some(title) = left.spans.last_mut()
+    {
+        let budget = available.saturating_sub(total - title.width());
+        let text = title.content.as_ref();
+        let tail_budget = budget.saturating_sub(4).min(16);
+        let mut tail = text.len();
+        for (i, _) in text.grapheme_indices(true).rev() {
+            if text[i..].width() > tail_budget {
+                break;
+            }
+            tail = i;
+        }
+        if text[tail..].starts_with("通过") && text[..tail].ends_with(['未', '不']) {
+            tail -= '未'.len_utf8();
+        }
+        let suffix = &text[tail..];
+        let lower = suffix.to_ascii_lowercase();
+        if [
+            "失败",
+            "通过",
+            "受阻",
+            "超时",
+            "未通过",
+            "fail",
+            "pass",
+            "error",
+        ]
+        .iter()
+        .any(|word| lower.contains(*word))
+        {
+            let head = fit(
+                &Line::from(text[..tail].to_owned()),
+                budget - suffix.width(),
+            );
+            title.content = format!("{head}{suffix}").into();
+        }
+    }
+    columns(left, right, color, width)
+}
+
 fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<'static>> {
     let offset = left.char_indices().nth(4)?.0;
     let (rail, body) = left.split_at(offset);
@@ -99,7 +150,7 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
         rest.to_owned(),
         Style::default().fg(if alert { status } else { Color::Reset }),
     ));
-    let mut line = columns(
+    let mut line = work_columns(
         Line::from(spans),
         right,
         if right.contains(':') {
@@ -153,7 +204,7 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
             } else {
                 Style::default()
             };
-            lines.push(columns(
+            lines.push(work_columns(
                 Line::from(vec![
                     Span::styled(format!("{icon}   "), Style::default().fg(ink)),
                     Span::styled(title.to_owned(), style),
@@ -728,6 +779,20 @@ mod layout_tests {
                     .any(|s| s.contains("任务变更") && s.ends_with("01")),
                 task
             );
+        }
+    }
+    #[test]
+    fn long_check_keeps_outcome_at_42_columns() {
+        for outcome in ["失败", "复测通过", "未通过"] {
+            let text =
+                format!("  › ◇ 输入检查 very_long_integration_test_name {outcome}\t16:22 01/04");
+            let (lines, _) = rows(&text, 42);
+            let row = lines[0].to_string();
+            assert!(
+                row.contains("输入") && row.contains(outcome) && row.ends_with("16:22 01/04"),
+                "{row}"
+            );
+            assert_eq!(lines[0].width(), 42);
         }
     }
     #[test]

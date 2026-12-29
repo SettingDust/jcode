@@ -8,19 +8,20 @@ function fixture(){
   const timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
   function element(){
-    let id;
+    let id,text;
     const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
       if(name==='id')id=a;
       if(id==='timeline-tasks'&&(name==='h'||name==='track_scroll'))callsForTasks.push([name,a]);
       if(name==='transition')motions.push([id,a,b.duration]);
-      if(name==='child'&&typeof a==='string')texts.push(a);
+      if(name==='child'&&typeof a==='string')texts.push(text=a);
+      if(name==='truncate'&&text)truncated.add(text);
       if(name==='on_click')buttons.set(id,b??a);
       if(name==='when'&&a)b(proxy);
       return proxy;
     }});
     return proxy;
   }
-  const callsForTasks=[];
+  const callsForTasks=[],truncated=new Set();
   let rendering=false;
   const {timeline,prepareTimeline}=runInNewContext(source+'\n;({timeline,prepareTimeline})',{
     div:element,svg:element,h_flex:element,v_flex:element,
@@ -33,9 +34,9 @@ function fixture(){
     nodes:['old','other','linked'].map((id,i)=>({id,at:123,title:id,task_ids:i===2?['a']:[],objective_id:i?'g':'old'})),
     thread:{id:'other',comments:[{role:'user',text:'其他讨论'}]},reports:[{id:'legacy',minutes:60,start:1,end:3601,text:'小时报告'}]};
   const cx={timer:{after(ms,fn){timers.push(()=>fn(cx));}},notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
-  function render(){motions.length=0;texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed,cx);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
+  function render(){truncated.clear();motions.length=0;texts.length=0;buttons.clear();prepareTimeline(panel.selection,feed,cx);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
   render();
-  return {timers,texts,motions,calls,callsForTasks,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
+  return {panel,truncated,timers,texts,motions,calls,callsForTasks,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
 }
 test('long deliveries keep only linked completed tasks and preserve their original numbers',async()=>{
   for(const size of [11,46]){
@@ -581,4 +582,54 @@ test('expanding an unstructured summary replaces the preview',async()=>{
   render();assert.ok(texts.includes('首句。'));
   await click('summary-plain');
   assert.deepEqual(texts.filter(t=>t.includes('首句')),['首句。补充说明。']);
+});
+
+test('300 px keeps later failure and recovery conclusions on wrapping lines',async()=>{
+  for(const status of ['completed','needs_review']){
+    const {panel,feed,render,texts,truncated,click,state}=fixture();
+    panel.timelineWidth=300;
+    feed.objectives[0].status=status;
+    const base=feed.nodes[2];
+    const title='交付后重新运行终端窗口交互检查，最后一项未通过';
+    const verification='重新加载后再次运行全部检查，已恢复';
+    feed.nodes=[{...base,kind:'result',seq:1},{...base,id:'failure',kind:'verification',seq:2,title,status:'failed'},
+      {...base,id:'retry',kind:'verification',seq:3,title:'复查',verification}];
+    render();
+    for(const text of [title,verification])assert.ok(texts.includes(text)&&!truncated.has(text),text);
+    await click('proof-retry');assert.equal(state.node,'retry');
+  }
+});
+
+test('adjacent repeated summaries still expand to original text and mixed rows identify their goal',async()=>{
+  for(const tracks of [true,false]){
+    const {feed,render,texts,click}=fixture();
+    if(tracks)feed.objectives[0].tasks=[];
+    feed.objectives[1].title='终端交互体验改进第二轮';
+    feed.nodes[0].title='修复窗口位置';
+    feed.reports=[{id:'r',minutes:15,start:0,end:900,progress:['修复窗口位置。'],text:'完整记录'}];
+    feed.projection=['r','old'].map(id=>({kind:id==='r'?'summary':'work',id,level:'standard',labels:[],minutes:15}));
+    render();
+    assert.ok(texts.some(x=>x.endsWith('终端交互…第二轮')));
+    assert.ok(texts.includes('修复窗口位置')&&!texts.includes('修复窗口位置。'));
+    feed.reports[0].progress=['修复窗口位置 · 补充内容'];render();
+    assert.ok(!texts.includes(feed.reports[0].progress[0]));
+    feed.reports[0].progress=['修复窗口位置。'];
+    feed.objectives[1].title='';render();
+    assert.ok(texts.some(x=>x.endsWith('其他目标')));
+    await click('summary-r');assert.ok(texts.includes('修复窗口位置。'));
+    await click('raw');assert.ok(texts.includes('完整记录'));
+  }
+});
+
+test('mixed rows lead with the whole verdict and never call a previous goal current',()=>{
+  const {feed,panel,render,texts}=fixture();
+  panel.timelineWidth=300;
+  feed.objectives[0].tasks=[];
+  feed.objectives[1].title='当前目标';
+  const key='layout::long_session_sidebar_minutes';
+  feed.nodes=[{...feed.nodes[0],kind:'verification',task_ids:[],title:'`'+key+'` 复测未通过。'}];
+  feed.projection=[{kind:'work',id:feed.nodes[0].id,level:'standard',labels:[]}];
+  render();
+  assert.ok(texts.includes('复测未通过 · '+key));
+  assert.ok(texts.some(x=>x.endsWith('其他目标')));
 });

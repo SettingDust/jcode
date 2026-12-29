@@ -100,6 +100,44 @@ mod tests {
         b
     }
     #[test]
+    fn adjacent_report_keeps_original_work_and_goal() {
+        let mut b = sample();
+        b.feed.objectives.push(crate::timeline_feed::Objective {
+            id: "other".into(),
+            title: "部署检查".into(),
+            ..Default::default()
+        });
+        b.feed.nodes = vec![Node {
+            id: "work".into(),
+            kind: "result".into(),
+            objective_id: "other".into(),
+            title: "检查完成".into(),
+            detail: "复测通过".into(),
+            ..Default::default()
+        }];
+        let report: Report = serde_json::from_value(serde_json::json!({"id":"r","start":0,"end":900,"minutes":15,"model":"","text":"复测通过"})).unwrap();
+        b.set_reports(
+            vec![Node {
+                id: "r".into(),
+                kind: "report".into(),
+                title: "复测通过".into(),
+                ..Default::default()
+            }],
+            15,
+            &[report],
+        );
+        let view = b.render();
+        assert!(view.contains("部署检查"), "{view}");
+        assert_eq!(view.matches("复测通过").count(), 1);
+        assert_eq!(b.nodes().last().unwrap().detail, "复测通过");
+        assert!(repeats_work(
+            "复用主轮结束和压缩完成入口…",
+            "复用主轮结束和压缩完成入口，只记录公开消息"
+        ));
+        assert!(repeats_work("检查完成 · 附加说明", "检查完成。"));
+        assert!(!repeats_work("检查完成后失败", "检查完成"));
+    }
+    #[test]
     fn completed_plan_retains_fold_and_task_identity() {
         let mut b = sample();
         for i in 0..15 {
@@ -455,6 +493,23 @@ fn track(lane: Option<usize>, count: usize, glyph: &str) -> String {
     let trailing = count.min(4).saturating_sub(index + 1);
     format!("{}{glyph}{}", "│ ".repeat(index), " │".repeat(trailing))
 }
+// Compare the visible preview only. An expanded report always keeps its source text.
+fn repeats_work(preview: &str, title: &str) -> bool {
+    let preview = line(preview);
+    let title = line(title);
+    let punctuation = ['。', '.', '！', '!'];
+    let title = title.trim_end_matches(punctuation);
+    if title.is_empty() {
+        return false;
+    }
+    let first = preview
+        .split_once(" · ")
+        .map_or(preview.as_str(), |(head, _)| head);
+    first.trim_end_matches(punctuation) == title
+        || first
+            .strip_suffix('…')
+            .is_some_and(|part| part.chars().count() >= 12 && title.starts_with(part))
+}
 fn line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -615,11 +670,33 @@ impl Browser {
                     } else {
                         work.get(&row.id)
                     }?;
+                    let mut labels = line(&row.labels.join("/"));
+                    if !summary && labels.is_empty() {
+                        let node = &self.feed.nodes[*index];
+                        if node.task_ids.is_empty()
+                            && !node.objective_id.is_empty()
+                            && node.objective_id != self.feed.current
+                        {
+                            let name = self
+                                .feed
+                                .objectives
+                                .iter()
+                                .find(|o| o.id == node.objective_id)
+                                .map(|o| o.title.as_str())
+                                .filter(|s| !matches!(s.trim(), "" | "当前目标"))
+                                .unwrap_or("其他目标");
+                            labels = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                                &ratatui::text::Line::from(line(name)),
+                                10,
+                            )
+                            .to_string();
+                        }
+                    }
                     Some(Entry {
                         summary,
                         index: *index,
                         level: row.level,
-                        labels: line(&row.labels.join("/")),
+                        labels,
                     })
                 })
                 .collect(),
@@ -1135,12 +1212,26 @@ impl Browser {
         if self.nodes().next().is_none() {
             s.push_str("│ 暂无对应进展\n");
         }
-        for (i, (n, labels)) in self
+        let visible: Vec<_> = self
             .entries()
             .enumerate()
             .skip(self.cursor.saturating_sub(2))
             .take(15)
-        {
+            .collect();
+        for (pos, &(i, (n, labels))) in visible.iter().enumerate() {
+            let adjacent = |report: bool, value: &str| {
+                [pos.checked_sub(1), Some(pos + 1)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|j| visible.get(j))
+                    .any(|(_, (other, _))| {
+                        if report {
+                            other.kind == "report" && line(&other.title) == line(value)
+                        } else {
+                            other.kind != "report" && repeats_work(value, &other.title)
+                        }
+                    })
+            };
             let active = !self.focus_tasks && self.cursor == i;
             if n.kind == "report" {
                 let _ = writeln!(
@@ -1151,7 +1242,7 @@ impl Browser {
                 );
                 if active && let Some(detail) = inline {
                     let _ = writeln!(s, "{detail}");
-                } else {
+                } else if !adjacent(false, &n.title) {
                     let _ = writeln!(s, "│ {}", line(&n.title));
                 }
                 continue;
@@ -1201,14 +1292,14 @@ impl Browser {
                     ("◉", &n.verification),
                     ("┊", &n.evidence),
                 ] {
-                    if !value.is_empty() {
+                    if !value.is_empty() && value != &n.title && !adjacent(true, value) {
                         let _ = writeln!(s, "{prefix} {}", line(value));
                     }
                 }
             } else if !active
                 && let Some(detail) = [&n.detail, &n.verification, &n.metric, &n.evidence]
                     .into_iter()
-                    .find(|v| !v.is_empty() && **v != n.title)
+                    .find(|v| !v.is_empty() && **v != n.title && !adjacent(true, v))
             {
                 let _ = writeln!(s, "┊         {}", line(detail));
             }

@@ -273,6 +273,13 @@ export function timeline(panel, data, t, cx,close) {
   const number=id=>{const i=tasks.findIndex(task=>task.id===id);return i<0?'':pad(i+1);};
   const small=(text,color=muted)=>label(text,color).text_size(11);
   const detailButton=(n,id,name)=>button(id,name,cx=>openNode(n.id,cx));
+  // Put the full verdict before a long identifier in single-line rows.
+  // The tooltip, proof and quoted source retain the original wording.
+  const checkTitle=(n,text)=>{
+    if(n.kind!=='verification')return text;
+    const check=text.match(/^`([^`]+)`\s*(测试失败|复测失败|测试通过|复测通过|测试未通过|复测未通过|未通过|tests passed|tests failed)[。.!！]?$/);
+    return check?check[2]+' · '+check[1]:text;
+  };
   const selected=s.node&&(s.fromSource?sourceNode(s.node):feed.nodes.find(n=>n.id===s.node));
   if (selected) {
     const n=selected;
@@ -305,7 +312,7 @@ export function timeline(panel, data, t, cx,close) {
     root.child(header.child(button('back','‹',back).text_size(19).text_color(t.foreground)).child(one(identity+'节点讨论').font_semibold().text_size(14)).child(small(time(n.at),accent))).child(divider());
     const detail=scroll(s.detail).gap(16).py(10);
     if(task)detail.child(label(taskNo+task.title).text_size(15).font_semibold());
-    detail.child(row().gap(4).child(status(n.status)).child(one(n.title,attention(n)?t.ansi1:t.foreground).font_semibold().tooltip(n.title)).child(button('source',s.proof?'收起详情':n.evidence||n.verification?'查看证据':'查看详情',()=>s.proof=!s.proof).text_size(11)));
+    detail.child(row().gap(4).child(status(n.status)).child(one(checkTitle(n,n.title),attention(n)?t.ansi1:t.foreground).font_semibold().tooltip(n.title)).child(button('source',s.proof?'收起详情':n.evidence||n.verification?'查看证据':'查看详情',()=>s.proof=!s.proof).text_size(11)));
     if(n.detail||n.evidence||n.metric||n.verification||s.proof){
       const proof=motion(v_flex().id('node-evidence').flex_none(),'height',180).mx(-6).gap(9).bg(t.hover).rounded(5).p(10);
       if(s.proof)outcome(proof.child(label(n.title)),n);
@@ -535,9 +542,15 @@ export function timeline(panel, data, t, cx,close) {
   };
   const labels=new Map();
   const badge=n=>{
-    if(labels.has(n.id))return labels.get(n.id);
+    if(labels.get(n.id))return labels.get(n.id);
     const origin=feed.objectives.find(o=>o.id===n.objective_id);
     if(!origin)return '';
+    if(mixed&&!local(n)&&!n.task_ids.length){
+      const name=origin.title?.trim();
+      const chars=[...(!name||name==='当前目标'?'其他目标':name)];
+      return chars.length>8?chars.slice(0,4).join('')+'…'+chars.slice(-3).join(''):chars.join('');
+    }
+    if(labels.has(n.id))return '';
     return [...new Set(n.task_ids)].map(id=>{
       if(origin.id===feed.current)return number(id);
       const title=origin.tasks?.find(t=>t.id===id)?.title;
@@ -547,11 +560,13 @@ export function timeline(panel, data, t, cx,close) {
   const summaries=!projected?reports
     .filter(r=>r.id&&r.minutes===(s.minutes||15)&&(r.text?.trim()||r.progress?.length))
     .map(report=>({report,at:report.end,task_ids:[]})):[];
-  const summaryRow=({report:r,entry})=>{
+  const summaryRow=({report:r,entry,repeated})=>{
     const open=s.inlineReport===r.id;
     const card=v_flex().flex_none().gap(5).py(8).px(6).rounded(4).bg(selectedBg);
     const title=open?(s.raw?r.text:r.progress?.[0]||r.text)||preview(r):preview(r);
-    const heading=v_flex().gap(4).child(small('时段摘要 · '+interval(r),accent)).child(label(title));
+    const heading=v_flex().gap(4).child(small('时段摘要 · '+interval(r),accent));
+    if(open||!repeated)heading.child(label(title));
+    else heading.child(small('展开摘要 ›',accent));
     if(entry)heading.child(small([entry.minutes&&entry.minutes+' 分钟',...entry.labels].filter(Boolean).join(' · ')));
     if(r.userActions?.length)heading.child(small('需要你',t.ansi3));
     card.child(click(heading,'summary-'+r.id,()=>{
@@ -603,7 +618,19 @@ export function timeline(panel, data, t, cx,close) {
       }
       s.jumpSummary=null;
     }
-    return rows.slice(0,s.limit||30);
+    const page=rows.slice(0,s.limit||30);
+    // Compare only visible neighbors so filtering never hides a standalone preview.
+    const normalize=text=>text.replace(/\s+/g,'').replace(/[。.!！…]+$/,'');
+    return page.map((item,i)=>{
+      if(!item.report)return item;
+      const excerpt=preview(item.report);
+      const title=normalize(excerpt);
+      const first=normalize(excerpt.split(' · ')[0]);
+      const repeated=title&&[page[i-1],page[i+1]].some(n=>n&&!n.report&&(
+        normalize(n.title)===first||[n.title,detailOf(n),note(n)].some(text=>text&&(normalize(text)===title||
+          excerpt.endsWith('…')&&title.length>=12&&normalize(text).startsWith(title)))));
+      return {...item,repeated};
+    });
   };
   const merge=items=>{
     if(!projected)return items.concat(others,summaries).filter(filterMatch).sort((a,b)=>b.at-a.at||(b.seq??0)-(a.seq??0));
@@ -782,6 +809,16 @@ export function timeline(panel, data, t, cx,close) {
     }
     const carry=element=>expanded&&lanes.length?bridge(v_flex().flex_none().pl(gutter).child(element)):element;
     const deliveryBody=expanded?list:viewport;
+    const checkCard=n=>{
+      const card=v_flex().flex_none().min_w(0).py(8).gap(5);
+      const fields=new Set([n.title,n.verification,n.detail,n.metric,n.evidence].filter(Boolean));
+      for(const text of fields){
+        const color=text===n.title?(n.status==='failed'?t.ansi1:t.foreground):muted;
+        card.child(label(text,color).text_size(text===n.title?13:12));
+      }
+      card.child(small('查看证据 ↗',accent));
+      return click(card,'proof-'+n.id,cx=>{openNode(n.id,cx);s.proof=true;});
+    };
     if(reviewing){
       const summary=v_flex().flex_none().pt(10).pb(9);
       const entries=acceptanceRows(delivered);
@@ -796,7 +833,7 @@ export function timeline(panel, data, t, cx,close) {
         viewport.child(click(summary,'outcome',cx=>{openNode(delivered.id,cx);s.proof=true;}));
       }else list.child(summary.child(label(title)));
       for(const check of nodes.filter(n=>n.kind==='verification'&&(!delivered||n.seq>delivered.seq))){
-        list.child(click(row().py(6).child(label(check.title).flex_1().min_w(0)).child(small('详情 ↗',accent)),'proof-'+check.id,cx=>{openNode(check.id,cx);s.proof=true;}));
+        list.child(checkCard(check));
       }
       const actions=row().h(60);
       if(review)actions.child(button('feedback','前往主对话反馈 ↗',continueChat).px(0)).child(div().flex_1());
@@ -824,7 +861,8 @@ export function timeline(panel, data, t, cx,close) {
       }else deliveryBody.child(carry(summary.child(label('未单独记录交付结论',muted))));
       const evidence=[result,...nodes.filter(n=>n!==result&&n.kind==='verification'&&(!result||n.seq>result.seq))].filter(Boolean);
       for(const n of evidence){
-        const proof=[n!==result&&n.title,n.evidence,n.verification,n.metric].filter(Boolean).flatMap(v=>v.split(/ · (?=未|尚未)|\n/));
+        if(n!==result){list.child(carry(checkCard(n)));continue;}
+        const proof=[n.evidence,n.verification,n.metric].filter(Boolean).flatMap(v=>v.split(/ · (?=未|尚未)|\n/));
         if(!proof.length)continue;
         const rows=v_flex().flex_none().pt(20).pb(10).gap(12);
         const metrics=(n.metric||'').split(/[，\n]/).map(x=>x.trim()).filter(Boolean);
@@ -976,7 +1014,8 @@ export function timeline(panel, data, t, cx,close) {
       const line=row().gap(delivery?10:5);
       if(singleAxis)line.items_start();
       const titleColor=delivery&&!goalEvent?t.foreground:n.status==='failed'?t.ansi1:attention(n)?t.ansi3:t.foreground;
-      const title=long?label(headline,titleColor).flex_1().min_w(0).max_h(singleAxis?height-detailSpace-8:goalEvent?48:54).overflow_hidden():one(headline,titleColor);
+      const displayTitle=checkTitle(n,headline);
+      const title=long?label(displayTitle,titleColor).flex_1().min_w(0).max_h(singleAxis?height-detailSpace-8:goalEvent?48:54).overflow_hidden():one(displayTitle,titleColor);
       if(delivery&&!task&&starts.size)line.child(small('—',muted).w(14));
       line.child(title.tooltip(n.title)).child(small(time(n.at)).pt(singleAxis?2:0));
       if(badge(n))line.child(small(badge(n),t.ansi5));
@@ -1067,7 +1106,7 @@ export function timeline(panel, data, t, cx,close) {
     if(n.report){list.child(summaryRow(n));continue;}
     if(day(n.at)!==date){date=day(n.at);list.child(small(date).py(6));}
     const copy=v_flex().min_w(0).flex_1().gap(4).pt(14).pb(11);
-    copy.child(one(n.title,attention(n)?t.ansi3:t.foreground).font_semibold().tooltip(n.title));
+    copy.child(one(checkTitle(n,n.title),attention(n)?t.ansi3:t.foreground).font_semibold().tooltip(n.title));
     const subtitle=detailOf(n)||note(n);
     if(subtitle)copy.child(fitText(subtitle));
     const item=row().items_start().child(small(time(n.at)).pt(12).w(53)).child(insert(copy,n));
