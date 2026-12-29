@@ -100,7 +100,7 @@ fn timeline_only_shows_public_nodes_and_clears_on_session_reset() {
     for private in ["context", "prompt", "Detailed result", "Brief outcome"] {
         assert!(!page.content.contains(private));
     }
-    let feed = &mut app.timeline.browser.feed;
+    let mut feed = crate::timeline_feed::Feed::default();
     feed.current = "release".into();
     feed.objectives.push(crate::timeline_feed::Objective {
         id: feed.current.clone(),
@@ -115,6 +115,7 @@ fn timeline_only_shows_public_nodes_and_clears_on_session_reset() {
         kind: "result".into(),
         ..Default::default()
     });
+    app.timeline.browser.refresh(feed);
     for (command, expanded) in [("/timeline expand", true), ("/timeline collapse", false)] {
         assert!(super::commands::handle_session_command(&mut app, command));
         let page = app.side_panel.focused_page().unwrap();

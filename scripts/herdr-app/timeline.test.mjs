@@ -489,3 +489,55 @@ test('mixed rows scope identical task IDs and restore multi-task work once',asyn
   assert.equal(texts.filter(x=>x==='linked').length,1);
   assert.ok(texts.includes(' · 01 / 02'));
 });
+
+test('frozen rows and summaries retain exact source versions until now',async()=>{
+  const {feed,state,render,click,texts,calls}=fixture();
+  feed.revision=3;
+  feed.nodes.forEach((n,i)=>n.seq=i+1);
+  feed.sources={'linked@2':{...feed.nodes[2],id:'linked@2',title:'旧版本'}};
+  feed.reports=[{id:'r',minutes:15,start:0,end:900,text:'旧摘要',nodeIds:['linked@2','linked']}];
+  render();state.events.y=20;
+  feed.nodes[2]={...feed.nodes[2],seq:4,title:'新版本'};
+  feed.reports[0]={...feed.reports[0],text:'新摘要'};feed.revision=4;render();
+  assert.ok(texts.includes('linked')&&texts.includes('旧摘要')&&!texts.includes('新摘要'));
+  await click('summary-r');assert.ok(texts.includes('来源已移出历史')&&!texts.includes('来源 · linked'));
+  await click('summary-source-r-linked@2');assert.ok(texts.includes('旧版本'));
+  assert.equal(calls.at(-1).node,'linked@2');await click('back');await click('now');
+  assert.ok(texts.includes('新版本')&&texts.includes('新摘要'));
+  await click('reports');await click('report-r');assert.ok(texts.includes('1 条节点已移出历史'));
+  await click('source-linked@2');assert.ok(texts.includes('旧版本'));
+});
+
+test('a goal switch and a new summary wait for return to live',async()=>{
+  const {feed,state,render,click,texts}=fixture();
+  feed.revision=3;
+  feed.nodes.forEach((n,i)=>n.seq=i+1);
+  render();state.events.y=20;
+  feed.current='old';feed.revision=4;
+  feed.reports=[{id:'later',minutes:15,start:0,end:900,text:'新增摘要'}];
+  render();
+  assert.equal(state.activeGoal,'g');
+  assert.ok(!texts.includes('新增摘要')&&texts.some(t=>t.includes('新增 1 条')));
+  await click('now');
+  assert.equal(state.activeGoal,'old');
+  assert.ok(texts.includes('新增摘要'));
+});
+
+test('Core order, cumulative levels, labels and version history in both layouts',async()=>{
+  for(const tracks of [false,true]){
+    const {feed,state,render,texts,click}=fixture();
+    if(tracks)feed.objectives[0].tasks=[];
+    feed.nodes[2].history=[{at:12,title:'先前标题',detail:'先前说明'}];
+    feed.reports[0].id='r';
+    const work=(id,level)=>({kind:'work',level,id,labels:['任务甲','任务乙'],minutes:0});
+    feed.projection=[work('other','overview'),{kind:'summary',id:'r',level:'standard',labels:[],minutes:60},work('linked','standard'),work('old','detail')];
+    render();assert.ok(!texts.includes('小时报告'));state.minutes=60;render();
+    assert.ok(texts.indexOf('other')>=0&&texts.indexOf('other')<texts.indexOf('小时报告')&&texts.indexOf('小时报告')<texts.indexOf('linked'));
+    assert.ok(texts.includes('60 分钟')&&!texts.includes('old')&&texts.some(x=>x.includes('任务甲 / 任务乙')));
+    await click('linked');assert.ok(!texts.includes('先前标题'));await click('back');
+    await click('level-overview');assert.ok(texts.includes('other')&&!texts.includes('小时报告')&&!texts.includes('linked'));
+    await click('level-detail');assert.ok(['other','小时报告','linked','old'].every(x=>texts.includes(x)));
+    await click('linked');assert.ok(texts.includes('先前标题')&&texts.includes('先前说明'));await click('back');
+    feed.projection=[];render();assert.ok(!texts.includes('other')&&!texts.includes('小时报告'));
+  }
+});

@@ -147,11 +147,24 @@ impl Journal {
                 if detail.is_empty() {
                     prose(&mut detail, &r.text);
                 }
-                for id in r.node_ids.iter().chain(&r.child_report_ids) {
+                for id in &r.node_ids {
+                    if id.contains('@')
+                        && let Some(source) = b.feed.source(id)
+                    {
+                        let _ = writeln!(
+                            detail,
+                            "│ 来源 · {}",
+                            source.title.replace(['\n', '\r'], " ")
+                        );
+                    } else {
+                        detail.push_str("│ 来源不可用\n");
+                    }
+                }
+                for id in &r.child_report_ids {
                     let _ = writeln!(detail, "│ 来源 · {id}");
                 }
                 crate::timeline_feed::Node {
-                    id: format!("report:{}", r.id),
+                    id: r.id.clone(),
                     at: r.end,
                     kind: "report".into(),
                     title: format!("摘要 {}–{} {}", time(r.start), time(r.end), headline(r)),
@@ -160,7 +173,7 @@ impl Journal {
                 }
             })
             .collect();
-        b.set_reports(rows, period);
+        b.set_reports(rows, period, &self.reports);
     }
     fn rows(&self) -> Vec<&Report> {
         self.reports
@@ -195,11 +208,13 @@ impl Journal {
             return out;
         }
         if let Some(id) = &self.source_node {
-            if let Some(n) = feed.nodes.iter().find(|n| n.id == *id) {
+            if id.contains('@')
+                && let Some(n) = feed.source(id)
+            {
                 let _ = writeln!(out, "◆ {} · {}", time(n.at), n.title);
                 prose(&mut out, &n.description());
             } else {
-                out.push_str("! 节点已移出历史\n");
+                out.push_str("! 来源不可用\n");
             }
             out.push_str("│ Esc 返回报告");
             return out;
@@ -239,10 +254,12 @@ impl Journal {
                     count
                 );
                 if let Some(id) = r.node_ids.get(self.source) {
-                    if let Some(n) = feed.nodes.iter().find(|n| n.id == *id) {
+                    if id.contains('@')
+                        && let Some(n) = feed.source(id)
+                    {
                         let _ = writeln!(out, "◉ {} {}", time(n.at), n.title);
                     } else {
-                        out.push_str("│ 节点已移出历史\n");
+                        out.push_str("│ 来源不可用\n");
                     }
                 } else if let Some(id) = r.child_report_ids.get(self.source - r.node_ids.len()) {
                     if let Some(child) = self.reports.iter().find(|n| n.id == *id) {
@@ -421,19 +438,17 @@ impl App {
                     if feed.revision != self.timeline.browser.feed.revision {
                         let browser = &mut self.timeline.browser;
                         browser.refresh(feed);
+                        if !self.journal.reports.is_empty() {
+                            self.journal.sync_inline(browser);
+                        }
                         changed = true;
                     }
                     if let Some(a) = action
                         && a["session"].as_str() == Some(self.journal.session.as_str())
-                        && let Some(n) = self
-                            .timeline
-                            .browser
-                            .feed
-                            .nodes
-                            .iter()
-                            .find(|n| Some(n.id.as_str()) == a["node"].as_str())
-                            .cloned()
+                        && let Some(key) = a["node"].as_str()
+                        && let Some(mut n) = self.timeline.browser.feed.source(key).cloned()
                     {
+                        n.id = key.to_owned();
                         let text = a["text"].as_str().unwrap_or_default();
                         match a["action"].as_str() {
                             Some("quote") => self.quote_node(&n, text),
@@ -626,13 +641,12 @@ impl App {
             } else if let Some(n) = self
                 .timeline
                 .browser
-                .feed
-                .nodes
-                .iter()
-                .find(|n| n.id == node)
+                .selected()
+                .filter(|n| n.id == node && n.kind != "report")
+                .or_else(|| self.timeline.browser.feed.source(node))
             {
                 (
-                    n.id.clone(),
+                    node.to_owned(),
                     n.title.clone(),
                     format!("{} · {}\n{}", n.title, n.status, n.description()),
                 )
@@ -659,10 +673,9 @@ impl App {
             self.journal.evidence = self
                 .timeline
                 .browser
-                .feed
-                .nodes
-                .iter()
-                .find(|n| n.id == id)
+                .selected()
+                .filter(|n| n.id == id)
+                .or_else(|| self.timeline.browser.feed.source(&id))
                 .map(|n| format!("{} · {}\n{}", time(n.at), n.kind, n.description()))
                 .unwrap_or_default();
             self.journal.thread = id.clone();
@@ -893,6 +906,39 @@ impl App {
 #[cfg(test)]
 mod reading_tests {
     use super::*;
+    #[test]
+    fn report_preview_and_detail_keep_source_version() {
+        use crate::timeline_feed::{Feed, Node};
+        let old = Node {
+            id: "work".into(),
+            seq: 1,
+            title: "历史版本".into(),
+            ..Default::default()
+        };
+        let key = old.source_key();
+        let feed = Feed {
+            nodes: vec![Node {
+                id: old.id.clone(),
+                seq: 2,
+                title: "最新版本".into(),
+                history: vec![old],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut journal = Journal {reading:Some("r".into()),reports:vec![serde_json::from_value(serde_json::json!({"id":"r","start":0,"end":900,"minutes":15,"model":"","text":"摘要","nodeIds":[key]})).unwrap()],..Default::default()};
+        for source in [None, Some(key)] {
+            journal.source_node = source;
+            let text = journal.report_text(&feed);
+            assert!(text.contains("历史版本") && !text.contains("最新版本"));
+        }
+        journal.reports[0].node_ids = vec!["work".into()];
+        for source in [None, Some("work".into())] {
+            journal.source_node = source;
+            let text = journal.report_text(&feed);
+            assert!(text.contains("来源不可用") && !text.contains("最新版本"));
+        }
+    }
     #[test]
     fn timeline_report_anchor_survives_rollup_and_refresh() {
         let report = |minutes: u32, start: i64, text: &str| -> Report {

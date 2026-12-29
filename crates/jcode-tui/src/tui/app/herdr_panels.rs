@@ -366,6 +366,19 @@ fn attach_timeline(
     timeline["thread"] = value["timelineThread"].take();
     timeline["label"] = value["timelineLabel"].take();
     timeline["reports"] = json!(reports);
+    timeline["projection"] = json!(feed.projection(reports));
+    let mut sources = serde_json::Map::new();
+    for key in reports.iter().flat_map(|r| &r.node_ids) {
+        if key.contains('@')
+            && let Some(version) = feed.source(key)
+        {
+            let mut source = json!(version);
+            source.as_object_mut().unwrap().remove("history");
+            source["id"] = json!(key);
+            sources.insert(key.clone(), source);
+        }
+    }
+    timeline["sources"] = Value::Object(sources);
     timeline["reportModel"] = value["timelineModel"].take();
     value["timeline"] = timeline;
 }
@@ -475,10 +488,39 @@ mod tests {
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
     #[test]
+    fn timeline_panel_pins_report_sources_without_future_evidence() {
+        use crate::timeline_feed::{Feed, Node};
+        let old = Node {
+            id: "n1".into(),
+            seq: 1,
+            title: "失败".into(),
+            ..Default::default()
+        };
+        let feed = Feed {
+            nodes: vec![Node {
+                id: "n1".into(),
+                seq: 2,
+                title: "成功".into(),
+                history: vec![old],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let report=serde_json::from_value(json!({"id":"r","minutes":15,"model":"","text":"失败","start":0,"end":900,"nodeIds":["n1@1","n1","n1@3"]})).unwrap();
+        let mut data = json!({});
+        attach_timeline(&mut data, &feed, &[report]);
+        let sources = data["timeline"]["sources"].as_object().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources["n1@1"]["title"], "失败");
+        assert_eq!(sources["n1@1"]["id"], "n1@1");
+        assert_eq!(data["timeline"]["projection"][0]["kind"], "summary");
+    }
+    #[test]
     fn timeline_live_and_panel_share_ids_across_long_history() {
         use crate::timeline_feed::{Feed, Node, Objective};
         let mut app = App::new_for_remote(None);
         let feed = Feed {
+            format_version: 1,
             revision: 80,
             current: "a".into(),
             objectives: vec![Objective {

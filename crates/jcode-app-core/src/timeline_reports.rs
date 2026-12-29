@@ -310,6 +310,7 @@ impl State {
             .filter(|n| n.seq > self.through && n.at <= now)
             .collect();
         changes.sort_by_key(|n| n.seq);
+        changes.dedup_by_key(|n| n.seq);
         for n in changes {
             let goal = feed
                 .objectives
@@ -335,8 +336,11 @@ impl State {
                 .join(" · ");
             self.advance(n.at, &text, model).await?;
             let leaf = &mut self.pending[0];
-            if !leaf.input.is_empty() && n.at >= leaf.start && !leaf.sources.contains(&n.id) {
-                leaf.sources.push(n.id.clone());
+            if !leaf.input.is_empty()
+                && n.at >= leaf.start
+                && !leaf.sources.contains(&n.source_key())
+            {
+                leaf.sources.push(n.source_key());
             }
             self.through = n.seq;
             changed = true;
@@ -484,6 +488,13 @@ mod tests {
         state.ingest(&feed, 1820, "").await?;
         assert_eq!(state.history[0].summary.progress, ["失败"]);
         assert_eq!(state.history[1].summary.progress, ["通过"]);
+        assert_eq!(state.history[0].node_ids, ["n1@1"]);
+        assert_eq!(
+            feed.source(&state.history[0].node_ids[0]).unwrap().title,
+            "失败"
+        );
+        assert!(feed.source("n1@3").is_none());
+        assert_eq!(state.history[1].node_ids, ["n1@2"]);
         Ok(())
     }
     #[tokio::test]
@@ -502,7 +513,7 @@ mod tests {
         state.ingest(&feed, 920, "").await?;
         assert!(!state.ingest(&feed, 1820, "").await?);
         assert_eq!(state.history.len(), 1);
-        assert_eq!(state.history[0].node_ids, ["n1"]);
+        assert_eq!(state.history[0].node_ids, ["n1@1"]);
         assert_eq!(state.history[0].summary.progress, ["验证通过"]);
         Ok(())
     }
