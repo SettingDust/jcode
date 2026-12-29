@@ -53,6 +53,10 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub evidence: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub work_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Node>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -65,6 +69,7 @@ pub struct Input {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Event {
+    pub status: String,
     pub kind: String,
     pub title: String,
     pub detail: String,
@@ -73,6 +78,8 @@ pub struct Event {
     pub evidence: String,
     pub task_ids: Vec<String>,
     pub source: String,
+    #[serde(default)]
+    pub work_id: String,
 }
 
 #[cfg(test)]
@@ -83,6 +90,88 @@ mod tests {
             "id":id,"content":"Build","priority":"high","status":"in_progress",
             "assigned_to":"worker"
         }))?)
+    }
+
+    #[test]
+    fn work_retry_and_recovery() {
+        let mut feed = Feed::default();
+        let failure = Node {
+            work_id: "tests".into(),
+            status: "failed".into(),
+            title: "失败".into(),
+            ..Default::default()
+        };
+        feed.push(failure.clone());
+        feed.push(failure.clone());
+        assert_eq!(feed.revision, 1);
+        feed.push(Node {
+            evidence: "build.log".into(),
+            ..failure.clone()
+        });
+        assert_eq!(feed.nodes[0].seq, 1);
+        assert_eq!(feed.revision, 2);
+        feed.push(Node {
+            status: "completed".into(),
+            title: "通过".into(),
+            ..failure.clone()
+        });
+        assert_eq!(feed.nodes.len(), 1);
+        assert_eq!(feed.nodes[0].history[0].evidence, "build.log");
+        feed.current = "other".into();
+        feed.push(failure);
+        assert_eq!(feed.nodes.len(), 2);
+    }
+    #[test]
+    fn work_id_updates_one_result_and_keeps_task_links() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let items = [build_task("a")?];
+        feed.apply(
+            &Input {
+                objective: Some("goal".into()),
+                events: vec![Event {
+                    kind: "progress".into(),
+                    title: "定位问题".into(),
+                    work_id: "work-1".into(),
+                    task_ids: vec!["a".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Some((&plan, &items)),
+        )?;
+        let id = feed
+            .nodes
+            .iter()
+            .find(|node| node.work_id == "work-1")
+            .unwrap()
+            .id
+            .clone();
+        feed.apply(
+            &Input {
+                objective: Some("goal".into()),
+                events: vec![Event {
+                    kind: "result".into(),
+                    title: "问题已修复".into(),
+                    work_id: "work-1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Some((&plan, &items)),
+        )?;
+        assert_eq!(
+            feed.nodes
+                .iter()
+                .filter(|node| node.work_id == "work-1")
+                .count(),
+            1
+        );
+        let node = feed.nodes.iter().find(|node| node.id == id).unwrap();
+        assert_eq!(node.title, "问题已修复");
+        assert_eq!(node.task_ids, ["a"]);
+        assert_eq!(node.work_id, "work-1");
+        Ok(())
     }
 
     #[test]
@@ -121,6 +210,80 @@ mod tests {
         feed.merge_legacy_plans();
         assert_eq!(feed.objective().unwrap().tasks.len(), 1);
         assert_eq!(feed.nodes.last().unwrap().task_ids, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn cumulative_replay_keeps_changes_additions_and_references() -> Result<()> {
+        let tasks: Vec<_> = (1..=46)
+            .map(|i| Task {
+                id: format!("t{i}"),
+                title: format!("Task {i}"),
+                status: "completed".into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut previous = tasks[..40].to_vec();
+        for task in &mut previous[38..] {
+            task.status = "pending".into();
+        }
+        let feed = Feed {
+            current: "next".into(),
+            objectives: vec![
+                Objective {
+                    id: "old".into(),
+                    status: "completed".into(),
+                    tasks: previous,
+                    ..Default::default()
+                },
+                Objective {
+                    id: "next".into(),
+                    tasks: tasks.clone(),
+                    ..Default::default()
+                },
+            ],
+            nodes: tasks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Node {
+                    objective_id: "next".into(),
+                    at: if i < 39 { 100 } else { 200 },
+                    kind: "task".into(),
+                    task_ids: vec![t.id.clone()],
+                    title: t.title.clone(),
+                    status: t.status.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut split = feed.clone();
+        split.nodes[37].at += 1;
+        split.hide_replayed_prefixes();
+        assert_eq!(split.objective().unwrap().tasks, tasks);
+        let mut independent = feed.clone();
+        independent.objectives[0].tasks[39].id = "other".into();
+        independent.hide_replayed_prefixes();
+        assert_eq!(independent.objective().unwrap().tasks, tasks);
+        let mut linked = feed.clone();
+        linked.nodes.push(Node {
+            objective_id: "next".into(),
+            kind: "verification".into(),
+            task_ids: vec![tasks[4].id.clone()],
+            ..Default::default()
+        });
+        linked.hide_replayed_prefixes();
+        assert_eq!(
+            linked.objective().unwrap().tasks,
+            [&tasks[4..5], &tasks[38..]].concat()
+        );
+        let mut projected = feed.clone();
+        projected.hide_replayed_prefixes();
+        assert_eq!(projected.objective().unwrap().tasks, tasks[38..]);
+        assert_eq!(
+            serde_json::to_value(projected.nodes)?,
+            serde_json::to_value(feed.nodes)?
+        );
         Ok(())
     }
 
@@ -240,6 +403,78 @@ mod tests {
     }
 
     #[test]
+    fn verified_delivery_keeps_unstarted_follow_up_without_inventing_nodes() {
+        let mut feed = Feed {
+            current: "readme".into(),
+            ..Default::default()
+        };
+        let tasks: Vec<_> = [
+            "completed",
+            "completed",
+            "pending",
+            "pending",
+            "in_progress",
+            "pending",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, status)| Task {
+            id: (i + 1).to_string(),
+            status: status.into(),
+            ..Default::default()
+        })
+        .collect();
+        feed.objectives.push(Objective {
+            id: feed.current.clone(),
+            status: "completed".into(),
+            tasks: tasks.clone(),
+            ..Default::default()
+        });
+        for (at, kind, id) in [
+            (1, "task", 1),
+            (2, "task", 2),
+            (2, "verification", 0),
+            (3, "delegation", 3),
+            (3, "delegation", 4),
+            (4, "task", 5),
+        ] {
+            feed.push(Node {
+                kind: kind.into(),
+                task_ids: if id == 0 {
+                    vec![]
+                } else {
+                    vec![id.to_string()]
+                },
+                status: if id == 0 {
+                    String::new()
+                } else {
+                    tasks[id - 1].status.clone()
+                },
+                ..Default::default()
+            });
+            feed.nodes.last_mut().unwrap().at = at;
+        }
+        let mut different_batch = feed.clone();
+        different_batch.nodes[2].at = 3;
+        different_batch.project_follow_ups();
+        assert_eq!(different_batch.objectives, feed.objectives);
+        let mut referenced = feed.clone();
+        referenced.nodes[2].task_ids.push("4".into());
+        referenced.project_follow_ups();
+        assert_eq!(referenced.objectives[0].tasks.last(), Some(&tasks[3]));
+        assert_eq!(referenced.nodes[4].objective_id, "readme");
+        feed.project_follow_ups();
+        assert_eq!(feed.objective().unwrap().tasks, tasks[..2]);
+        assert_eq!(feed.objectives[1].tasks, tasks[2..]);
+        assert_eq!(feed.nodes.len(), 6);
+        assert!(
+            feed.nodes[3..]
+                .iter()
+                .all(|n| n.objective_id == feed.objectives[1].id)
+        );
+    }
+
+    #[test]
     fn delivery_excludes_late_local_tasks_without_erasing_history() -> Result<()> {
         let mut feed = Feed::default();
         let plan = TodoPlan::default();
@@ -264,6 +499,8 @@ mod tests {
         assert_eq!(feed.objective().unwrap().tasks.len(), 1);
         feed.objectives[0].tasks.push(Task::from(&tasks[1]));
         feed.merge_legacy_plans();
+        feed.project_follow_ups();
+        assert_eq!(feed.objectives[1].tasks, [Task::from(&tasks[1])]);
         assert_eq!(feed.objective().unwrap().tasks, [Task::from(&tasks[0])]);
         assert_eq!(feed.nodes.len(), 3);
         Ok(())
@@ -525,6 +762,8 @@ fn read(p: &Path) -> Result<Feed> {
 }
 pub fn load(session: &str) -> Result<Feed> {
     let mut feed = read(&path(session)?)?;
+    feed.hide_replayed_prefixes();
+    feed.project_follow_ups();
     for node in &mut feed.nodes {
         if node.kind == "delegation" && node.detail.starts_with("session_") {
             node.detail = owner_label(&node.detail).to_owned();
@@ -564,6 +803,49 @@ fn stale_plan(before: &[Objective], tasks: &[Task]) -> bool {
             .is_some_and(|o| {
                 matches!(o.status.as_str(), "completed" | "cancelled") && o.tasks == tasks
             })
+}
+
+// Require one exact automatic mirror per task, all in the same second.
+// Separate explicit activity references from the automatic task history.
+fn replay_batch<'a>(
+    nodes: &'a [Node],
+    objective: &str,
+    tasks: &[Task],
+) -> Option<std::collections::HashSet<&'a str>> {
+    use std::collections::{HashMap, HashSet};
+    let expected: HashMap<_, _> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    if expected.len() != tasks.len() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut refs = HashSet::new();
+    let mut batch = None;
+    for n in nodes.iter().filter(|n| n.objective_id == objective) {
+        for id in &n.task_ids {
+            let Some(task) = expected.get(id.as_str()) else {
+                continue;
+            };
+            if !matches!(n.kind.as_str(), "task" | "delegation") {
+                refs.insert(id.as_str());
+                continue;
+            }
+            let automatic = if task.owner.is_empty() {
+                n.kind == "task" && n.source.is_empty() && n.detail == task.reason
+            } else {
+                n.kind == "delegation" && n.source == format!("worker:{}:{}", id, task.owner)
+            };
+            if !automatic
+                || n.task_ids.len() != 1
+                || n.status != "completed"
+                || n.title != task.title
+                || !seen.insert(id)
+                || *batch.get_or_insert(n.at) != n.at
+            {
+                return None;
+            }
+        }
+    }
+    (seen.len() == tasks.len()).then_some(refs)
 }
 
 impl Feed {
@@ -679,34 +961,7 @@ impl Feed {
             self.rename_plan(&from, &to);
             i += 1;
         }
-        // A completed result fixes the membership of the delivered plan. Later
-        // task mirrors are still available in the raw log. Explicit references
-        // and tasks with earlier history always take precedence.
-        for obj in &mut self.objectives {
-            if obj.status != "completed" || obj.tasks.is_empty() {
-                continue;
-            }
-            let events = self.nodes.iter().filter(|n| n.objective_id == obj.id);
-            let Some(end) = events
-                .clone()
-                .rev()
-                .find(|n| n.kind == "result")
-                .map(|n| n.seq)
-            else {
-                continue;
-            };
-            let mut known = std::collections::HashSet::new();
-            let mut late = std::collections::HashSet::new();
-            for n in events {
-                if n.seq > end && matches!(n.kind.as_str(), "task" | "delegation") {
-                    late.extend(n.task_ids.iter());
-                } else {
-                    known.extend(n.task_ids.iter());
-                }
-            }
-            obj.tasks
-                .retain(|t| known.contains(&t.id) || !late.contains(&t.id));
-        }
+
         // A legacy copy generated exactly one completed mirror per task.
         // Keep the entire snapshot if any task has other history or references.
         for i in 1..self.objectives.len() {
@@ -715,70 +970,215 @@ impl Feed {
             if implicit_id(&obj.id) || obj.id.is_empty() || !stale_plan(before, &obj.tasks) {
                 continue;
             }
-            let mut seen = std::collections::HashSet::new();
-            let mut timestamps = self
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.objective_id == obj.id
-                        && n.task_ids
-                            .iter()
-                            .any(|id| obj.tasks.iter().any(|t| &t.id == id))
-                })
-                .map(|n| n.at);
-            let Some(batch) = timestamps.next() else {
-                continue;
-            };
-            if timestamps.any(|at| at != batch) {
-                continue;
-            }
-            let mirrors_only = self
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.objective_id == obj.id
-                        && n.task_ids
-                            .iter()
-                            .any(|id| obj.tasks.iter().any(|t| &t.id == id))
-                })
-                .all(|n| {
-                    let [id] = n.task_ids.as_slice() else {
-                        return false;
-                    };
-                    let Some(task) = obj.tasks.iter().find(|t| &t.id == id) else {
-                        return false;
-                    };
-                    seen.insert(id.clone())
-                        && n.status == "completed"
-                        && n.title == task.title
-                        && if task.owner.is_empty() {
-                            n.kind == "task" && n.source.is_empty() && n.detail == task.reason
-                        } else {
-                            n.kind == "delegation"
-                                && n.source == format!("worker:{}:{}", id, task.owner)
-                        }
-                });
-            if mirrors_only && seen.len() == obj.tasks.len() {
+            if replay_batch(&self.nodes, &obj.id, &obj.tasks).is_some_and(|refs| refs.is_empty()) {
                 obj.tasks.clear();
             }
         }
     }
+
+    // Project only on load: update() needs the complete cumulative snapshot.
+    // Walk backwards so each comparison sees the untrimmed predecessor.
+    fn hide_replayed_prefixes(&mut self) {
+        for i in (1..self.objectives.len()).rev() {
+            let (before, after) = self.objectives.split_at_mut(i);
+            let obj = &mut after[0];
+            let Some(prev) = before.iter().rev().find(|o| !o.tasks.is_empty()) else {
+                continue;
+            };
+            if implicit_id(&obj.id)
+                || obj.id.is_empty()
+                || !matches!(prev.status.as_str(), "completed" | "cancelled")
+                || obj.tasks.len() < prev.tasks.len()
+                || !prev
+                    .tasks
+                    .iter()
+                    .zip(&obj.tasks)
+                    .all(|(a, b)| !a.id.is_empty() && a.id == b.id)
+            {
+                continue;
+            }
+            let count = prev
+                .tasks
+                .iter()
+                .zip(&obj.tasks)
+                .take_while(|(a, b)| a.status == "completed" && a == b)
+                .count();
+            if count < 2 || count == obj.tasks.len() {
+                continue;
+            }
+            let (prefix, rest) = obj.tasks.split_at(count);
+            let Some(refs) = replay_batch(&self.nodes, &obj.id, prefix) else {
+                continue;
+            };
+            if rest.iter().any(|t| prefix.iter().any(|p| p.id == t.id)) {
+                continue;
+            }
+            let mut index = 0;
+            obj.tasks.retain(|t| {
+                index += 1;
+                index > count || refs.contains(t.id.as_str())
+            });
+        }
+    }
+    // Only on load. A verification alone may be an intermediate check. Require
+    // a completion in that batch and later mirrors before inferring a split.
+    fn project_follow_ups(&mut self) {
+        use std::collections::HashSet;
+        for i in (0..self.objectives.len()).rev() {
+            let obj = &self.objectives[i];
+            if obj.status != "completed" || obj.tasks.is_empty() {
+                continue;
+            }
+            let events = self.nodes.iter().filter(|n| n.objective_id == obj.id);
+            let result = events.clone().rev().find(|n| n.kind == "result");
+            let Some(end) =
+                result.or_else(|| events.clone().rev().find(|n| n.kind == "verification"))
+            else {
+                continue;
+            };
+            let inferred = result.is_none();
+            if inferred
+                && (implicit_id(&obj.id)
+                    || !events.clone().any(|n| {
+                        n.at == end.at
+                            && n.seq < end.seq
+                            && n.status == "completed"
+                            && matches!(n.kind.as_str(), "task" | "delegation")
+                            && obj
+                                .tasks
+                                .iter()
+                                .any(|t| t.status == "completed" && n.task_ids.contains(&t.id))
+                    }))
+            {
+                continue;
+            }
+            let mut known = HashSet::new();
+            let mut late = HashSet::new();
+            for n in events {
+                if n.seq > end.seq
+                    && (!inferred || n.at > end.at)
+                    && matches!(n.kind.as_str(), "task" | "delegation")
+                    && n.task_ids.len() == 1
+                {
+                    late.extend(n.task_ids.iter());
+                } else {
+                    known.extend(n.task_ids.iter());
+                }
+            }
+            let Some(start) = obj
+                .tasks
+                .iter()
+                .position(|t| late.contains(&t.id) && !known.contains(&t.id))
+            else {
+                continue;
+            };
+            let mut id = format!("follow-up:{}", obj.id);
+            while self.objectives.iter().any(|o| o.id == id) {
+                id.push('_');
+            }
+            let mut moved = HashSet::new();
+            let mut tasks = Vec::new();
+            for t in &obj.tasks[start..] {
+                if known.contains(&t.id) || (!late.contains(&t.id) && t.status != "pending") {
+                    continue;
+                }
+                moved.insert(t.id.clone());
+                if !self.objectives[i + 1..].iter().any(|o| {
+                    o.tasks.iter().any(|other| {
+                        other.id == t.id && other.title == t.title && other.owner == t.owner
+                    })
+                }) {
+                    tasks.push(t.clone());
+                }
+            }
+            for n in &mut self.nodes {
+                if n.objective_id == obj.id
+                    && n.task_ids.len() == 1
+                    && tasks.iter().any(|t| t.id == n.task_ids[0])
+                {
+                    n.objective_id.clone_from(&id);
+                }
+            }
+            self.objectives[i].tasks.retain(|t| !moved.contains(&t.id));
+            if !tasks.is_empty() {
+                let status = if tasks.iter().all(|t| t.status == "completed") {
+                    "completed"
+                } else {
+                    "in_progress"
+                };
+                self.objectives.insert(
+                    i + 1,
+                    Objective {
+                        id,
+                        title: "后续计划".into(),
+                        status: status.into(),
+                        tasks,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn objective(&self) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.id == self.current)
     }
     fn push(&mut self, mut node: Node) {
         node.objective_id = self.current.clone();
-        if !node.source.is_empty()
-            && let Some(old) = self
-                .nodes
-                .iter()
-                .find(|n| n.objective_id == self.current && n.source == node.source)
-        {
-            if node.kind != "delegation" || (old.status == node.status && old.title == node.title) {
+        if let Some(index) = self.nodes.iter().position(|n| {
+            n.objective_id == self.current
+                && n.work_id == node.work_id
+                && (!node.work_id.is_empty()
+                    || (!node.source.is_empty() && n.source == node.source))
+        }) {
+            let old = &mut self.nodes[index];
+            node.id.clone_from(&old.id);
+            node.at = old.at;
+            node.seq = old.seq;
+            if node.task_ids.is_empty() {
+                node.task_ids.clone_from(&old.task_ids);
+            }
+            if node.status.is_empty() {
+                node.status.clone_from(&old.status);
+            }
+            if node.source.is_empty() {
+                node.source.clone_from(&old.source);
+            }
+            if (
+                node.kind.as_str(),
+                &node.title,
+                &node.status,
+                &node.metric,
+                &node.verification,
+            ) == (
+                old.kind.as_str(),
+                &old.title,
+                &old.status,
+                &old.metric,
+                &old.verification,
+            ) {
+                // Detail-only edits invalidate snapshots, not the report cursor or reading order.
+                if node.detail.is_empty() {
+                    node.detail.clone_from(&old.detail);
+                }
+                if node.evidence.is_empty() {
+                    node.evidence.clone_from(&old.evidence);
+                }
+                node.history = std::mem::take(&mut old.history);
+                if node.detail != old.detail
+                    || node.evidence != old.evidence
+                    || node.source != old.source
+                    || node.task_ids != old.task_ids
+                {
+                    self.revision += 1;
+                }
+                *old = node;
                 return;
             }
-            node.id = old.id.clone();
-            self.nodes.retain(|n| n.id != node.id);
+            let mut previous = self.nodes.remove(index);
+            if !node.work_id.is_empty() {
+                node.history = std::mem::take(&mut previous.history);
+                node.history.push(previous);
+            }
         }
         self.revision += 1;
         node.seq = self.revision;
@@ -924,7 +1324,9 @@ impl Feed {
                     matches.len() == 1,
                     "unknown or ambiguous timeline task: {key}"
                 );
-                ids.push(matches[0].id.clone())
+                if !ids.contains(&matches[0].id) {
+                    ids.push(matches[0].id.clone());
+                }
             }
             let source = if event.source.is_empty() {
                 String::new()
@@ -939,6 +1341,8 @@ impl Feed {
                 verification: public(&event.verification),
                 evidence: public(&event.evidence),
                 source,
+                work_id: public(&event.work_id),
+                status: event.status.clone(),
                 task_ids: ids,
                 ..Default::default()
             });
@@ -956,10 +1360,11 @@ pub fn schema() -> serde_json::Value {
 "description":"Publish public milestones with or without task edits. Keep the same objective key for follow-ups. No private reasoning or worker internals.",
 "properties":{"objective":{"type":"string","minLength":1},"title":{"type":"string","minLength":1},"status":{"type":"string","enum":["in_progress","completed","needs_review","blocked","cancelled"]},
 "events":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","title"],"properties":{
+"status":{"type":"string","enum":["in_progress","blocked","failed","needs_review","completed","cancelled"]},
 "kind":{"type":"string","enum":["request","discovery","decision","plan","progress","verification","result"]},"title":{"type":"string","minLength":1},"detail":{"type":"string"},
 "metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
 "verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
-"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable event key for retries"},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
+"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Stable work key. Updates with the same key reuse one timeline item."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
 }
 pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem]) -> Result<()> {
     load(session)?.apply(input, Some((plan, items)))

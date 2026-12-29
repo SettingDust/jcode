@@ -302,10 +302,15 @@ impl State {
         model: &str,
     ) -> Result<bool> {
         let mut changed = false;
-        for n in &feed.nodes {
-            if n.seq <= self.through || n.at > now {
-                continue;
-            }
+        // A delayed tick can span multiple versions of one work item.
+        let mut changes: Vec<_> = feed
+            .nodes
+            .iter()
+            .flat_map(|n| n.history.iter().chain(std::iter::once(n)))
+            .filter(|n| n.seq > self.through && n.at <= now)
+            .collect();
+        changes.sort_by_key(|n| n.seq);
+        for n in changes {
             let goal = feed
                 .objectives
                 .iter()
@@ -451,6 +456,34 @@ mod tests {
         assert_eq!(value["progress"][0], "已提交，未部署");
         assert_eq!(value["userActions"][0], "选择窗口");
         assert!(Summary::parse("{} ").is_none());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn delayed_tick_keeps_recovery_out_of_the_failure_window() -> Result<()> {
+        use crate::timeline_feed::{Feed, Node};
+        let mut state = State::default();
+        let first = Node {
+            id: "n1".into(),
+            seq: 1,
+            at: 20,
+            title: "失败".into(),
+            ..Default::default()
+        };
+        let second = Node {
+            id: "n1".into(),
+            seq: 2,
+            at: 920,
+            title: "通过".into(),
+            history: vec![first],
+            ..Default::default()
+        };
+        let feed = Feed {
+            nodes: vec![second],
+            ..Default::default()
+        };
+        state.ingest(&feed, 1820, "").await?;
+        assert_eq!(state.history[0].summary.progress, ["失败"]);
+        assert_eq!(state.history[1].summary.progress, ["通过"]);
         Ok(())
     }
     #[tokio::test]
