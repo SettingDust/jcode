@@ -14,10 +14,33 @@ function preview(r){
   const [first,second]=(r.text||'').trim().split(/(?<=[。！？\n])/).map(x=>x.trim()).filter(Boolean);
   const legacy=second&&/^目标[：是]/.test(first)?second:first;
   const chars=[...(r.progress?.[0]||legacy||'查看原文')];
-  if(chars.length<=32)return chars.join('');
-  const head=chars.slice(0,32).join('');
+  if(chars.length<=48)return chars.join('');
+  const head=chars.slice(0,48).join('');
   const cut=Math.max(head.lastIndexOf('，'),head.lastIndexOf('；'));
   return (cut>=12?head.slice(0,cut):head)+'…';
+}
+const conclusion=r=>r.progress?.[0]||r.text?.trim().split('\n')[0];
+function summaryBody(r){
+  const groups=[['进展',r.progress],['仍待确认',r.uncertainties],['需要你',r.userActions],['下一步',r.next]].filter(([,a])=>a?.length);
+  const items=new Set(groups.flatMap(([,values])=>values.map(x=>x.trim())));
+  const raw=r.progress?.length&&r.text?.split('\n').some(line=>{
+    const value=line.trim().replace(/^(进展|仍待确认|需要你|下一步) · /,'');
+    return value&&!items.has(value);
+  });
+  const seen=new Set();
+  const extra=groups.map(([name,values])=>{
+    const lines=[];
+    for(const item of values){
+      const fresh=item.split(/(?<=[。！？\n])/).filter(sentence=>{
+        const key=sentence.trim().replace(/[。.!！]+$/,'');
+        if(!key||seen.has(key))return false;
+        seen.add(key);return true;
+      }).join('').trim();
+      if(fresh&&item!==r.progress?.[0])lines.push(fresh);
+    }
+    return [name==='仍待确认'?'待确认':name,lines];
+  });
+  return {extra,raw};
 }
 const names = {completed:'已完成',failed:'失败',cancelled:'已取消',waiting:'等待',blocked:'依赖中',needs_user:'需要你',needs_review:'待确认',pending:'待开始',in_progress:'执行中'};
 const pad=n=>String(n).padStart(2,'0');
@@ -180,7 +203,8 @@ export function timeline(panel, data, t, cx,close) {
   const scroll=handle=>v_flex().flex_1().min_h(0).gap(5).overflow_y_scrollbar().mode('hover').track_scroll(handle);
   const insert=(el,n)=>motion(el.id('arrival-'+n.id).opacity(!s.reduce&&s.arrivals?.has(n.id) ? .36 : 1),'opacity',180);
   const sourceNode=id=>feed.sources===undefined?feed.nodes.find(n=>n.id===id):feed.sources?.[id];
-  const openNode=(id,cx,source=false,quote=false)=>{
+  const openNode=(id,cx,source=false,quote=false,report=false)=>{
+    s.reportQuote=report;
     s.fromSource=source;s.quickQuote=quote;s.discuss=false;s.hovered=null;
     s.node=id;s.detail=ScrollHandle.new();
     s.drafts ||= new Map();
@@ -254,7 +278,8 @@ export function timeline(panel, data, t, cx,close) {
   const space=()=>div().flex_1();
   const marked=(el,color)=>el.relative().bg(tint(color===t.ansi5?t.ansi5:accent,'14')).px(8)
     .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(color));
-  const selected=s.node&&(s.fromSource?sourceNode(s.node):feed.nodes.find(n=>n.id===s.node));
+  const quoted=s.node&&s.reportQuote&&reports.find(r=>r.id===s.node);
+  const selected=quoted?{at:quoted.end,title:conclusion(quoted)}:s.node&&(s.fromSource?sourceNode(s.node):feed.nodes.find(n=>n.id===s.node));
   const draft=selected&&s.drafts?.get(s.node);
   const composing=!!draft&&s.quoteDraft===draft;
   const back=()=>{s.node=null;s.notice='';s.quoteDraft=s.quoteScroll=null;};
@@ -415,39 +440,41 @@ export function timeline(panel, data, t, cx,close) {
       .child(one(time(r.start)+' – '+time(r.end),t.ansi5).font_semibold().tooltip(interval(r))).child(small(open?'收起 ⌃':'展开 ⌄',accent)));
     if(open||!repeated){
       const text=label(title).ml(44);
-      heading.child(open?text:text.truncate().tooltip(title));
+      heading.child(open&&s.raw?text:text.font_semibold().tooltip(title));
     }
     card.child(click(heading,'summary-'+r.id,()=>{
       s.anchor=covers(r)?stamp:mid(r);s.selected=s.expanded=null;
       s.inlineReport=open?null:r.id;s.parents=[];s.raw=s.allSources=false;
     }));
     if(open){
-
-      if(!s.raw)for(const [name,items] of [['进展',r.progress?.slice(1)],['覆盖范围',r.uncertainties],['需要你',r.userActions],['下一步',r.next]]){
+      const {extra,raw}=summaryBody(r);
+      if(!s.raw)for(const [name,items] of extra){
         if(!items?.length)continue;
         if(name!=='进展')card.child(small(name,accent).pl(44));
         for(const item of items)card.child(label(item,muted).ml(44));
       }
-      if(r.progress?.length&&r.text&&r.text!==r.progress.join('\n'))card.child(button('raw',(s.raw?'收起':'原文')+' · '+(r.model||'本地摘要'),()=>s.raw=!s.raw).ml(40));
       if(s.raw)card.child(small('截至 '+day(r.end)+' '+time(r.end)));
-      const ids=[...new Set(r.nodeIds||[])], children=r.childReportIds||[];
-      const limit=s.allSources?Infinity:2;
-      for(const id of ids.slice(0,limit)){
+      const ids=[...new Set(r.nodeIds||[])], children=[...new Set(r.childReportIds||[])];
+      const actions=row().pl(40), count=ids.length+children.length;
+      if(count)actions.child(button('all-sources',s.allSources?'收起来源 ⌃':'查看 '+count+' 条来源 ›',()=>s.allSources=!s.allSources));
+      if(raw)actions.child(button('raw',s.raw?'摘要':'原文',()=>s.raw=!s.raw));
+      if(conclusion(r))actions.child(space()).child(button('quote-summary-'+r.id,'引用 ↗',cx=>openNode(r.id,cx,false,true,true)).tooltip('引用摘要结论'));
+      card.child(actions);
+      if(s.allSources)for(const id of ids){
         const n=sourceNode(id);
-        if(!n){card.child(small('来源已移出历史'));continue;}
-        card.child(row().pl(40).child(button('summary-source-'+r.id+'-'+id,'定位到 '+time(n.at)+' ›',cx=>openNode(id,cx,true)).flex_1().min_w(0).truncate().tooltip(n.title))
+        if(!n){card.child(small('来源已移出历史').pl(44));continue;}
+        card.child(row().pl(40).child(button('summary-source-'+r.id+'-'+id,time(n.at)+'  '+n.title,cx=>openNode(id,cx,true)).flex_1().min_w(0).truncate().tooltip(n.title))
           .child(button('summary-quote-'+r.id+'-'+id,'引用 ↗',cx=>{
             openNode(id,cx,true,true);
           })));
       }
-      for(const id of children.slice(0,Math.max(0,limit-ids.length))){
+      if(s.allSources)for(const id of children){
         const child=reports.find(c=>c.id===id);
-        card.child(child?button('child-'+id,'来源 · '+preview(child)+' ›',()=>{
+        card.child(child?button('child-'+id,time(child.start)+'–'+time(child.end)+'  '+preview(child)+' ›',()=>{
           const parents=[...(s.parents||[]),{inlineReport:r.id,minutes:period,anchor:stamp,raw:s.raw,allSources:s.allSources,events:s.events,limit:s.limit}];
           switchPeriod(child.minutes,child);s.parents=parents;s.inlineReport=id;
-        }).truncate():small('子报告已移出历史'));
+        }).ml(40).truncate().tooltip(conclusion(child)):small('子报告已移出历史').pl(44));
       }
-      if(ids.length+children.length>2)card.child(button('all-sources',s.allSources?'收起来源 ‹':'查看全部来源  ›',()=>s.allSources=!s.allSources));
       if(s.parents?.length)card.child(button('detail-back','‹ 上级摘要',()=>Object.assign(s,s.parents.pop())));
     }
     return card;

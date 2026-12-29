@@ -277,6 +277,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
     let focus_tasks = content.contains("Space 筛选");
     let mut highlighted = false;
     let mut summary = false;
+    let mut lead = false;
     let delivery = content.contains("时间线 · 已交付");
     for row in content.lines().filter(|row| !row.is_empty()) {
         if matches!(
@@ -310,11 +311,57 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             && (content.contains("时间线\t") || content.contains("◆ 工作来源"))
         {
             let (left, right) = row.split_once('\t').unwrap_or((row, ""));
+            if summary && let Some(text) = row.strip_prefix("▹ ") {
+                let style = if text.starts_with(['◆', '◉']) {
+                    Style::default().fg(accent_color())
+                } else if lead {
+                    lead = false;
+                    Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+                } else {
+                    Style::default().fg(dim_color())
+                };
+                use unicode_segmentation::UnicodeSegmentation;
+                use unicode_width::UnicodeWidthStr;
+                let available = width.saturating_sub(4).max(1);
+                let mut rest = text;
+                while !rest.is_empty() {
+                    let mut used = 0;
+                    let mut end = rest.len();
+                    let mut previous = 0;
+                    for (i, g) in rest.grapheme_indices(true) {
+                        used += g.width();
+                        if used > available && i > 0 {
+                            end = if previous > 0
+                                && matches!(g, "。" | "，" | "；" | "！" | "？" | "、")
+                            {
+                                previous
+                            } else {
+                                i
+                            };
+                            break;
+                        }
+                        previous = i;
+                    }
+                    let mut line = Line::from(Span::styled(rest[..end].to_owned(), style));
+                    rest = &rest[end..];
+
+                    line.spans.insert(
+                        0,
+                        Span::styled("│   ", Style::default().fg(rgb(203, 158, 249))),
+                    );
+                    line.style = line.style.bg(rgb(41, 36, 61));
+                    line.spans
+                        .push(Span::raw(" ".repeat(width.saturating_sub(line.width()))));
+                    result.push(fit(&line, width));
+                }
+                continue;
+            }
             let mut item = if matches!(left, "▶" | "▷") {
                 highlighted = left == "▶";
                 let mut fields = right.splitn(3, '\t');
                 let time = fields.next().unwrap_or_default();
                 summary = time == "摘要";
+                lead = summary;
                 let title = fields.next().unwrap_or_default();
                 let label = fields.next().unwrap_or_default();
                 if highlighted {
@@ -705,6 +752,12 @@ pub(super) fn draw(
             "Esc 返回                  ↵ 加入"
         } else if content.contains("◆ 工作来源") {
             "Esc 返回                  Q 引用"
+        } else if content.contains("Esc 返回来源") {
+            "Q 引用来源  Esc 返回来源"
+        } else if content.contains("←→ 选择 S 打开") {
+            "←→ 选择  S 打开  Esc 返回"
+        } else if content.contains("摘要\t") && content.contains("↵ 收起") {
+            "Q 引用  Esc 返回"
         } else if let Some(period) = content.lines().find(|row| row.starts_with("R 摘要 ")) {
             let keys = if content.contains("Space 筛选") {
                 "Tab 焦点  ↵ 筛选"
@@ -729,10 +782,6 @@ pub(super) fn draw(
             } else {
                 "↑↓ 浏览  Tab 输入  Ctrl+R 引用  Esc 返回"
             }
-        } else if content.contains("Esc 返回摘要") {
-            "Ctrl+R 引用来源  D 讨论  Esc 返回摘要"
-        } else if content.contains("O 切换原文") {
-            "←→ 来源 Tab 打开 O 原文 Esc 返回"
         } else if content.contains("/timeline model") {
             "Esc 返回"
         } else if view == TimelineView::Live && content.starts_with("◆ 其他目标任务") {
@@ -848,6 +897,44 @@ fn draw_body(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn collapsed_report_keeps_status_at_42_columns() {
+        let title =
+            "桌面和终端窄栏结论截断已修复并在回放中验证，本地提交未推送或部署，Luma-Q7S 待确认。";
+        let (lines, anchor) = rows(
+            &format!("时间线\t标准\n▶\t摘要\t10:00 – 10:15\t↵ 展开\n▹ {title}"),
+            42,
+        );
+        let body = &lines[anchor + 1..];
+        assert!(body.len() <= 3 && body.iter().all(|l| l.width() <= 42));
+        let text = body
+            .iter()
+            .map(|l| l.spans[1].content.as_ref())
+            .collect::<String>();
+        assert_eq!(text, title);
+    }
+    #[test]
+    fn timeline_report_at_42_columns() {
+        let lead = "Herdr 和 TUI 的时间线已统一，测试通过，尚未确认安装。";
+        let next = "本机更新和正式窗口检查仍在进行。";
+        let content = format!(
+            "时间线\t标准\n▶\t摘要\t10:00 – 10:15\t↵ 收起\n▹ {lead}\n▹ ◆ 下一步\n▹ {next}\n↵ S 来源\tQ 引用"
+        );
+        let (lines, anchor) = rows(&content, 42);
+        assert!(lines.iter().all(|l| l.width() <= 42));
+        assert!(lines[anchor + 1].spans.iter().any(|s| {
+            s.style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        }));
+        let text = lines
+            .iter()
+            .map(|l| l.to_string().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let plain = text.replace("\n│   ", "");
+        assert!(plain.contains(lead) && plain.contains(next), "{text}");
+    }
     #[test]
     fn live_selection_and_outcome_at_42_columns() {
         let content = "◆ Todo  2/2\tP 全部任务\n· 01 测试\t完成\n时间线\t标准\n▶\t04:30\t超长集成检查的中文名称与完整工作记录未通过\t19 21\n▹ 仍需复查\n↵ 展开\tQ 引用\n▷\t\t其他工作\t构建";

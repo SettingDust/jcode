@@ -24,6 +24,7 @@ pub(super) struct Journal {
     reading: Option<String>,
     parents: Vec<(String, usize)>,
     source: usize,
+    selecting: bool,
     source_node: Option<String>,
     settings: bool,
     raw: bool,
@@ -143,6 +144,7 @@ impl Journal {
         self.source_node = None;
         self.parents.clear();
         self.source = 0;
+        self.selecting = false;
         self.raw = false;
         self.settings = false;
     }
@@ -193,22 +195,53 @@ impl Journal {
         }
         Some(row.id.clone())
     }
+    fn panel_target(
+        &self,
+        feed: &crate::timeline_feed::Feed,
+        key: &str,
+        action: Option<&str>,
+    ) -> Option<crate::timeline_feed::Node> {
+        if let Some(r) = self.report_quote(key) {
+            return (action == Some("quote")).then_some(r);
+        }
+        feed.source(key).cloned()
+    }
+    fn report_quote(&self, key: &str) -> Option<crate::timeline_feed::Node> {
+        let r = self.reports.iter().find(|r| r.id == key)?;
+        let title = r
+            .summary
+            .progress
+            .first()
+            .map(String::as_str)
+            .unwrap_or_else(|| r.text.lines().next().unwrap_or_default());
+        Some(crate::timeline_feed::Node {
+            id: r.id.clone(),
+            title: title.into(),
+            kind: "report".into(),
+            ..Default::default()
+        })
+    }
     pub(super) fn inline_quote(
         &self,
         b: &super::timeline_live::Browser,
     ) -> Option<crate::timeline_feed::Node> {
-        let key = self.inline_target(b)?;
+        let mut key = self.inline_target(b)?;
         let row = b.selected()?;
-        if key == row.id {
+        if row.kind != "report" {
             return Some(row.clone());
         }
-        if let Some(report) = self.reports.iter().find(|r| r.id == key) {
-            return Some(crate::timeline_feed::Node {
-                id: key,
-                title: headline(report),
-                detail: report.text.clone(),
-                ..Default::default()
-            });
+        if self.selecting && self.source_node.is_none() {
+            let r = self.reports.iter().find(|r| r.id == key)?;
+            if let Some(id) = r.node_ids.get(self.source) {
+                if !id.contains('@') {
+                    return None;
+                }
+                key = id.clone();
+            } else {
+                return self.report_quote(r.child_report_ids.get(self.source - r.node_ids.len())?);
+            }
+        } else if self.source_node.is_none() {
+            return self.report_quote(&key);
         }
         let mut n = b.feed.source(&key)?.clone();
         n.id = key;
@@ -219,43 +252,7 @@ impl Journal {
             || (b.open
                 && self.reading.is_some()
                 && b.selected().is_some_and(|n| n.kind == "report")))
-        .then(|| {
-            if self.settings || self.source_node.is_some() || self.raw || !self.parents.is_empty() {
-                return self.report_text(&b.feed);
-            }
-            let Some(r) = self
-                .reports
-                .iter()
-                .find(|r| Some(&r.id) == self.reading.as_ref())
-            else {
-                return self.report_text(&b.feed);
-            };
-            let mut body = r.text.clone();
-            let count = r.node_ids.len() + r.child_report_ids.len();
-            let source = r
-                .node_ids
-                .get(self.source)
-                .filter(|id| id.contains('@'))
-                .and_then(|id| b.feed.source(id));
-            let action = if let Some(n) = source {
-                format!(
-                    "S 来源  {}",
-                    time(n.at)
-                        .split_once(' ')
-                        .map_or_else(String::new, |(_, t)| t.to_owned())
-                )
-            } else if count > 0 {
-                "S 来源".into()
-            } else {
-                "收起".into()
-            };
-            let _ = write!(
-                body,
-                "\n↵ {action}{}\tQ 引用",
-                if count > 1 { "  ←→" } else { "" }
-            );
-            body
-        });
+        .then(|| self.report_text(&b.feed));
         b.render_inline(detail.as_deref())
     }
 
@@ -353,7 +350,7 @@ impl Journal {
             } else {
                 out.push_str("! 来源不可用\n");
             }
-            out.push_str("│ Esc 返回摘要");
+            out.push_str("│ Esc 返回来源");
             return out;
         }
         if let Some(id) = &self.reading {
@@ -363,43 +360,22 @@ impl Journal {
             if !self.parents.is_empty() {
                 let _ = writeln!(out, "◆ 子摘要  {}", interval(r));
             }
-            if self.raw || r.summary.groups().iter().all(|(_, items)| items.is_empty()) {
+            let raw_available = has_original(r);
+            if self.raw && raw_available {
                 prose(&mut out, &r.text);
-            } else {
-                for (label, items) in r.summary.groups() {
-                    if !items.is_empty() {
-                        let _ = writeln!(
-                            out,
-                            "◆ {}",
-                            if label == "仍待确认" {
-                                "覆盖范围 · 待核实"
-                            } else {
-                                label
-                            }
-                        );
-                        for item in items {
-                            prose(&mut out, item);
-                        }
-                    }
-                }
+                out.push_str("↵ O 摘要  Esc 返回\tQ 引用");
+                return out;
             }
-            if !r.node_ids.is_empty() || !r.child_report_ids.is_empty() {
+            summary_body(&mut out, r);
+            let has_sources = !r.node_ids.is_empty() || !r.child_report_ids.is_empty();
+            if self.selecting && has_sources {
                 let count = r.node_ids.len() + r.child_report_ids.len();
                 let _ = writeln!(out, "◆ 来源 {}/{} · ←→ 选择 S 打开", self.source + 1, count);
                 if let Some(id) = r.node_ids.get(self.source) {
                     if id.contains('@')
                         && let Some(n) = feed.source(id)
                     {
-                        let _ = writeln!(
-                            out,
-                            "◉ {} {}",
-                            time(n.at),
-                            if n.title.trim() == r.text.trim() {
-                                "同上"
-                            } else {
-                                &n.title
-                            }
-                        );
+                        let _ = writeln!(out, "◉ {} {}", time(n.at), n.title);
                     } else {
                         out.push_str("│ 来源不可用\n");
                     }
@@ -411,8 +387,19 @@ impl Journal {
                     }
                 }
             }
-            let _ = writeln!(out, "× 模型  {}\t已保存", r.model);
-            out.push_str("│ O 切换原文 · ↵ 收起 · Q 引用");
+            let action = if self.selecting {
+                "Esc 返回"
+            } else if has_sources {
+                "S 来源"
+            } else {
+                "收起"
+            };
+            let original = if raw_available && !self.selecting {
+                "  O 原文"
+            } else {
+                ""
+            };
+            let _ = write!(out, "↵ {action}{original}\tQ 引用");
             return out;
         }
         out
@@ -511,7 +498,11 @@ impl App {
                     if let Some(a) = action
                         && a["session"].as_str() == Some(self.journal.session.as_str())
                         && let Some(key) = a["node"].as_str()
-                        && let Some(mut n) = self.timeline.browser.feed.source(key).cloned()
+                        && let Some(mut n) = self.journal.panel_target(
+                            &self.timeline.browser.feed,
+                            key,
+                            a["action"].as_str(),
+                        )
                     {
                         n.id = key.to_owned();
                         let text = a["text"].as_str().unwrap_or_default();
@@ -782,6 +773,51 @@ impl App {
     }
 }
 
+fn has_original(r: &Report) -> bool {
+    let groups = r.summary.groups();
+    let items: Vec<_> = groups.iter().flat_map(|(_, items)| items.iter()).collect();
+    !items.is_empty()
+        && r.text.lines().any(|line| {
+            let line = line.trim();
+            let text = groups
+                .iter()
+                .find_map(|(label, _)| line.strip_prefix(label)?.strip_prefix(" · "))
+                .unwrap_or(line);
+            !text.is_empty() && !items.iter().any(|item| item.trim() == text)
+        })
+}
+
+fn summary_body(out: &mut String, r: &Report) {
+    let mut seen = Vec::new();
+    for ((_, items), label) in
+        r.summary
+            .groups()
+            .into_iter()
+            .zip(["补充", "待确认", "需要你", "下一步"])
+    {
+        let mut labeled = false;
+        for sentence in items
+            .iter()
+            .flat_map(|s| s.split_inclusive(['。', '！', '？', '\n']))
+        {
+            let text = sentence.trim();
+            let key = text.trim_end_matches(['。', '！', '？', '.']);
+            if key.is_empty() || seen.contains(&key) {
+                continue;
+            }
+            if !labeled && (!seen.is_empty() || label != "补充") {
+                let _ = writeln!(out, "◆ {label}");
+                labeled = true;
+            }
+            prose(out, text);
+            seen.push(key);
+        }
+    }
+    if seen.is_empty() {
+        prose(out, &r.text);
+    }
+}
+
 fn headline(r: &Report) -> String {
     let mut sentences = r
         .text
@@ -802,13 +838,8 @@ fn headline(r: &Report) -> String {
         .map(String::as_str)
         .unwrap_or(legacy);
     let mut chars = line.chars();
-    let mut result: String = chars.by_ref().take(32).collect();
+    let mut result: String = chars.by_ref().take(48).collect();
     if chars.next().is_some() {
-        if let Some((clause, _)) = result.rsplit_once(['，', '；'])
-            && clause.chars().count() >= 12
-        {
-            result = clause.to_owned();
-        }
         result.push('…');
     }
     result
@@ -867,9 +898,7 @@ impl App {
         if b.quote.is_some() || b.source {
             return false;
         }
-        if code == Char('s') && j.reading.is_some() && j.source_node.is_none() {
-            return self.report_key(Tab);
-        }
+
         if code == Char(',') && !j.settings && !b.focus_tasks && b.selected().is_some() {
             j.settings = !j.settings;
             b.open = true;
@@ -893,17 +922,21 @@ impl App {
             j.source_node = None;
         } else if j.reading.is_some() {
             match code {
+                Esc if j.selecting => j.selecting = false,
+                Esc if j.raw => j.raw = false,
                 Esc | Enter => {
                     j.raw = false;
                     if let Some((id, index)) = j.parents.pop() {
                         j.reading = Some(id);
                         j.source = index;
+                        j.selecting = true;
                     } else {
                         j.close_inline();
                         b.resume_if_latest();
                     }
                 }
-                Left | Right | Tab => {
+                Left | Right if !j.selecting => return true,
+                Left | Right | Tab | Char('s' | 'S') if !j.raw => {
                     let Some(r) = j.reports.iter().find(|r| Some(&r.id) == j.reading.as_ref())
                     else {
                         return false;
@@ -912,7 +945,9 @@ impl App {
                     if count == 0 {
                         return false;
                     }
-                    if code == Left {
+                    if !j.selecting {
+                        j.selecting = true;
+                    } else if code == Left {
                         j.source = (j.source + count - 1) % count;
                     } else if code == Right {
                         j.source = (j.source + 1) % count;
@@ -922,10 +957,18 @@ impl App {
                         j.parents.push((r.id.clone(), j.source));
                         j.reading = Some(id.clone());
                         j.source = 0;
+                        j.selecting = false;
                         j.raw = false;
                     }
                 }
-                Char('o' | 'O') => j.raw = !j.raw,
+                Char('o' | 'O')
+                    if !j.selecting
+                        && j.reports
+                            .iter()
+                            .any(|r| Some(&r.id) == j.reading.as_ref() && has_original(r)) =>
+                {
+                    j.raw = !j.raw
+                }
                 _ => return false,
             }
         } else {
@@ -962,6 +1005,7 @@ mod reading_tests {
             ..Default::default()
         };
         let mut journal = Journal {reading:Some("r".into()),reports:vec![serde_json::from_value(serde_json::json!({"id":"r","start":0,"end":900,"minutes":15,"model":"","text":"摘要","nodeIds":[key]})).unwrap()],..Default::default()};
+        journal.selecting = true;
         for source in [None, Some(key)] {
             journal.source_node = source;
             let text = journal.report_text(&feed);
@@ -1063,11 +1107,31 @@ mod reading_tests {
         app.journal.sync_inline(b);
         b.cursor = 1;
         assert!(app.report_key(Enter));
-        assert!(app.report_key(Tab));
+        assert!(
+            !app.journal
+                .render_live(&app.timeline.browser)
+                .contains("旧结论")
+        );
+        assert_eq!(
+            app.journal.inline_quote(&app.timeline.browser).unwrap().id,
+            "r"
+        );
+        assert!(!app.report_key(Char('o')));
+        assert!(app.report_key(Char('s')));
+        assert_eq!(
+            app.journal.inline_quote(&app.timeline.browser).unwrap().id,
+            "n@1"
+        );
+        assert!(
+            app.journal
+                .render_live(&app.timeline.browser)
+                .contains("旧结论")
+        );
+        assert!(app.report_key(Char('s')));
         let b = &app.timeline.browser;
         let view = app.journal.render_live(b);
         assert!(
-            view.contains("新结论") && view.contains("旧结论") && view.contains("Esc 返回摘要")
+            view.contains("新结论") && view.contains("旧结论") && view.contains("Esc 返回来源")
         );
         let quoted = app.journal.inline_quote(b).unwrap();
         assert_eq!(
@@ -1080,9 +1144,108 @@ mod reading_tests {
             Some("r")
         );
         assert!(app.timeline.browser.open);
+        assert!(app.report_key(Esc));
         assert!(app.report_key(Enter));
         assert!(!app.timeline.browser.open);
         assert_eq!(app.timeline.browser.cursor, 1);
+    }
+    #[test]
+    fn timeline_child_source_back_and_original() {
+        use crossterm::event::KeyCode::*;
+        let mut app = App::new_for_remote(None);
+        app.timeline.view = TimelineView::Live;
+        let b = &mut app.timeline.browser;
+        b.feed.current = "g".into();
+        b.feed.objectives.push(crate::timeline_feed::Objective {
+            id: "g".into(),
+            ..Default::default()
+        });
+        app.journal.filter = Some(60);
+        app.journal.reports=serde_json::from_value(serde_json::json!([
+            {"id":"child","minutes":15,"start":0,"end":900,"model":"hidden","text":"另外的记录","progress":["子结论"]},
+            {"id":"parent","minutes":60,"start":0,"end":3600,"model":"hidden","text":"小时结论","nodeIds":["missing@1"],"childReportIds":["child"]}
+        ])).unwrap();
+        app.journal.sync_inline(b);
+        for code in [Enter, Char('s'), Right] {
+            assert!(app.report_key(code));
+        }
+        assert_eq!(
+            app.journal
+                .inline_quote(&app.timeline.browser)
+                .unwrap()
+                .title,
+            "子结论"
+        );
+        assert!(app.report_key(Char('s')));
+        assert!(
+            app.journal
+                .render_live(&app.timeline.browser)
+                .contains("O 原文")
+        );
+        assert!(app.report_key(Char('o')));
+        assert!(
+            app.journal
+                .render_live(&app.timeline.browser)
+                .contains("另外的记录")
+        );
+        assert!(app.report_key(Esc));
+        assert!(!app.journal.raw);
+        assert!(app.report_key(Esc));
+        assert!(app.journal.selecting && app.journal.source == 1);
+        assert!(app.report_key(Esc));
+        assert!(!app.journal.selecting);
+        assert_eq!(
+            app.journal.inline_quote(&app.timeline.browser).unwrap().id,
+            "parent"
+        );
+    }
+    #[test]
+    fn timeline_preview_keeps_status() {
+        for title in [
+            "桌面和终端窄栏结论截断已修复并在回放中验证，本地提交未推送或部署。",
+            "桌面和终端窄栏结论截断已修复并在回放中验证，本地提交未推送或部署，Luma-Q7S 待确认。",
+        ] {
+            let r: Report=serde_json::from_value(serde_json::json!({"id":"r","minutes":15,"start":0,"end":900,"model":"","text":"","progress":[title]})).unwrap();
+            assert_eq!(headline(&r), title);
+        }
+    }
+    #[test]
+    fn timeline_report_quote_and_sections() {
+        let mut app = App::new_for_remote(None);
+        let title =
+            "完整进展需要保留超过预览长度的内容，包含后面的所有结论以及核实结果，不允许截断。";
+        let r:Report=serde_json::from_value(serde_json::json!({"id":"child","minutes":15,"start":0,"end":900,"model":"hidden","text":format!("进展 · {title}\n{title}\n仍待确认 · 范围\n需要你 · 回复\n下一步 · 验证"),"progress":[title,title],"uncertainties":["范围"],"userActions":["回复"],"next":["验证"]})).unwrap();
+        app.journal.reports.push(r);
+        app.journal.reading = Some("child".into());
+        let feed = &app.timeline.browser.feed;
+        let body = app.journal.report_text(feed);
+        assert_eq!(body.matches(title).count(), 1);
+        for label in ["待确认", "需要你", "下一步"] {
+            assert!(body.contains(label));
+        }
+        for label in ["补充", "hidden", "O 原文"] {
+            assert!(!body.contains(label));
+        }
+        for action in ["ask", "open"] {
+            assert!(
+                app.journal
+                    .panel_target(feed, "child", Some(action))
+                    .is_none()
+            );
+        }
+        let node = app
+            .journal
+            .panel_target(feed, "child", Some("quote"))
+            .unwrap();
+        app.input = "草稿".into();
+        app.quote_node(&node, "");
+        assert_eq!(app.input, format!("草稿\n\n[引用 · child · {title}]\n"));
+        assert!(app.journal.reply.is_none());
+        let r = &mut app.journal.reports[0];
+        r.text = "旧首行\n旧次行".into();
+        assert!(has_original(r));
+        r.summary = Default::default();
+        assert_eq!(app.journal.report_quote("child").unwrap().title, "旧首行");
     }
     #[test]
     fn discussion_quote_appends_draft_without_sending() {
