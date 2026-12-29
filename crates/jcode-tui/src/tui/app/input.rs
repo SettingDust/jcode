@@ -1103,6 +1103,9 @@ pub(super) fn stage_queued_input(app: &mut App, prepared: PreparedInput) {
 }
 
 pub(super) fn stage_queued_payload(app: &mut App, mut text: String, images: Vec<(String, String)>) {
+    if text.is_empty() && images.is_empty() {
+        return;
+    }
     offset_image_markers(&mut text, images.len(), app.queued_images.len());
     app.queued_messages.push(text);
     app.queued_images.extend(images);
@@ -3089,10 +3092,34 @@ pub(super) fn take_prepared_input(app: &mut App) -> PreparedInput {
     take_promoted_input(app)
 }
 
-pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
-    let raw_input = std::mem::take(&mut app.input);
+fn is_chat_input(app: &App) -> bool {
+    app.pending_login.is_none()
+        && app.pending_account_input.is_none()
+        && app.pending_ssh_remote_name.is_none()
+}
+
+fn take_submission_text(app: &mut App) -> (String, String) {
+    let mut raw_input = std::mem::take(&mut app.input);
+    let chat = is_chat_input(app);
+    if chat {
+        trim_message(&mut raw_input);
+    }
     app.record_prompt_history(&raw_input);
-    let expanded = app.compact_attachment_markers(expand_paste_placeholders(app, &raw_input));
+    let mut expanded = app.compact_attachment_markers(expand_paste_placeholders(app, &raw_input));
+    // A paste at either edge can introduce whitespace hidden by its marker.
+    if chat {
+        trim_message(&mut expanded);
+    }
+    (raw_input, expanded)
+}
+
+fn trim_message(text: &mut String) {
+    text.truncate(text.trim_end().len());
+    text.drain(..text.len() - text.trim_start().len());
+}
+
+pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
+    let (raw_input, expanded) = take_submission_text(app);
     app.pasted_contents.clear();
     let images = app.take_pending_image_payloads();
     app.cursor_pos = 0;
@@ -3109,6 +3136,9 @@ pub(super) fn stage_local_interleave(
     content: String,
     images: Vec<(String, String)>,
 ) {
+    if content.is_empty() && images.is_empty() {
+        return;
+    }
     app.interleave_message = Some(content);
     app.interleave_images = images;
     app.set_status_notice("⏭ Sending now (interleave)");
@@ -3903,12 +3933,12 @@ impl App {
             return;
         }
 
-        let raw_input = std::mem::take(&mut self.input);
-        // Persist to cross-session prompt history (no-op for slash/shell
-        // commands, secret-intercept inputs, and oversized pastes).
-        self.record_prompt_history(&raw_input);
-        let expanded = self.expand_paste_placeholders(&raw_input);
-        let mut input = self.compact_attachment_markers(expanded);
+        let (raw_input, mut input) = take_submission_text(self);
+        if input.is_empty() && self.pending_images.is_empty() && is_chat_input(self) {
+            self.cursor_pos = 0;
+            self.pasted_contents.clear();
+            return;
+        }
         if let Some(notice) = input_exceeds_submit_limit(&input) {
             self.input = raw_input;
             self.cursor_pos = self.input.len();

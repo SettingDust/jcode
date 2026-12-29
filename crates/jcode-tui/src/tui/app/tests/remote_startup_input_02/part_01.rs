@@ -67,6 +67,22 @@ fn test_submit_input_commits_pending_streaming_assistant_text_before_user_messag
 }
 
 #[test]
+fn submitted_message_trims_edges_only() {
+    let mut app = create_test_app();
+    let body = "甲  乙\n\n    丙";
+    app.input = format!(" \r\n\t{body}　\n ");
+    app.submit_input();
+    assert_eq!(app.display_messages().last().unwrap().content, body);
+
+    app.input = " \n[pasted 4 lines] \n".into();
+    app.pasted_contents.push(format!("\n {body} \n"));
+    app.queue_message();
+    app.input = "\n \t　\r\n".into();
+    app.queue_message();
+    assert_eq!(app.queued_messages(), [body]);
+}
+
+#[test]
 fn test_queue_message_while_processing() {
     let mut app = create_test_app();
     app.queue_mode = true;

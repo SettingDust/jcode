@@ -178,7 +178,8 @@ fn take_remote_draft(app: &mut App, remote: &RemoteConnection) -> Option<input::
         app.push_display_message(DisplayMessage::error(reason));
         return None;
     }
-    Some(input::take_promoted_input(app))
+    let prepared = input::take_promoted_input(app);
+    (!prepared.expanded.is_empty() || !prepared.images.is_empty()).then_some(prepared)
 }
 
 /// Everything a plain Enter does with the composer contents in a remote
