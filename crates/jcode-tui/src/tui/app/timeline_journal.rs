@@ -219,7 +219,43 @@ impl Journal {
             || (b.open
                 && self.reading.is_some()
                 && b.selected().is_some_and(|n| n.kind == "report")))
-        .then(|| self.report_text(&b.feed));
+        .then(|| {
+            if self.settings || self.source_node.is_some() || self.raw || !self.parents.is_empty() {
+                return self.report_text(&b.feed);
+            }
+            let Some(r) = self
+                .reports
+                .iter()
+                .find(|r| Some(&r.id) == self.reading.as_ref())
+            else {
+                return self.report_text(&b.feed);
+            };
+            let mut body = r.text.clone();
+            let count = r.node_ids.len() + r.child_report_ids.len();
+            let source = r
+                .node_ids
+                .get(self.source)
+                .filter(|id| id.contains('@'))
+                .and_then(|id| b.feed.source(id));
+            let action = if let Some(n) = source {
+                format!(
+                    "S 来源  {}",
+                    time(n.at)
+                        .split_once(' ')
+                        .map_or_else(String::new, |(_, t)| t.to_owned())
+                )
+            } else if count > 0 {
+                "S 来源".into()
+            } else {
+                "收起".into()
+            };
+            let _ = write!(
+                body,
+                "\n↵ {action}{}\tQ 引用",
+                if count > 1 { "  ←→" } else { "" }
+            );
+            body
+        });
         b.render_inline(detail.as_deref())
     }
 
@@ -235,7 +271,14 @@ impl Journal {
                 at: r.end,
                 kind: "report".into(),
                 title: headline(r),
-                metric: interval(r),
+                metric: {
+                    let range = interval(r);
+                    if range.matches(' ').count() == 1 {
+                        range.split_once(' ').unwrap().1.replace('–', " – ")
+                    } else {
+                        range
+                    }
+                },
                 objective_id: b.feed.current.clone(),
                 task_ids: if r.child_report_ids.is_empty() && !r.node_ids.is_empty() {
                     let mut common: Vec<_> = b
@@ -342,12 +385,7 @@ impl Journal {
             }
             if !r.node_ids.is_empty() || !r.child_report_ids.is_empty() {
                 let count = r.node_ids.len() + r.child_report_ids.len();
-                let _ = writeln!(
-                    out,
-                    "◆ 来源 {}/{} · ←→ 选择 Tab 打开",
-                    self.source + 1,
-                    count
-                );
+                let _ = writeln!(out, "◆ 来源 {}/{} · ←→ 选择 S 打开", self.source + 1, count);
                 if let Some(id) = r.node_ids.get(self.source) {
                     if id.contains('@')
                         && let Some(n) = feed.source(id)
@@ -374,7 +412,7 @@ impl Journal {
                 }
             }
             let _ = writeln!(out, "× 模型  {}\t已保存", r.model);
-            out.push_str("│ O 切换原文 · Enter 收起");
+            out.push_str("│ O 切换原文 · ↵ 收起 · Q 引用");
             return out;
         }
         out
@@ -826,7 +864,13 @@ impl App {
         if !b.open || (!j.settings && !b.selected().is_some_and(|n| n.kind == "report")) {
             j.close_inline();
         }
-        if code == Char('s') && !j.settings && !b.focus_tasks && b.selected().is_some() {
+        if b.quote.is_some() || b.source {
+            return false;
+        }
+        if code == Char('s') && j.reading.is_some() && j.source_node.is_none() {
+            return self.report_key(Tab);
+        }
+        if code == Char(',') && !j.settings && !b.focus_tasks && b.selected().is_some() {
             j.settings = !j.settings;
             b.open = true;
         } else if j.settings {

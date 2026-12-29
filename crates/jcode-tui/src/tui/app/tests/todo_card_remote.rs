@@ -120,7 +120,9 @@ fn timeline_only_shows_public_nodes_and_clears_on_session_reset() {
         assert!(super::commands::handle_session_command(&mut app, command));
         let page = app.side_panel.focused_page().unwrap();
         assert!(page.content.contains("Public result"));
-        assert_eq!(page.content.contains("Ctrl+R"), expanded);
+        assert_eq!(app.timeline.browser.open, expanded);
+        assert_eq!(page.content.contains("S 来源"), expanded);
+        assert!(page.content.contains("Q 引用"));
         assert!(!page.content.contains("context") && !page.content.contains("prompt"));
     }
     super::commands_review::clear_side_panel_for_new_session(&mut app);

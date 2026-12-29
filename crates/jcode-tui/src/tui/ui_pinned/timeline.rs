@@ -275,6 +275,8 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
     let mut result = Vec::new();
     let mut anchor = None;
     let focus_tasks = content.contains("Space 筛选");
+    let mut highlighted = false;
+    let mut summary = false;
     let delivery = content.contains("时间线 · 已交付");
     for row in content.lines().filter(|row| !row.is_empty()) {
         if matches!(
@@ -283,6 +285,130 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         ) && !result.is_empty()
         {
             result.push(Line::default());
+        }
+        if row.starts_with("R 摘要 ") {
+            continue;
+        }
+        if let Some(level) = row.strip_prefix("时间线\t") {
+            result.push(Line::default());
+            let mut tabs = Line::from("时间线    ");
+            for name in ["概览", "标准", "详细"] {
+                let style = if name == level {
+                    Style::default()
+                        .fg(accent_color())
+                        .bg(rgb(42, 48, 70))
+                        .add_modifier(ratatui::style::Modifier::UNDERLINED)
+                } else {
+                    Style::default().fg(dim_color())
+                };
+                tabs.spans.push(Span::styled(format!(" {name} "), style));
+            }
+            result.push(fit(&tabs, width));
+            continue;
+        }
+        if row.starts_with(['▶', '▷', '▸', '·', '▹', '▪', '↵'])
+            && (content.contains("时间线\t") || content.contains("◆ 工作来源"))
+        {
+            let (left, right) = row.split_once('\t').unwrap_or((row, ""));
+            let mut item = if matches!(left, "▶" | "▷") {
+                highlighted = left == "▶";
+                let mut fields = right.splitn(3, '\t');
+                let time = fields.next().unwrap_or_default();
+                summary = time == "摘要";
+                let title = fields.next().unwrap_or_default();
+                let label = fields.next().unwrap_or_default();
+                if highlighted {
+                    anchor = Some(result.len());
+                }
+                let stamp = if time.is_empty() {
+                    "     "
+                } else if summary {
+                    "摘要 "
+                } else {
+                    time
+                };
+                work_columns(
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{stamp}  "),
+                            Style::default().fg(if summary {
+                                rgb(203, 158, 249)
+                            } else {
+                                dim_color()
+                            }),
+                        ),
+                        Span::styled(
+                            title.to_owned(),
+                            Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+                        ),
+                    ]),
+                    label,
+                    if label.starts_with(|c: char| c.is_ascii_digit()) {
+                        accent_color()
+                    } else {
+                        rgb(122, 207, 193)
+                    },
+                    width.saturating_sub(2),
+                )
+            } else if left.starts_with(['▸', '·']) {
+                highlighted = left.starts_with('▸');
+                if highlighted {
+                    anchor = Some(result.len());
+                }
+                columns(
+                    Line::from(left.trim_start_matches(['▸', '·']).trim().to_owned()),
+                    right,
+                    dim_color(),
+                    width.saturating_sub(2),
+                )
+            } else {
+                let text = left
+                    .strip_prefix("▹ ")
+                    .or_else(|| left.strip_prefix("↵ ").filter(|_| summary))
+                    .unwrap_or(left);
+                let indent = if left.starts_with("▹ ") && Line::from(text).width() + 9 > width {
+                    "     "
+                } else {
+                    "       "
+                };
+                let ink = if left.starts_with(['↵', '▪']) {
+                    accent_color()
+                } else {
+                    dim_color()
+                };
+                columns(
+                    Line::from(Span::styled(
+                        format!("{indent}{text}"),
+                        Style::default().fg(ink),
+                    )),
+                    right,
+                    ink,
+                    width.saturating_sub(2),
+                )
+            };
+            let edge = if highlighted || summary { "│ " } else { "  " };
+            item.spans.insert(
+                0,
+                Span::styled(
+                    edge,
+                    Style::default().fg(if summary {
+                        rgb(203, 158, 249)
+                    } else {
+                        rgb(246, 218, 154)
+                    }),
+                ),
+            );
+            if highlighted || summary {
+                item.style = item.style.bg(if summary {
+                    rgb(41, 36, 61)
+                } else {
+                    rgb(41, 45, 66)
+                });
+                item.spans
+                    .push(Span::raw(" ".repeat(width.saturating_sub(item.width()))));
+            }
+            result.push(fit(&item, width));
+            continue;
         }
         if row.starts_with("Space 筛选") {
             continue;
@@ -457,6 +583,13 @@ pub(super) fn draw(
     let title_line = columns(
         Line::from(format!(" {session}")),
         match view {
+            TimelineView::Live
+                if content.contains("时间线\t")
+                    || content.contains("◆ 工作来源")
+                    || content.contains("◆ 引用到主输入栏") =>
+            {
+                "目标  G"
+            }
             TimelineView::Live if duration.is_some() => duration.unwrap_or_default(),
             TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 周期",
             TimelineView::Live if title_width >= 30 => "Timeline R 周期",
@@ -511,12 +644,19 @@ pub(super) fn draw(
                     title.to_owned(),
                     Style::default().add_modifier(ratatui::style::Modifier::BOLD),
                 )),
-                state.unwrap_or_default(),
+                if content.contains("! 回看 · ") {
+                    "回放中"
+                } else {
+                    state.unwrap_or_default()
+                },
                 ink,
                 w,
             ));
         }
         if let Some(p) = percent
+            && !content.contains("时间线\t")
+            && !content.contains("◆ 工作来源")
+            && !content.contains("◆ 引用到主输入栏")
             && duration.is_none()
             && view == TimelineView::Live
             && !content.starts_with("◆ 其他目标任务")
@@ -560,7 +700,22 @@ pub(super) fn draw(
     }
     if body.height >= 5 {
         body.height -= 1;
-        let hint = if duration.is_some() {
+        let footer;
+        let hint = if content.contains("◆ 引用到主输入栏") {
+            "Esc 返回                  ↵ 加入"
+        } else if content.contains("◆ 工作来源") {
+            "Esc 返回                  Q 引用"
+        } else if let Some(period) = content.lines().find(|row| row.starts_with("R 摘要 ")) {
+            let keys = if content.contains("Space 筛选") {
+                "Tab 焦点  ↵ 筛选"
+            } else if content.contains("Esc 清除") {
+                "Tab 焦点  Esc 清除"
+            } else {
+                "Tab 焦点  ←→ 粒度  End 最新"
+            };
+            footer = format!("{keys}  {period}");
+            &footer
+        } else if duration.is_some() {
             body.height -= 1;
             frame.render_widget(
                 Paragraph::new(fit(&Line::from("↑↓ 选择  Enter 查看  V 原始记录"), w))
@@ -610,7 +765,8 @@ pub(super) fn draw(
             "/timeline expand"
         };
         frame.render_widget(
-            Paragraph::new(fit(&Line::from(hint), w)).style(Style::default().fg(dim_color())),
+            Paragraph::new(fit(&Line::from(hint.to_owned()), w))
+                .style(Style::default().fg(dim_color())),
             Rect::new(
                 body.x,
                 body.bottom() + u16::from(duration.is_some()),
@@ -693,6 +849,22 @@ fn draw_body(
 mod layout_tests {
     use super::*;
     #[test]
+    fn live_selection_and_outcome_at_42_columns() {
+        let content = "◆ Todo  2/2\tP 全部任务\n· 01 测试\t完成\n时间线\t标准\n▶\t04:30\t超长集成检查的中文名称与完整工作记录未通过\t19 21\n▹ 仍需复查\n↵ 展开\tQ 引用\n▷\t\t其他工作\t构建";
+        let (lines, anchor) = rows(content, 42);
+        assert!(lines.iter().all(|l| l.width() <= 42));
+        let selected = lines[anchor].to_string();
+        assert!(
+            selected.contains("04:30")
+                && selected.contains("未通过")
+                && selected.ends_with("19 21"),
+            "{selected}"
+        );
+        assert!(lines[anchor + 2].to_string().contains("Q 引用"));
+        assert_eq!(lines[anchor].style.bg, lines[anchor + 2].style.bg);
+        assert_ne!(lines[anchor].style.bg, lines[anchor + 3].style.bg);
+    }
+    #[test]
     fn projected_plan_at_42_columns() {
         let (lines, anchor) = rows(
             "◆ 其他目标任务\tEsc 返回\n  › \u{eabc} 13 后续计划 · 较长的无节点任务名称\tpending",
@@ -764,7 +936,7 @@ mod layout_tests {
             assert!(
                 rendered
                     .iter()
-                    .any(|s| s.contains("交付结论") && s.ends_with("01/02")),
+                    .any(|s| s.contains("交付结论") && s.ends_with("01 02")),
                 "{rendered:?}"
             );
             assert_eq!(

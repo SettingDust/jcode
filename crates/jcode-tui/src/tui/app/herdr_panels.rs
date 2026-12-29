@@ -544,10 +544,12 @@ mod tests {
         browser.refresh(serde_json::from_value(data["timeline"].clone()).unwrap());
         browser.open = true;
         let label = data["timeline"]["label"].as_str().unwrap();
-        assert!(browser.render().contains("n80"));
+        assert_eq!(browser.selected().unwrap().id, "n80");
+        assert!(browser.render().contains("坐标 80"));
         browser.cursor = 79;
         let text = browser.render();
-        assert!(text.contains("n1 ·"));
+        assert_eq!(browser.selected().unwrap().id, "n1");
+        assert!(text.contains("坐标 1\t") && !text.contains("n1 ·"));
         assert_eq!(label, "🐿️ squirrel");
         assert_eq!(browser.feed.objective().unwrap().title, "定位");
         assert_eq!(data["timeline"]["nodes"][0]["id"], "n1");
