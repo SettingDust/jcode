@@ -42,7 +42,6 @@ pub(super) struct Journal {
     composing: bool,
     evidence: String,
     evidence_open: bool,
-    interval_focus: bool,
     error: Option<String>,
 }
 fn time(t: i64) -> String {
@@ -53,6 +52,15 @@ fn time(t: i64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+fn interval(r: &Report) -> String {
+    let start = time(r.start);
+    let end = time(r.end);
+    let short = match (start.split_once(' '), end.split_once(' ')) {
+        (Some((a, _)), Some((b, t))) if a == b => t,
+        _ => &end,
+    };
+    format!("{start}–{short}")
 }
 fn prose(out: &mut String, s: &str) {
     for line in s.lines().filter(|l| !l.trim().is_empty()) {
@@ -128,8 +136,93 @@ impl Journal {
             Some(60) => 240,
             _ => 15,
         });
-        self.sync_inline(b);
+        self.locate(b, false);
     }
+    fn close_inline(&mut self) {
+        self.reading = None;
+        self.source_node = None;
+        self.parents.clear();
+        self.source = 0;
+        self.raw = false;
+        self.settings = false;
+    }
+    fn locate(&mut self, b: &mut super::timeline_live::Browser, explicit: bool) {
+        let selected = b.selected();
+        let reading = selected.is_some_and(|n| n.kind == "report");
+        if reading {
+            if let Some(r) = self
+                .reports
+                .iter()
+                .find(|r| Some(&r.id) == selected.map(|n| &n.id))
+            {
+                if !self.anchor.is_some_and(|t| r.start <= t && t < r.end) {
+                    self.anchor = Some(r.start + (r.end - r.start) / 2);
+                }
+            }
+        } else if !explicit {
+            self.anchor = None;
+        }
+        let open = explicit || (reading && b.open);
+        let work = selected
+            .filter(|_| !explicit && !reading && (b.cursor > 0 || b.open))
+            .map(|n| n.id.clone());
+        self.close_inline();
+        b.resume_latest();
+        self.sync_inline(b);
+        let rows = self.rows();
+        let target = self.position(&rows).map(|i| rows[i].id.clone());
+        let id = work.or_else(|| target.filter(|_| explicit || reading));
+        let pos = id
+            .as_ref()
+            .and_then(|id| b.nodes().position(|n| n.id == *id));
+        if let (Some(id), Some(pos)) = (id, pos) {
+            b.cursor = pos;
+            if open {
+                b.open = true;
+                self.reading = Some(id);
+            }
+        }
+    }
+    pub(super) fn inline_target(&self, b: &super::timeline_live::Browser) -> Option<String> {
+        let row = b.selected()?;
+        if b.open && row.kind == "report" {
+            if let Some(key) = &self.source_node {
+                return (key.contains('@') && b.feed.source(key).is_some()).then(|| key.clone());
+            }
+            return self.reading.clone();
+        }
+        Some(row.id.clone())
+    }
+    pub(super) fn inline_quote(
+        &self,
+        b: &super::timeline_live::Browser,
+    ) -> Option<crate::timeline_feed::Node> {
+        let key = self.inline_target(b)?;
+        let row = b.selected()?;
+        if key == row.id {
+            return Some(row.clone());
+        }
+        if let Some(report) = self.reports.iter().find(|r| r.id == key) {
+            return Some(crate::timeline_feed::Node {
+                id: key,
+                title: headline(report),
+                detail: report.text.clone(),
+                ..Default::default()
+            });
+        }
+        let mut n = b.feed.source(&key)?.clone();
+        n.id = key;
+        Some(n)
+    }
+    pub(super) fn render_live(&self, b: &super::timeline_live::Browser) -> String {
+        let detail = (self.settings
+            || (b.open
+                && self.reading.is_some()
+                && b.selected().is_some_and(|n| n.kind == "report")))
+        .then(|| self.report_text(&b.feed));
+        b.render_inline(detail.as_deref())
+    }
+
     fn sync_inline(&self, b: &mut super::timeline_live::Browser) {
         let period = self.filter.unwrap_or(15);
         let rows = self
@@ -137,40 +230,41 @@ impl Journal {
             .iter()
             .rev()
             .filter(|r| r.minutes == period)
-            .map(|r| {
-                let mut detail = String::new();
-                for (label, items) in r.summary.groups() {
-                    for item in items {
-                        let _ = writeln!(detail, "│ {label} · {item}");
+            .map(|r| crate::timeline_feed::Node {
+                id: r.id.clone(),
+                at: r.end,
+                kind: "report".into(),
+                title: headline(r),
+                metric: interval(r),
+                objective_id: b.feed.current.clone(),
+                task_ids: if r.child_report_ids.is_empty() && !r.node_ids.is_empty() {
+                    let mut common: Vec<_> = b
+                        .feed
+                        .objective()
+                        .into_iter()
+                        .flat_map(|o| &o.tasks)
+                        .map(|t| t.id.clone())
+                        .collect();
+                    for key in &r.node_ids {
+                        let Some(node) = b
+                            .feed
+                            .source(key)
+                            .filter(|n| key.contains('@') && n.objective_id == b.feed.current)
+                        else {
+                            common.clear();
+                            break;
+                        };
+                        common.retain(|id| node.task_ids.contains(id));
+                        if common.is_empty() {
+                            break;
+                        }
                     }
-                }
-                if detail.is_empty() {
-                    prose(&mut detail, &r.text);
-                }
-                for id in &r.node_ids {
-                    if id.contains('@')
-                        && let Some(source) = b.feed.source(id)
-                    {
-                        let _ = writeln!(
-                            detail,
-                            "│ 来源 · {}",
-                            source.title.replace(['\n', '\r'], " ")
-                        );
-                    } else {
-                        detail.push_str("│ 来源不可用\n");
-                    }
-                }
-                for id in &r.child_report_ids {
-                    let _ = writeln!(detail, "│ 来源 · {id}");
-                }
-                crate::timeline_feed::Node {
-                    id: r.id.clone(),
-                    at: r.end,
-                    kind: "report".into(),
-                    title: format!("摘要 {}–{} {}", time(r.start), time(r.end), headline(r)),
-                    detail,
-                    ..Default::default()
-                }
+                    common
+                } else {
+                    Vec::new()
+                },
+                detail: r.text.clone(),
+                ..Default::default()
             })
             .collect();
         b.set_reports(rows, period, &self.reports);
@@ -216,17 +310,18 @@ impl Journal {
             } else {
                 out.push_str("! 来源不可用\n");
             }
-            out.push_str("│ Esc 返回报告");
+            out.push_str("│ Esc 返回摘要");
             return out;
         }
         if let Some(id) = &self.reading {
             let Some(r) = self.reports.iter().find(|r| r.id == *id) else {
                 return "! 该报告已移出历史记录 · Esc 返回".into();
             };
-            let _ = writeln!(out, "◆ 报告详情  {} – {}", time(r.start), time(r.end));
-            if self.raw || r.summary.progress.is_empty() {
+            if !self.parents.is_empty() {
+                let _ = writeln!(out, "◆ 子摘要  {}", interval(r));
+            }
+            if self.raw || r.summary.groups().iter().all(|(_, items)| items.is_empty()) {
                 prose(&mut out, &r.text);
-                let _ = writeln!(out, "│ {} · {}", r.id, r.model);
             } else {
                 for (label, items) in r.summary.groups() {
                     if !items.is_empty() {
@@ -257,7 +352,16 @@ impl Journal {
                     if id.contains('@')
                         && let Some(n) = feed.source(id)
                     {
-                        let _ = writeln!(out, "◉ {} {}", time(n.at), n.title);
+                        let _ = writeln!(
+                            out,
+                            "◉ {} {}",
+                            time(n.at),
+                            if n.title.trim() == r.text.trim() {
+                                "同上"
+                            } else {
+                                &n.title
+                            }
+                        );
                     } else {
                         out.push_str("│ 来源不可用\n");
                     }
@@ -270,86 +374,9 @@ impl Journal {
                 }
             }
             let _ = writeln!(out, "× 模型  {}\t已保存", r.model);
-            out.push_str("◆ Enter 切换原文 · Esc 返回");
+            out.push_str("│ O 切换原文 · Enter 收起");
             return out;
         }
-        let rows = self.rows();
-        let pos = self.position(&rows);
-        if self.interval_focus {
-            out.push_str("◉ 选择区间 · ←→ 切换  Tab 返回列表\n");
-        }
-        for (m, name) in [(15, "15 分钟"), (60, "1 小时"), (240, "4 小时")] {
-            let _ = write!(
-                out,
-                "{}{}  ",
-                if self.filter == Some(m) { "●" } else { "○" },
-                name
-            );
-        }
-        out.push('\n');
-        if let Some(i) = pos {
-            let r = rows[i];
-            let t = self.anchor.unwrap_or(r.start + (r.end - r.start) / 2);
-            let tick = (t - r.start) * 15 / (r.end - r.start).max(1);
-            let _ = writeln!(
-                out,
-                "◉ 阅读时刻  {}\tEnd 最新\n│ {}",
-                time(t),
-                (0..16)
-                    .map(|k| if k == tick { "┃" } else { "┊" })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
-        } else {
-            if let Some(t) = self.anchor {
-                let _ = writeln!(out, "◉ 阅读时刻  {}", time(t));
-                if let Some(m) = self.filter {
-                    let span = i64::from(m) * 60;
-                    let start = t.div_euclid(span) * span;
-                    let _ = writeln!(out, "│ {} – {}", time(start), time(start + span));
-                    if start + span > chrono::Utc::now().timestamp() {
-                        out.push_str("│ 当前时段尚未结束\n");
-                    }
-                }
-            }
-            out.push_str(if rows.is_empty() {
-                "│ 当前粒度暂无报告\n"
-            } else {
-                "│ 此时刻没有报告，↓ 选择其他区间\n"
-            });
-        }
-        for (i, r) in rows
-            .iter()
-            .enumerate()
-            .skip(pos.unwrap_or(0).saturating_sub(1))
-            .take(8)
-        {
-            let end = time(r.end);
-            let start = time(r.start);
-            let to = if start.get(..5) == end.get(..5) {
-                end.get(6..).unwrap_or(&end)
-            } else {
-                &end
-            };
-            let count = r.child_report_ids.len() + r.node_ids.len();
-            let source = if count > 0 {
-                format!("\t{count} 来源 ›")
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                out,
-                "{} {start} – {to}{}{source}",
-                if pos == Some(i) { "◉" } else { "◆" },
-                if r.summary.user_actions.is_empty() {
-                    ""
-                } else {
-                    " 需要你"
-                }
-            );
-            prose(&mut out, &headline(r));
-        }
-        out.push_str("◆ 自动报告\t已开启\n× 没有新增进展时跳过该时段。\n");
         out
     }
     fn poll(&mut self) -> bool {
@@ -581,7 +608,7 @@ impl App {
         if cmd == "reports" {
             self.journal.filter = match rest {
                 "" => self.journal.filter,
-                "all" => None,
+                "all" => self.journal.reports.last().map(|r| r.minutes).or(Some(15)),
                 "15m" => Some(15),
                 "1h" => Some(60),
                 "4h" => Some(240),
@@ -590,21 +617,11 @@ impl App {
                     return true;
                 }
             };
-            self.journal.reading = None;
-            self.journal.parents.clear();
-            self.journal.source_node = None;
-            self.journal.source = 0;
-            self.journal.settings = false;
-            self.journal.interval_focus = false;
-            // Reopening, including R from Live, resumes the same reading time.
-            if self.journal.anchor.is_none() {
-                self.journal.anchor = self
-                    .journal
-                    .rows()
-                    .first()
-                    .map(|r| r.start + (r.end - r.start) / 2);
+            self.timeline.view = TimelineView::Live;
+            self.journal.locate(&mut self.timeline.browser, true);
+            if self.journal.reading.is_none() {
+                self.set_status_notice("当前范围没有可显示的摘要");
             }
-            self.timeline.view = TimelineView::Reports;
         } else {
             if self.journal.reply.is_some() {
                 self.set_status_notice("A Timeline answer is pending");
@@ -801,29 +818,48 @@ impl App {
         if self.timeline.view == TimelineView::Discussion && code == Esc && self.journal.composing {
             return self.discussion_key(code, false);
         }
-        if self.timeline.view != TimelineView::Reports {
+        if self.timeline.view != TimelineView::Live {
             return false;
         }
+        let b = &mut self.timeline.browser;
         let j = &mut self.journal;
-        if j.source_node.is_some() {
+        if !b.open || (!j.settings && !b.selected().is_some_and(|n| n.kind == "report")) {
+            j.close_inline();
+        }
+        if code == Char('s') && !j.settings && !b.focus_tasks && b.selected().is_some() {
+            j.settings = !j.settings;
+            b.open = true;
+        } else if j.settings {
+            if !matches!(code, Esc | Enter | Char('s')) {
+                return false;
+            }
+            j.settings = false;
+            b.open = j.reading.is_some();
+        } else if code == Enter
+            && !b.open
+            && !b.focus_tasks
+            && let Some(n) = b.selected().filter(|n| n.kind == "report")
+        {
+            j.reading = Some(n.id.clone());
+            b.open = true;
+        } else if j.source_node.is_some() {
             if code != Esc {
                 return false;
             }
             j.source_node = None;
-        } else if j.settings || j.reading.is_some() {
+        } else if j.reading.is_some() {
             match code {
-                Esc => {
-                    j.settings = false;
+                Esc | Enter => {
                     j.raw = false;
                     if let Some((id, index)) = j.parents.pop() {
                         j.reading = Some(id);
                         j.source = index;
                     } else {
-                        j.reading = None;
-                        j.source = 0;
+                        j.close_inline();
+                        b.resume_if_latest();
                     }
                 }
-                Left | Right | Tab if !j.settings => {
+                Left | Right | Tab => {
                     let Some(r) = j.reports.iter().find(|r| Some(&r.id) == j.reading.as_ref())
                     else {
                         return false;
@@ -845,59 +881,14 @@ impl App {
                         j.raw = false;
                     }
                 }
-                Enter if !j.settings => j.raw = !j.raw,
+                Char('o' | 'O') => j.raw = !j.raw,
                 _ => return false,
             }
         } else {
-            let rows = j.rows();
-            let pos = j.position(&rows);
-            match code {
-                Tab => j.interval_focus = !j.interval_focus,
-                Up | Down if j.interval_focus => j.interval_focus = false,
-                Enter | Esc if j.interval_focus => j.interval_focus = false,
-                Char('r') => self.timeline.view = TimelineView::Live,
-                Left | Right => {
-                    let levels = [15, 60, 240];
-                    let i = levels
-                        .iter()
-                        .position(|m| Some(*m) == j.filter)
-                        .unwrap_or(0);
-                    let anchor = j
-                        .anchor
-                        .or_else(|| pos.map(|p| rows[p].start + (rows[p].end - rows[p].start) / 2));
-                    j.anchor = anchor;
-                    j.filter = Some(
-                        levels[if code == Left {
-                            i.saturating_sub(1)
-                        } else {
-                            (i + 1).min(2)
-                        }],
-                    );
-                }
-                Up | Down | Char('j' | 'k') | End if !rows.is_empty() => {
-                    let i = match (code, pos) {
-                        (End, _) | (_, None) => 0,
-                        (Up | Char('k'), Some(i)) => i.saturating_sub(1),
-                        (_, Some(i)) => (i + 1).min(rows.len() - 1),
-                    };
-                    let r = rows[i];
-                    j.anchor = Some(r.start + (r.end - r.start) / 2);
-                }
-                Enter => {
-                    if let Some(i) = pos {
-                        let r = rows[i];
-                        let id = r.id.clone();
-                        j.anchor.get_or_insert(r.start + (r.end - r.start) / 2);
-                        j.reading = Some(id);
-                        j.raw = false;
-                    }
-                }
-                Char('s') => j.settings = true,
-                _ => return false,
-            }
+            return false;
         }
         self.refresh_todos_view_now();
-        self.diff_pane_auto_scroll = self.journal.reading.is_none() && !self.journal.settings;
+        self.diff_pane_auto_scroll = true;
         self.diff_pane_scroll = 0;
         true
     }
@@ -957,8 +948,14 @@ mod reading_tests {
             filter: Some(15),
             ..Default::default()
         };
-        let feed = crate::timeline_feed::Feed::default();
-        let view = j.report_text(&feed);
+        let mut b = super::super::timeline_live::Browser::default();
+        b.feed.current = "g".into();
+        b.feed.objectives.push(crate::timeline_feed::Objective {
+            id: "g".into(),
+            ..Default::default()
+        });
+        j.sync_inline(&mut b);
+        let view = j.render_live(&b);
         assert!(view.find("新报告").unwrap() < view.find("旧报告").unwrap());
         assert!(!view.contains("附录"));
         j.anchor = Some(900);
@@ -969,10 +966,79 @@ mod reading_tests {
         assert_eq!(j.position(&j.rows()), Some(1));
         j.anchor = Some(2700);
         assert_eq!(j.position(&j.rows()), None);
+        j.anchor = Some(900);
+        j.locate(&mut b, true);
+        assert_eq!(b.cursor, 1);
+        assert!(j.render_live(&b).contains("附录"));
+        j.cycle_inline(&mut b);
+        assert_eq!(b.selected().unwrap().title, "小时");
+        assert!(b.open);
+    }
+    #[test]
+    fn timeline_inline_source_returns_to_report_and_quotes_pinned_version() {
+        use crate::timeline_feed::{Node, Objective};
+        use crossterm::event::KeyCode::*;
+        let mut app = App::new_for_remote(None);
+        app.timeline.view = TimelineView::Live;
+        let b = &mut app.timeline.browser;
+        b.feed.current = "g".into();
+        b.feed.objectives.push(Objective {
+            id: "g".into(),
+            ..Default::default()
+        });
+        let old = Node {
+            id: "n".into(),
+            seq: 1,
+            title: "旧结论".into(),
+            ..Default::default()
+        };
+        b.feed.nodes.push(Node {
+            id: "n".into(),
+            seq: 2,
+            at: 901,
+            title: "新结论".into(),
+            kind: "result".into(),
+            history: vec![old],
+            ..Default::default()
+        });
+        app.journal.reports.push(serde_json::from_value(serde_json::json!({"id":"r","minutes":15,"start":0,"end":900,"text":"阶段摘要","model":"local","nodeIds":["n@1"]})).unwrap());
+        b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
+            id: "t".into(),
+            ..Default::default()
+        });
+        b.feed.nodes[0].history[0].objective_id = "g".into();
+        b.feed.nodes[0].history[0].task_ids = vec!["t".into()];
+        app.journal.sync_inline(b);
+        b.task = Some("t".into());
+        assert_eq!(b.nodes().next().unwrap().id, "r");
+        app.journal.reports[0].node_ids.push("unavailable".into());
+        app.journal.sync_inline(b);
+        assert!(b.nodes().next().is_none());
+        app.journal.reports[0].node_ids.pop();
+        b.task = None;
+        app.journal.sync_inline(b);
+        b.cursor = 1;
+        assert!(app.report_key(Enter));
+        assert!(app.report_key(Tab));
+        let b = &app.timeline.browser;
+        let view = app.journal.render_live(b);
         assert!(
-            j.report_text(&feed)
-                .contains(&format!("阅读时刻  {}", time(2700)))
+            view.contains("新结论") && view.contains("旧结论") && view.contains("Esc 返回摘要")
         );
+        let quoted = app.journal.inline_quote(b).unwrap();
+        assert_eq!(
+            (quoted.id.as_str(), quoted.title.as_str()),
+            ("n@1", "旧结论")
+        );
+        assert!(app.report_key(Esc));
+        assert_eq!(
+            app.journal.inline_target(&app.timeline.browser).as_deref(),
+            Some("r")
+        );
+        assert!(app.timeline.browser.open);
+        assert!(app.report_key(Enter));
+        assert!(!app.timeline.browser.open);
+        assert_eq!(app.timeline.browser.cursor, 1);
     }
     #[test]
     fn discussion_quote_appends_draft_without_sending() {

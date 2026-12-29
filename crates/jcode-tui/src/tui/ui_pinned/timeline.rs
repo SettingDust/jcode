@@ -71,7 +71,7 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
             "\u{ea87}" => rgb(255, 129, 139),
             "\u{ea6c}" | "\u{f4e3}" => rgb(242, 185, 97),
             "\u{eabc}" | "\u{ea76}" => dim_color(),
-            "\u{f192}" | "\u{f101d}" | "◇" => color,
+            "\u{f192}" | "\u{f111}" | "◇" => color,
             _ => break,
         };
         if symbol != "│" {
@@ -407,10 +407,9 @@ pub(super) fn draw(
         Line::from(format!(" {session}")),
         match view {
             TimelineView::Live if duration.is_some() => duration.unwrap_or_default(),
-            TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 报告",
-            TimelineView::Live if title_width >= 30 => "Timeline R 报告",
-            TimelineView::Live => "R 报告",
-            TimelineView::Reports => "‹ 定时报告",
+            TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 周期",
+            TimelineView::Live if title_width >= 30 => "Timeline R 周期",
+            TimelineView::Live => "R 周期",
             TimelineView::Discussion => "‹ 节点讨论",
         },
         accent_color(),
@@ -517,23 +516,19 @@ pub(super) fn draw(
                     .style(Style::default().fg(dim_color())),
                 Rect::new(body.x, body.bottom(), body.width, 1),
             );
-            "Esc 返回  R 报告"
+            "Esc 返回  R 周期"
         } else if view == TimelineView::Discussion {
             if content.contains("输入模式") {
                 "Enter 追问  Ctrl+R 引用  Esc 返回"
             } else {
                 "↑↓ 浏览  Tab 输入  Ctrl+R 引用  Esc 返回"
             }
-        } else if view == TimelineView::Reports {
-            if content.contains("Esc 返回报告") {
-                "↑↓ 滚动 Esc 返回报告"
-            } else if content.contains("切换原文") {
-                "↑↓ 滚动 Enter 原文 Esc 返回"
-            } else if content.contains("/timeline model") {
-                "Esc 返回"
-            } else {
-                "←→ 区间 ↑↓ 选择 Enter 阅读 S 设置"
-            }
+        } else if content.contains("Esc 返回摘要") {
+            "Ctrl+R 引用来源  D 讨论  Esc 返回摘要"
+        } else if content.contains("O 切换原文") {
+            "←→ 来源 Tab 打开 O 原文 Esc 返回"
+        } else if content.contains("/timeline model") {
+            "Esc 返回"
         } else if view == TimelineView::Live && content.starts_with("◆ 其他目标任务") {
             "↑↓ 选择任务   Esc 返回"
         } else if view == TimelineView::Live
@@ -546,7 +541,7 @@ pub(super) fn draw(
             } else if content.contains("回看中") {
                 "↑↓ 选择  Enter 详情  End 回到当前"
             } else if !content.contains(" Todo") {
-                "↑↓ 选择  Enter 详情  End 最新  R 报告"
+                "↑↓ 选择  Enter 详情  End 最新  R 周期"
             } else {
                 "Tab 切区 ↑↓ 选择 Enter 详情 D 讨论"
             }
@@ -615,10 +610,6 @@ fn draw_body(
         match view {
             Some(TimelineView::Live) if *anchor < h.saturating_sub(4) => 0,
             Some(TimelineView::Live) => anchor.saturating_sub(h.saturating_sub(3).min(h / 3)),
-            Some(TimelineView::Reports) if *anchor < lines.len() => {
-                anchor.saturating_sub(h.saturating_sub(2))
-            }
-            Some(TimelineView::Reports) => 0,
             Some(TimelineView::Discussion) => max,
             None => 0,
         }

@@ -458,7 +458,7 @@ fn gateway_lane_status_updates_agents_only_and_clears_on_disconnect() {
 }
 
 #[test]
-fn workers_page_is_ephemeral_and_preserves_timeline_reports() {
+fn workers_page_is_ephemeral_and_preserves_live_timeline() {
     use super::commands::handle_session_command;
     use crate::side_panel::SidePanelPageSource;
     use crate::tui::TimelineView;
@@ -489,7 +489,7 @@ fn workers_page_is_ephemeral_and_preserves_timeline_reports() {
         ("/timeline agents", "session_agents"),
     ] {
         assert!(handle_session_command(&mut app, command));
-        assert_eq!(app.timeline.view, TimelineView::Reports, "{command}");
+        assert_eq!(app.timeline.view, TimelineView::Live, "{command}");
         assert_eq!(app.side_panel.focused_page().unwrap().id, focused);
         for id in ["session_todos", "session_agents"] {
             let count = app.side_panel.pages.iter().filter(|p| p.id == id).count();
@@ -498,7 +498,7 @@ fn workers_page_is_ephemeral_and_preserves_timeline_reports() {
     }
     assert!(handle_session_command(&mut app, "/workers off"));
     assert!(app.todos_view_enabled());
-    assert_eq!(app.timeline.view, TimelineView::Reports);
+    assert_eq!(app.timeline.view, TimelineView::Live);
     assert!(
         !app.side_panel
             .pages

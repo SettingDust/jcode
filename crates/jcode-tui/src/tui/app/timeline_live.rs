@@ -445,7 +445,7 @@ fn icon(s: &str) -> &'static str {
         "failed" => "\u{ea87}",
         "pending" => "\u{eabc}",
         "cancelled" => "\u{ea76}",
-        _ => "\u{f101d}",
+        _ => "\u{f111}",
     }
 }
 fn track(lane: Option<usize>, count: usize, glyph: &str) -> String {
@@ -808,7 +808,20 @@ impl Browser {
         self.other_task = Some((o.id.clone(), t.id.clone()));
         true
     }
+    pub(super) fn resume_if_latest(&mut self) {
+        self.open = false;
+        self.release_at_latest();
+    }
+    pub(super) fn resume_latest(&mut self) {
+        self.cursor = 0;
+        self.focus_tasks = false;
+        self.resume_if_latest();
+    }
+    #[cfg(test)]
     pub fn render(&self) -> String {
+        self.render_inline(None)
+    }
+    pub(super) fn render_inline(&self, inline: Option<&str>) -> String {
         if let Some((oid, tid)) = &self.other_task {
             let mut s = String::from("◆ 其他目标任务\tEsc 返回\n");
             for o in self
@@ -1128,6 +1141,21 @@ impl Browser {
             .skip(self.cursor.saturating_sub(2))
             .take(15)
         {
+            let active = !self.focus_tasks && self.cursor == i;
+            if n.kind == "report" {
+                let _ = writeln!(
+                    s,
+                    "  {} ◇ 摘要 {}",
+                    if active { "›" } else { "│" },
+                    line(&n.metric)
+                );
+                if active && let Some(detail) = inline {
+                    let _ = writeln!(s, "{detail}");
+                } else {
+                    let _ = writeln!(s, "│ {}", line(&n.title));
+                }
+                continue;
+            }
             let time = if minute.replace(n.at.div_euclid(60)) == Some(n.at.div_euclid(60)) {
                 String::new()
             } else {
@@ -1141,8 +1169,6 @@ impl Browser {
             });
 
             let lane = task.and_then(|i| lanes.iter().position(|k| *k == i));
-            let active = !self.focus_tasks && self.cursor == i;
-
             let state_icon = match n.status.as_str() {
                 "failed" | "blocked" | "needs_user" | "needs_review" => icon(&n.status),
                 _ if n.kind == "decision" => "◇",
@@ -1164,10 +1190,8 @@ impl Browser {
                 line(&n.title),
                 format!("{time} {labels}").trim()
             );
-            if n.kind == "report" {
-                if active && self.open {
-                    let _ = writeln!(s, "{}\n│ Ctrl+R 引用", n.description());
-                }
+            if active && let Some(detail) = inline {
+                let _ = writeln!(s, "{detail}");
                 continue;
             }
             if active && !self.open {
@@ -1249,7 +1273,7 @@ impl App {
             if !b.focus_tasks
                 && b.other_task.is_none()
                 && key == KeyCode::Char('r')
-                && let Some(node) = b.selected().cloned()
+                && let Some(node) = self.journal.inline_quote(b)
             {
                 self.quote_node(&node, "");
                 return true;
@@ -1381,14 +1405,13 @@ impl App {
                 return true;
             }
             KeyCode::Char('r' | 'R') => {
-                b.frozen = None;
-                b.cursor = 0;
-                b.open = false;
                 self.journal.cycle_inline(b);
             }
             KeyCode::Char('d') if !b.focus_tasks => {
-                let Some(n) = b.selected() else { return false };
-                let cmd = format!("discuss {}", n.id);
+                let Some(id) = self.journal.inline_target(b) else {
+                    return false;
+                };
+                let cmd = format!("discuss {id}");
                 return self.journal_command(&cmd);
             }
             _ => return false,

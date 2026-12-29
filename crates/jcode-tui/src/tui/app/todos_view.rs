@@ -588,23 +588,11 @@ impl App {
                     .unwrap()
                     .title
                     .clone();
-                body = self.timeline.browser.render();
+                body = self.journal.render_live(&self.timeline.browser);
             }
             TimelineView::Live => {
                 if self.timeline.expanded {
                     super::timeline::append_details(&mut body, goals, plan);
-                }
-            }
-            TimelineView::Reports => {
-                body.clear();
-                self.timeline.title = "定时报告".into();
-                let reports = self.journal.report_text(&self.timeline.browser.feed);
-                if !reports.is_empty() {
-                    body.push('\n');
-                    body.push_str(&reports);
-                }
-                if body.is_empty() {
-                    body.push_str("◆ No activity yet");
                 }
             }
             TimelineView::Discussion => body = self.journal.thread_text(),

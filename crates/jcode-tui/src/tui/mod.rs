@@ -2287,7 +2287,6 @@ mod tests;
 pub enum TimelineView {
     #[default]
     Live,
-    Reports,
     Discussion,
 }
 
