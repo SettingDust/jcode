@@ -256,9 +256,9 @@ fn usage_summary(input: u64, output: u64, partial: bool, priced: bool) -> String
 
 fn worker_tasks(app: &App) -> Vec<Value> {
     let mut tasks = Vec::new();
-    let mut push = |label: &str, status: &str| {
+    let mut push = |session: &str, label: &str, status: &str| {
         let task = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        tasks.push(json!({"task": task, "status": status}));
+        tasks.push(json!({"session": session, "task": task, "status": status}));
     };
     if let Some(current) = app.active_client_session_id() {
         for member in app.swarm_members_for_transcript() {
@@ -277,7 +277,7 @@ fn worker_tasks(app: &App) -> Vec<Value> {
             .flatten()
             .find(|text| !text.trim().is_empty())
             .unwrap_or("Worker");
-            push(label, &member.status);
+            push(&member.session_id, label, &member.status);
         }
     }
     if app.remote_todos_payload.is_some() {
@@ -301,7 +301,7 @@ fn worker_tasks(app: &App) -> Vec<Value> {
                         .unwrap_or(&todo.content)
                 })
                 .unwrap_or("Worker");
-            push(label, &agent.status);
+            push(&agent.session_id, label, &agent.status);
         }
     }
     tasks
@@ -664,13 +664,13 @@ mod tests {
         assert_eq!(data["agents"], json!(app.worker_groups()));
         assert_eq!(
             data["workerTasks"],
-            json!([{"task":"修复 快照", "status":"running"}])
+            json!([{"session":"child", "task":"修复 快照", "status":"running"}])
         );
         app.remote_swarm_members[0].task_label = Some(" ".into());
         app.remote_swarm_members[0].status = "waiting".into();
         assert_eq!(
             snapshot(&app, "test", "")["workerTasks"],
-            json!([{"task":"添加测试", "status":"waiting"}])
+            json!([{"session":"child", "task":"添加测试", "status":"waiting"}])
         );
     }
 

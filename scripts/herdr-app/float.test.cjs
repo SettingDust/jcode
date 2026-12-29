@@ -19,6 +19,7 @@ function element() {
         if (method === 'child') node.children.push(args[0]);
         if (method === 'transition') node.style.transitions.push(args);
         if (method === 'opacity') node.style.opacity = args[0];
+        if (method === 'spin') node.style.spin = args[0];
         if (method === 'left' || method === 'top') node.style[method] = args[0];
         if (method === 'w') node.style.width = args[0];
         if (method === 'h') node.style.height = args[0];
@@ -39,7 +40,8 @@ function harness(zoom = 1, activePanel = null) {
   const state = new Map();
   const windows = new Map();
   const calls = [];
-  let agent = { address: 'test' };
+  let agent = { address: 'test', space:'home' };
+  const peers = [];
   let data = {
     used: 50, limit: 100, context: { cache: 0.42, sessionCache: 0.89 },
     overview: { files: [{ path: 'src/example.js', status: 'M', added: 2, removed: 1 }], usage: '10K in ↑ 4K out' },
@@ -55,7 +57,9 @@ function harness(zoom = 1, activePanel = null) {
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
       layout: () => ({ children: [panel] }),
-      current: () => agent, snapshot: async () => data,
+      current: () => agent, agents: () => peers,
+      snapshot: async id => peers.find(a => a.address === id)?.data ?? data,
+      notify: ({title}) => calls.push(['notice',title]),
       shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
       run: (action, args) => calls.push([action, { ...args }]),
       openOverlay(config) {
@@ -97,6 +101,8 @@ function harness(zoom = 1, activePanel = null) {
     return {
       render, has: text => strings.has(text), bound: id => nodes.has(id),
       style: id => nodes.get(id).style,
+      spinner: id => nodes.get(id).children[0].style.spin,
+      settled: () => pending,
       async tick() {
         for (const fn of timers) fn(cx);
         await pending;
@@ -122,7 +128,7 @@ function harness(zoom = 1, activePanel = null) {
     };
   }
   return {
-    windows, calls, mount, panel,
+    windows, calls, mount, panel, peers,
     select(address) { agent = { address }; },
     disconnect() { agent = null; },
     update(fields) { data = { ...data, ...fields }; },
@@ -135,6 +141,43 @@ function harness(zoom = 1, activePanel = null) {
     },
   };
 }
+
+test('worker rows animate only while busy and focus by session, not identical titles', async () => {
+  const app = harness();
+  const tasks = ['running','waiting','completed','failed'].map((status,i) =>
+    ({task:'same',status,session:'session_child_'+i}));
+  app.update({context:{session:'session_parent'},workerTasks:tasks});
+  for (const i of [1,0]) app.peers.push({address:'t'+i,app:'jcode',space:'home',
+    data:{context:{session:tasks[i].session}}});
+  const {stack} = await app.start();
+  assert.deepEqual(tasks.map((_,i)=>stack.spinner('worker-'+i)),[900,undefined,undefined,undefined]);
+  stack.click('worker-0');
+  await stack.settled();
+  assert.deepEqual(app.calls,[['agent.focus',{terminal:'t0'}]]);
+  stack.click('worker-2');
+  await stack.settled();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.calls[1])),['tab.new',{
+    space:'home',argv:['jcode','--fresh-spawn','--resume','session_child_2']}]);
+  stack.click('worker-1');
+  app.select('different');
+  await stack.settled();
+  assert.equal(app.calls.length,2);
+});
+
+test('legacy worker label must be unique within this parent tab', async () => {
+  const app = harness();
+  app.update({context:{session:'session_fox_0123456789'},agents:[['bee · Working']]});
+  const peer = {address:'t1',app:'jcode',space:'home',tab_name:'Workers · fox · 0123456789',data:{timelineLabel:'bee'}};
+  app.peers.push(peer,{...peer,address:'t2',space:'other'});
+  const {stack} = await app.start();
+  stack.click('worker-0');
+  await stack.settled();
+  assert.deepEqual(app.calls,[['agent.focus',{terminal:'t1'}]]);
+  app.peers.push({...peer,address:'t3'});
+  stack.click('worker-0');
+  await stack.settled();
+  assert.equal(app.calls[1][0],'notice');
+});
 
 test('fold choices survive terminal switches and new window instances', async () => {
   const app = harness();

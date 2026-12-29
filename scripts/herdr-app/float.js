@@ -1,6 +1,6 @@
 import { View, div, svg } from 'gpui-kit';
 import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
-import { checking, theme, settings, shared, setShared, layout, run, props, openOverlay, closeOverlay } from 'herdr';
+import { agents, checking, theme, settings, shared, setShared, layout, run, props, openOverlay, closeOverlay, notify } from 'herdr';
 import { current, snapshot } from './data.js';
 
 const glyph = name => svg(`mods/workspace-chrome/${name}.svg`).size(15).flex_none();
@@ -91,6 +91,38 @@ export default class Workers extends View {
       this.windows.set(key,{id,left,top,zoom,drag:saved?.drag});
       setShared(ownerKey(key),id);
     }
+  }
+  jumpWorker(worker, index, cx) {
+    const source = current();
+    const parent = this.data?.context?.session;
+    if (!source || source.address !== this.id || !parent || this.jumping) return;
+    const session = worker.session;
+    // Older clients publish the display label in the parallel agents list.
+    // Only use it within this coordinator's own Workers tab.
+    const label = this.data.agents?.[index]?.[0]?.split(' · ')[0];
+    const tab = `Workers · ${parent.split('_')[1]} · ${parent.slice(-10)}`;
+    const candidates = agents().filter(a => a.app === 'jcode' && a.address !== source.address &&
+      /^[\w-]+$/.test(a.address) && (session || (a.space === source.space && a.tab_name === tab)));
+    this.jumping = true;
+    cx.spawn(async () => {
+      try {
+        const matches = await Promise.all(candidates.map(async a => {
+          const data = await snapshot(a.address);
+          return (session ? data?.context?.session === session : label && data?.timelineLabel === label) ? a : null;
+        }));
+        if (current()?.address !== source.address || this.data?.context?.session !== parent) return;
+        const live = agents();
+        const targets = matches.filter(a => a && live.some(b => b.app === 'jcode' && b.address === a.address));
+        const target = targets.find(a => a.space === source.space) ?? targets[0];
+        if (target && (session || targets.length === 1)) {
+          run('agent.focus', {terminal:target.address});
+        } else if (session && session !== parent && /^session_[\w-]+$/.test(session)) {
+          run('tab.new', {space:source.space, argv:['jcode','--fresh-spawn','--resume',session]});
+        } else {
+          notify({title:'未找到对应的子智能体窗口', body:'请更新 Jcode 客户端以按会话打开。'});
+        }
+      } finally { this.jumping = false; }
+    });
   }
   refresh(cx) {
     const id = current()?.address;
@@ -265,12 +297,16 @@ export default class Workers extends View {
     if (showWorkers) {
       const body = list('agents',4).track_scroll(this.scroll);
       if (!workers.length) body.child(text('暂无子智能体',t.muted).px(7));
-      workers.forEach(({task,status},i) => {
+      workers.forEach((worker,i) => {
+        const {task,status} = worker;
         const busy = running(status);
         const symbol = busy ? 'spinner' : /failed|crashed|error/i.test(status) ? 'x'
           : /waiting|blocked|pending/i.test(status) ? 'clock' : 'circle-check';
-        body.child(row().id('worker-'+i).tooltip(task+' · '+status)
-          .child(glyph(symbol).text_color(busy ? t.ansi2 : symbol==='x' ? t.ansi1 : t.muted))
+        const mark = glyph(symbol).text_color(busy ? t.ansi2 : symbol==='x' ? t.ansi1 : t.muted);
+        body.child(row().id('worker-'+i).tooltip(task+' · '+status+' · 点击跳转').cursor_pointer()
+          .on_mouse_down('left',stop)
+          .on_click((_,cx)=>{ cx.stop_propagation(); this.jumpWorker(worker,i,cx); })
+          .child(busy && !closed('agents') ? mark.spin(900) : mark)
           .child(text(task,busy ? t.foreground : t.muted).min_w(0).flex_1().truncate()));
       });
       section('agents','子智能体',text(active+' / '+workers.length,active ? t.ansi2 : t.muted,11),body);
