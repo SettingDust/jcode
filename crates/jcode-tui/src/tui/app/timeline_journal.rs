@@ -122,6 +122,46 @@ impl Journal {
         }
         out
     }
+    pub(super) fn cycle_inline(&mut self, b: &mut super::timeline_live::Browser) {
+        self.filter = Some(match self.filter {
+            Some(15) => 60,
+            Some(60) => 240,
+            _ => 15,
+        });
+        self.sync_inline(b);
+    }
+    fn sync_inline(&self, b: &mut super::timeline_live::Browser) {
+        let period = self.filter.unwrap_or(15);
+        let rows = self
+            .reports
+            .iter()
+            .rev()
+            .filter(|r| r.minutes == period)
+            .map(|r| {
+                let mut detail = String::new();
+                for (label, items) in r.summary.groups() {
+                    for item in items {
+                        let _ = writeln!(detail, "│ {label} · {item}");
+                    }
+                }
+                if detail.is_empty() {
+                    prose(&mut detail, &r.text);
+                }
+                for id in r.node_ids.iter().chain(&r.child_report_ids) {
+                    let _ = writeln!(detail, "│ 来源 · {id}");
+                }
+                crate::timeline_feed::Node {
+                    id: format!("report:{}", r.id),
+                    at: r.end,
+                    kind: "report".into(),
+                    title: format!("摘要 {}–{} {}", time(r.start), time(r.end), headline(r)),
+                    detail,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        b.set_reports(rows, period);
+    }
     fn rows(&self) -> Vec<&Report> {
         self.reports
             .iter()
@@ -360,6 +400,7 @@ impl App {
             session,
             ..Default::default()
         };
+        self.journal.sync_inline(&mut self.timeline.browser);
         if self.timeline.view == TimelineView::Discussion {
             self.timeline.view = TimelineView::Live;
         }
@@ -370,6 +411,9 @@ impl App {
             return false;
         }
         let mut changed = self.journal.poll();
+        if changed {
+            self.journal.sync_inline(&mut self.timeline.browser);
+        }
         if let Some(rx) = &self.journal.feed_read {
             match rx.try_recv() {
                 Ok((feed, action)) => {
@@ -521,7 +565,7 @@ impl App {
         }
         if cmd == "reports" {
             self.journal.filter = match rest {
-                "" => Some(15),
+                "" => self.journal.filter,
                 "all" => None,
                 "15m" => Some(15),
                 "1h" => Some(60),
@@ -537,7 +581,14 @@ impl App {
             self.journal.source = 0;
             self.journal.settings = false;
             self.journal.interval_focus = false;
-            self.journal.anchor = None;
+            // Reopening, including R from Live, resumes the same reading time.
+            if self.journal.anchor.is_none() {
+                self.journal.anchor = self
+                    .journal
+                    .rows()
+                    .first()
+                    .map(|r| r.start + (r.end - r.start) / 2);
+            }
             self.timeline.view = TimelineView::Reports;
         } else {
             if self.journal.reply.is_some() {

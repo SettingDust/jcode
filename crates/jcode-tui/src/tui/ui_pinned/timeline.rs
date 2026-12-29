@@ -121,7 +121,106 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
     Some(line)
 }
 
+fn delivery_rows(content: &str, width: usize) -> Layout {
+    let mut lines = Vec::new();
+    let mut anchor = 0;
+    let green = rgb(103, 220, 185);
+    let divider = || Line::styled("─".repeat(width), Style::default().fg(dim_color()));
+    lines.push(divider());
+    for row in content.lines() {
+        let (left, right) = row.split_once('\t').unwrap_or((row, ""));
+        let (mark, text) = left
+            .split_once(' ')
+            .filter(|(mark, _)| {
+                matches!(*mark, "›" | "·" | "✓" | "●" | "↗" | "+" | "×" | "─" | "│")
+            })
+            .unwrap_or(("", left));
+        if matches!(mark, "›" | "·") && !right.is_empty() {
+            let Some((icon, title)) = text.split_once(' ') else {
+                continue;
+            };
+            let active = mark == "›";
+            if active {
+                anchor = lines.len();
+            }
+            let ink = if icon == "\u{eba4}" {
+                green
+            } else {
+                accent_color()
+            };
+            let style = if active {
+                Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(columns(
+                Line::from(vec![
+                    Span::styled(format!("{icon}   "), Style::default().fg(ink)),
+                    Span::styled(title.to_owned(), style),
+                ]),
+                right,
+                dim_color(),
+                width,
+            ));
+            continue;
+        }
+        if mark == "↗" || left.starts_with("× ‹") {
+            lines.push(Line::default());
+        }
+        if mark == "─" {
+            lines.push(divider());
+        }
+        let (prefix, ink) = match mark {
+            "✓" => ("\u{eba4} ", green),
+            "●" | "↗" => ("", Color::Reset),
+            "+" => ("", green),
+            "×" => ("", dim_color()),
+            "─" => ("    ", Color::Reset),
+            "│" => ("│   ", dim_color()),
+            _ if left.starts_with("    ") => ("    ", dim_color()),
+            _ => ("", Color::Reset),
+        };
+        let label = if mark.is_empty() {
+            left.trim()
+        } else {
+            text.trim()
+        };
+        let reserve = if right.is_empty() {
+            0
+        } else {
+            Line::from(right).width() + 1
+        };
+        for (i, mut part) in markdown::wrap_line(
+            Line::styled(label.to_owned(), Style::default().fg(ink)),
+            width
+                .saturating_sub(prefix.chars().count() + reserve)
+                .max(1),
+        )
+        .into_iter()
+        .enumerate()
+        {
+            part.spans
+                .insert(0, Span::styled(prefix, Style::default().fg(ink)));
+            if matches!(mark, "✓" | "●") {
+                part.style = part.style.bg(rgb(24, 51, 46));
+            }
+            lines.push(columns(
+                part,
+                if i == 0 { right } else { "" },
+                accent_color(),
+                width,
+            ));
+        }
+        if mark == "─" {
+            lines.push(Line::default());
+        }
+    }
+    (lines, anchor)
+}
 fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
+    if content.contains("─ 关键进展\tV 原始记录") {
+        return delivery_rows(content, width);
+    }
     let mut result = Vec::new();
     let mut anchor = None;
     let focus_tasks = content.contains("Space 筛选");
@@ -299,9 +398,15 @@ pub(super) fn draw(
     let title_width = super::super::side_panel_dismiss_area(area)
         .map_or(area.width, |close| close.x.saturating_sub(area.x))
         .saturating_sub(1) as usize;
+    let duration = content
+        .lines()
+        .next()
+        .and_then(|s| s.strip_prefix("◆ 已完成\t"))
+        .filter(|_| view == TimelineView::Live);
     let title_line = columns(
         Line::from(format!(" {session}")),
         match view {
+            TimelineView::Live if duration.is_some() => duration.unwrap_or_default(),
             TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 报告",
             TimelineView::Live if title_width >= 30 => "Timeline R 报告",
             TimelineView::Live => "R 报告",
@@ -343,7 +448,7 @@ pub(super) fn draw(
                             | "目标已完成 · 仍有关联任务"
                     )
                 });
-            if state.is_some() {
+            if state.is_some() || duration.is_some() {
                 content = content.split_once('\n').map_or("", |(_, tail)| tail);
             }
             let ink = match state {
@@ -362,8 +467,16 @@ pub(super) fn draw(
             ));
         }
         if let Some(p) = percent
+            && duration.is_none()
             && view == TimelineView::Live
-            && !content.contains("━━ ")
+            && !content.starts_with("◆ 其他目标任务")
+            && !content.lines().any(|row| {
+                row.strip_prefix(['×', '●'])
+                    .and_then(|s| s.strip_prefix(' '))
+                    .is_some_and(|s| {
+                        s.starts_with("━━") || s.starts_with("──") || s.starts_with("╺━")
+                    })
+            })
         {
             let suffix = format!(" {p}%");
             let cells = w.saturating_sub(suffix.len());
@@ -397,7 +510,15 @@ pub(super) fn draw(
     }
     if body.height >= 5 {
         body.height -= 1;
-        let hint = if view == TimelineView::Discussion {
+        let hint = if duration.is_some() {
+            body.height -= 1;
+            frame.render_widget(
+                Paragraph::new(fit(&Line::from("↑↓ 选择  Enter 查看  V 原始记录"), w))
+                    .style(Style::default().fg(dim_color())),
+                Rect::new(body.x, body.bottom(), body.width, 1),
+            );
+            "Esc 返回  R 报告"
+        } else if view == TimelineView::Discussion {
             if content.contains("输入模式") {
                 "Enter 追问  Ctrl+R 引用  Esc 返回"
             } else {
@@ -413,11 +534,13 @@ pub(super) fn draw(
             } else {
                 "←→ 区间 ↑↓ 选择 Enter 阅读 S 设置"
             }
+        } else if view == TimelineView::Live && content.starts_with("◆ 其他目标任务") {
+            "↑↓ 选择任务   Esc 返回"
         } else if view == TimelineView::Live
             && (content.contains("时间线 ·") || content.contains(" Todo"))
         {
             if content.contains("Space 筛选") {
-                "Tab 切区 ↑↓ 选择 Space 筛选 Enter 展开"
+                "Tab 切区 ↑↓ 选择 Space 筛选 Enter 折叠/展开"
             } else if content.contains("Esc 清除") {
                 "↑↓ 选择  Esc 清除并返回原位  End 最新"
             } else if content.contains("回看中") {
@@ -442,7 +565,12 @@ pub(super) fn draw(
         };
         frame.render_widget(
             Paragraph::new(fit(&Line::from(hint), w)).style(Style::default().fg(dim_color())),
-            Rect::new(body.x, body.bottom(), body.width, 1),
+            Rect::new(
+                body.x,
+                body.bottom() + u16::from(duration.is_some()),
+                body.width,
+                1,
+            ),
         );
     }
     draw_body(frame, body, app, content, scroll, follow, Some(view));
@@ -522,6 +650,36 @@ fn draw_body(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn projected_plan_at_42_columns() {
+        let (lines, anchor) = rows(
+            "◆ 其他目标任务\tEsc 返回\n  › \u{eabc} 13 后续计划 · 较长的无节点任务名称\tpending",
+            42,
+        );
+        assert_eq!(anchor, 1);
+        assert!(lines.iter().all(|l| l.width() <= 42));
+    }
+    #[test]
+    fn delivery_at_42_columns() {
+        let (lines, anchor) = rows(
+            "✓ 已交付\n● 已更新\n─ 关键进展\tV 原始记录\n· \u{f192} 按起止分组，压缩版本证据\t02:17\n│   继续核对\n› \u{eba4} 完成页已热更新\t02:21",
+            42,
+        );
+        assert!(lines.iter().all(|l| l.width() <= 42));
+        assert_eq!(lines[anchor].width(), 42);
+        assert!(lines[anchor].to_string().ends_with("02:21"));
+        assert!(lines[anchor - 2].to_string().ends_with("02:17"));
+    }
+    #[test]
+    fn mixed_task_suffixes_at_42_columns() {
+        for suffix in ["16:22 01/04", "验证输入"] {
+            let text = format!("  › ◇ 很长的工作标题不应挤掉行尾任务关联和时间\t{suffix}");
+            let (lines, _) = rows(&text, 42);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].width(), 42);
+            assert!(lines[0].to_string().ends_with(suffix));
+        }
+    }
     #[test]
     fn parallel_tracks_keep_time_and_color_at_42_columns() {
         let text = "  › │ │ │ \u{f192} 04 很长的验证任务名称需要为右侧时间留出位置\t16:22\n  │ │ │ │ ◇ 04 回归\t16:23";
