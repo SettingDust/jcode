@@ -597,11 +597,13 @@ mod cloud_config_tests {
     }
 }
 
-/// Background reports only. Unconfigured clients retain local summaries.
+/// Reports and progress selection are independent. Both default to local processing.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TimelineConfig {
     pub report_model: Option<String>,
+    /// Optional no-tool selector for gaps left by local progress rules.
+    pub progress_model: Option<String>,
     pub report_reasoning_effort: Option<String>,
 }
 

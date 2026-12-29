@@ -187,8 +187,8 @@ impl Known {
     }
 }
 
-fn material(feed: &Feed, batch: &[Passage]) -> String {
-    let existing: Vec<_> = feed
+fn material(feed: &Feed, batch: &[Passage], kept: &[(usize, String)], remaining: usize) -> String {
+    let mut existing: Vec<_> = feed
         .nodes
         .iter()
         .rev()
@@ -198,17 +198,22 @@ fn material(feed: &Feed, batch: &[Passage]) -> String {
         .take(32)
         .map(|n| json!({"title":n.title.chars().take(160).collect::<String>(),"kind":n.kind}))
         .collect();
+    existing.extend(
+        kept.iter()
+            .map(|(i, kind)| json!({"title":batch[*i].text,"kind":kind})),
+    );
     let public: Vec<_> = batch
         .iter()
         .enumerate()
+        .filter(|(index, _)| !kept.iter().any(|(i, _)| i == index))
         .map(|(index, p)| json!({"index":index,"text":p.text}))
         .collect();
     let hint: Vec<_> = batch
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| p.hinted.then_some(i))
+        .filter_map(|(i, p)| (p.hinted && !kept.iter().any(|(index, _)| *index == i)).then_some(i))
         .collect();
-    json!({"public":public,"existing":existing,"hint":hint}).to_string()
+    json!({"public":public,"existing":existing,"hint":hint,"remaining":remaining}).to_string()
 }
 
 fn commit(
@@ -217,13 +222,19 @@ fn commit(
     batch: Vec<Passage>,
     picks: Vec<(usize, String)>,
 ) -> Result<bool> {
-    mutate(path, |feed| {
+    mutate_stored(path, |stored| {
+        let feed = &mut stored.feed;
         if feed.current != goal {
             return Ok(());
         }
         // Recheck the latest snapshot under the same lock as explicit Agent writes.
         let mut known = Known::new(feed);
         for (i, p) in batch.into_iter().enumerate() {
+            // Record skips and selections together. A metadata-only change leaves
+            // the public revision and the report cursor unchanged.
+            if !stored.reviewed.insert(p.source.clone()) {
+                continue;
+            }
             let Some((_, kind)) = picks.iter().find(|(index, _)| *index == i) else {
                 continue;
             };
@@ -305,15 +316,36 @@ fn local_picks(batch: &[Passage], feed: &Feed) -> Vec<(usize, String)> {
     picks
 }
 
-async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
-    let key = session.clone();
-    let (feed, model) = tokio::task::spawn_blocking(move || -> Result<_> {
-        Ok((
-            read(&path(&key)?)?,
-            crate::timeline_reports::load_model(&key)?,
-        ))
-    })
-    .await??;
+async fn recover(session: String, batch: Vec<Passage>) -> Result<()> {
+    let model = crate::config::config()
+        .timeline
+        .progress_model
+        .clone()
+        .unwrap_or_default();
+    if recover_at(
+        path(&session)?,
+        &model,
+        batch,
+        crate::timeline_model::select_progress,
+    )
+    .await?
+    {
+        crate::timeline_reports::schedule(&session);
+    }
+    Ok(())
+}
+
+async fn recover_at(
+    file: std::path::PathBuf,
+    model: &str,
+    mut batch: Vec<Passage>,
+    select: impl AsyncFnOnce(&str, &str) -> Result<Vec<(usize, String)>>,
+) -> Result<bool> {
+    // Serialize only backfills. Explicit timeline writes never wait on inference.
+    let guard = crate::timeline_reports::acquire(&file.with_extension("progress.json")).await?;
+    let source = file.clone();
+    let StoredFeed { feed, reviewed } =
+        tokio::task::spawn_blocking(move || read_stored(&source)).await??;
     let mut known = Known::new(&feed);
     // A final response can repeat a recorded commit in a different paragraph.
     // Suppress its generic completion headline, never its discoveries or failures.
@@ -322,16 +354,9 @@ async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
         .filter(|p| known.repeated_delivery(&p.text))
         .filter_map(|p| p.source.rsplit_once(':').map(|(block, _)| block.to_owned()))
         .collect();
-    // Replaying a full batch must not promote the next five previously skipped items.
-    let remaining = 5usize.saturating_sub(
-        batch
-            .iter()
-            .filter(|p| known.sources.contains(&p.source))
-            .count(),
-    );
-    if remaining == 0 {
-        return Ok(());
-    }
+    // Receipts exclude previously processed passages. A fresh failure after a full
+    // batch must still have a slot even if compaction includes all older messages.
+    const LIMIT: usize = 5;
     batch.retain(|p| {
         let headline = p
             .source
@@ -341,34 +366,28 @@ async fn recover(session: String, mut batch: Vec<Passage>) -> Result<()> {
             && !p.text.contains("失败")
             && !p.text.contains("超时")
             && !p.text.contains("阻塞");
-        !headline && known.missing(p)
+        !reviewed.contains(&p.source) && !headline && known.missing(p)
     });
     if batch.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    let model = if model.is_empty() {
-        crate::config::config()
-            .timeline
-            .report_model
-            .clone()
-            .unwrap_or_default()
-    } else {
-        model
-    };
-    let mut picks: Vec<(usize, String)> = if model.is_empty() || model == "local" {
-        local_picks(&batch, &feed)
-    } else {
-        crate::timeline_model::select_progress(&model, &material(&feed, &batch)).await?
-    };
-    picks.truncate(remaining);
-    if picks.is_empty() {
-        return Ok(());
+    let mut picks = local_picks(&batch, &feed);
+    picks.truncate(LIMIT);
+    let slots = LIMIT - picks.len();
+    let model = model.trim();
+    if slots > 0 && batch.len() > picks.len() && !model.is_empty() && model != "local" {
+        match select(model, &material(&feed, &batch, &picks, slots)).await {
+            Ok(extra) => picks.extend(extra.into_iter().take(slots)),
+            Err(_) => {
+                crate::logging::warn("Timeline selector unavailable; retaining local results")
+            }
+        }
     }
-    let file = path(&session)?;
-    if tokio::task::spawn_blocking(move || commit(&file, &feed.current, batch, picks)).await?? {
-        crate::timeline_reports::schedule(&session);
-    }
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        commit(&file, &feed.current, batch, picks)
+    })
+    .await?
 }
 
 pub(crate) fn schedule(session: &Session, start: Option<usize>) {
@@ -412,6 +431,45 @@ mod tests {
     use crate::message::{Message, StreamEvent, ToolDefinition};
     use crate::provider::Provider;
     use std::sync::Arc;
+    #[test]
+    fn report_model_does_not_enable_progress_requests() -> Result<()> {
+        let original: crate::config::Config = toml::from_str("[timeline]\nreport_model='report'")?;
+        assert_eq!(original.timeline.report_model.as_deref(), Some("report"));
+        assert!(original.timeline.progress_model.is_none());
+        let opted_in: crate::config::Config =
+            toml::from_str("[timeline]\nreport_model='report'\nprogress_model='selector'")?;
+        assert_eq!(
+            opted_in.timeline.progress_model.as_deref(),
+            Some("selector")
+        );
+        assert_eq!(opted_in.timeline.report_model.as_deref(), Some("report"));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn objective_switch_during_inference_does_not_consume_sources() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("feed.json");
+        update(&file, &Input::default(), None)?;
+        let batch = passages(&[message("m", "这是一段公开观察。", 10)], "");
+        assert!(
+            !recover_at(file.clone(), "test", batch, async |_, _| {
+                update(
+                    &file,
+                    &Input {
+                        objective: Some("next".into()),
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+                Ok(vec![(0, "discovery".to_owned())])
+            })
+            .await?
+        );
+        let state = read_stored(&file)?;
+        assert_eq!(state.feed.current, "next");
+        assert!(state.reviewed.is_empty() && state.feed.nodes.is_empty());
+        Ok(())
+    }
     struct PublicReply;
     #[async_trait::async_trait]
     impl Provider for PublicReply {
@@ -508,7 +566,7 @@ mod tests {
         );
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].text, "已复现构建失败。未部署。");
-        let input = material(&Feed::default(), &batch);
+        let input = material(&Feed::default(), &batch, &[], 5);
         assert!(!input.contains("内部摘要") && !input.contains("工具私有内容"));
         assert_eq!(local_kind(&batch[0].text), Some("verification"));
         assert_eq!(local_kind("我会继续等待构建。"), None);
@@ -532,6 +590,11 @@ mod tests {
         assert_eq!(before.nodes[0].title, "首轮测试失败。");
         recover(id.into(), passages(&messages, "")).await?;
         assert_eq!(load(id)?.revision, before.revision);
+        messages.push(message("later", "第二轮测试失败。", 30));
+        recover(id.into(), passages(&messages, "")).await?;
+        let after = load(id)?;
+        assert_eq!(after.nodes.len(), 6);
+        assert_eq!(after.nodes.last().unwrap().title, "第二轮测试失败。");
         Ok(())
     }
     #[tokio::test]
@@ -547,6 +610,74 @@ mod tests {
         for _ in 0..2 {
             recover(id.into(), passages(&messages, "")).await?;
             assert_eq!(load(id)?.nodes.len(), 1);
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn concurrent_empty_selections_survive_reload_and_only_new_sources_are_sent() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("feed.json");
+        let calls = std::cell::Cell::new(0);
+        let select = async |_: &str, input: &str| -> Result<Vec<(usize, String)>> {
+            calls.set(calls.get() + 1);
+            let data: serde_json::Value = serde_json::from_str(input)?;
+            assert_eq!(data["public"].as_array().unwrap().len(), 1);
+            if calls.get() == 2 {
+                assert!(input.contains("第二段"));
+            }
+            tokio::task::yield_now().await;
+            Ok(vec![])
+        };
+        let mut messages = vec![message("a", "第一段公开描述。", 10)];
+        let run = || recover_at(file.clone(), "test", passages(&messages, ""), &select);
+        let (a, b) = tokio::join!(run(), run());
+        assert!(!a? && !b?);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(read(&file)?.revision, 0);
+        update(&file, &Input::default(), None)?;
+        let saved = std::fs::read(&file)?;
+        assert!(!run().await?);
+        assert_eq!(saved, std::fs::read(&file)?);
+        messages.push(message("b", "第二段公开描述。", 20));
+        recover_at(file, "test", passages(&messages, ""), &select).await?;
+        assert_eq!(calls.get(), 2);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn auxiliary_selection_cannot_displace_local_failure_or_exceed_quota() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let messages = [
+            message("a", "测试失败，已复现。", 1),
+            message("b", "复测通过，结果符合预期。", 2),
+            message("c", "第一次额外观察。", 3),
+            message("d", "第二次额外观察。", 4),
+            message("e", "第三次额外观察。", 5),
+            message("f", "第四次额外观察。", 6),
+        ];
+        for fail in [true, false] {
+            let path = dir.path().join(format!("{fail}.json"));
+            let choose = async |_: &str, input: &str| -> Result<Vec<(usize, String)>> {
+                let data: serde_json::Value = serde_json::from_str(input)?;
+                assert_eq!(data["remaining"], 3);
+                assert_eq!(data["existing"].as_array().unwrap().len(), 2);
+                assert_eq!(data["public"][0]["index"], 2);
+                if fail {
+                    anyhow::bail!("offline");
+                }
+                Ok((2..6).map(|i| (i, "discovery".into())).collect())
+            };
+            assert!(recover_at(path.clone(), "test", passages(&messages, ""), choose).await?);
+            let feed = read(&path)?;
+            assert_eq!(feed.nodes.len(), if fail { 2 } else { 5 });
+            assert!(feed.nodes[0].title.starts_with("测试失败"));
+            assert!(feed.nodes[1].title.starts_with("复测通过"));
+            assert!(
+                !recover_at(path, "test", passages(&messages, ""), async |_, _| panic!(
+                    "replay invoked selector"
+                ))
+                .await?
+            );
         }
         Ok(())
     }

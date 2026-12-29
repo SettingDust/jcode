@@ -799,19 +799,33 @@ fn path(session: &str) -> Result<PathBuf> {
         .join("timeline")
         .join(format!("{:x}.json", Sha256::digest(session.as_bytes()))))
 }
-fn read(p: &Path) -> Result<Feed> {
+// Keep selection receipts private to storage, outside the client projection.
+#[derive(Default, Serialize, Deserialize)]
+struct StoredFeed {
+    #[serde(flatten)]
+    feed: Feed,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    reviewed: std::collections::BTreeSet<String>,
+}
+fn read_stored(p: &Path) -> Result<StoredFeed> {
     if p.try_exists()? {
-        let mut feed: Feed = storage::read_json(p)?;
-        if feed.format_version == 0 {
-            feed.merge_legacy_plans();
+        let mut stored: StoredFeed = storage::read_json(p)?;
+        if stored.feed.format_version == 0 {
+            stored.feed.merge_legacy_plans();
         }
-        Ok(feed)
+        Ok(stored)
     } else {
-        Ok(Feed {
-            format_version: 1,
+        Ok(StoredFeed {
+            feed: Feed {
+                format_version: 1,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
+}
+fn read(p: &Path) -> Result<Feed> {
+    Ok(read_stored(p)?.feed)
 }
 pub fn load(session: &str) -> Result<Feed> {
     let mut feed = read(&path(session)?)?;
@@ -1166,9 +1180,9 @@ pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem
     read(&path(session)?)?.apply(input, Some((plan, items)))
 }
 fn update(p: &Path, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Result<()> {
-    mutate(p, |feed| feed.apply(input, plan)).map(|_| ())
+    mutate_stored(p, |stored| stored.feed.apply(input, plan)).map(|_| ())
 }
-fn mutate(p: &Path, apply: impl FnOnce(&mut Feed) -> Result<()>) -> Result<bool> {
+fn mutate_stored(p: &Path, apply: impl FnOnce(&mut StoredFeed) -> Result<()>) -> Result<bool> {
     storage::ensure_dir(p.parent().unwrap())?;
     let guard = File::options()
         .read(true)
@@ -1177,13 +1191,15 @@ fn mutate(p: &Path, apply: impl FnOnce(&mut Feed) -> Result<()>) -> Result<bool>
         .truncate(false)
         .open(p.with_extension("lock"))?;
     guard.lock()?;
-    let mut feed = read(p)?;
-    let old = feed.revision;
-    apply(&mut feed)?;
-    if feed.revision != old {
-        storage::write_json_secret(p, &feed)?
+    let mut stored = read_stored(p)?;
+    let old = stored.feed.revision;
+    let reviewed = stored.reviewed.len();
+    apply(&mut stored)?;
+    let changed = stored.feed.revision != old;
+    if changed || reviewed != stored.reviewed.len() {
+        storage::write_json_secret(p, &stored)?;
     }
-    Ok(feed.revision != old)
+    Ok(changed)
 }
 // Mirrored worker saves bypass the agent tool. Read under the writer lock
 // so a delayed notification cannot undo a later save.

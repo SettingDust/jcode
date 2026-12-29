@@ -288,7 +288,7 @@ impl State {
 }
 
 // Lock a stable sibling because the JSON file is atomically replaced on save.
-async fn acquire(path: &Path) -> Result<File> {
+pub(crate) async fn acquire(path: &Path) -> Result<File> {
     let lock = path.with_extension("lock");
     let file = tokio::task::spawn_blocking(move || -> Result<File> {
         storage::ensure_dir(lock.parent().unwrap())?;
