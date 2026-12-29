@@ -88,7 +88,9 @@ function harness(zoom = 1, activePanel = null) {
     function render() {
       nodes.clear();
       strings.clear();
-      visit(view.render(cx));
+      const root = view.render(cx);
+      visit(root);
+      if (nodes.has('motion-stack')) assert.equal(root, nodes.get('motion-stack'), 'no transparent outer frame');
       if (nodes.has('motion-stack')) assert.equal(nodes.get('motion-stack').style.width, 224);
     }
     render();
@@ -185,15 +187,17 @@ test('grip fades and clipped body height follow hover and fold direction', async
   checkTransition(expanded, 'height', 180);
 });
 
-test('drag release snaps both axes from window pixels to logical offsets', async () => {
+test('snap moves the native frame without transparent margins', async () => {
   for (const zoom of [1, 2]) {
-    const { stack } = await harness(zoom).start();
-    stack.drag({ x: 24 * zoom, y: 6 * zoom, width: 240 * zoom, height: 200 * zoom });
-    const style = stack.style('motion-stack');
-    assert.equal(style.left, -14);
-    assert.equal(style.top, 4);
-    checkTransition(style, 'left', 160);
-    checkTransition(style, 'top', 160);
+    const app = harness(zoom);
+    const { host, stack } = await app.start();
+    stack.drag({ x: 24 * zoom, y: 6 * zoom, width: 224 * zoom, height: 200 * zoom });
+    await host.tick();
+    const [frame] = app.windows.values();
+    assert.equal(frame.at.x, 10 * zoom);
+    assert.equal(frame.at.y, 10 * zoom);
+    await host.tick();
+    assert.ok(app.windows.has(frame.id));
   }
 });
 
@@ -208,10 +212,6 @@ for (const zoom of [1, 2]) {
       const app = harness(zoom);
       const { host, stack } = await app.start();
       stack.drag({ x: x * zoom, y: y * zoom, width: 224 * zoom, height: 200 * zoom });
-      const released = stack.style('motion-stack');
-      assert.equal(released.left, dx);
-      assert.equal(released.top, dy);
-
       app.disconnect();
       await host.tick();
       assert.equal(app.windows.size, 0);
@@ -219,13 +219,9 @@ for (const zoom of [1, 2]) {
       await host.tick();
       assert.equal(app.windows.size, 1);
       const [options] = app.windows.values();
-      const restored = await app.mount(options);
-      const motion = restored.style('motion-stack');
-      // The window includes 28 logical pixels of transparent padding on each side.
-      for (const [axis, offset, visible] of [['x', 'left', x + dx], ['y', 'top', y + dy]]) {
-        assert.equal(options.at[axis], Math.max(0, visible - 28) * zoom, axis);
-        assert.equal(motion[offset], Math.min(0, visible - 28), offset);
-      }
+      await app.mount(options);
+      assert.equal(options.at.x, (x + dx) * zoom);
+      assert.equal(options.at.y, (y + dy) * zoom);
     });
   }
 }
@@ -368,8 +364,8 @@ for (const zoom of [1, 2]) {
       assert.equal(app.windows.size, 2);
       assert.ok(app.windows.has(pinned.id));
       const current = [...app.windows.values()].find(w => !w.props.card);
-      assert.equal(current.at.x / zoom + 28, right - width);
-      assert.equal(current.at.y / zoom + 28, 120);
+      assert.equal(current.at.x / zoom, right - width);
+      assert.equal(current.at.y / zoom, 120);
       await host.tick();
       assert.ok(app.windows.has(current.id));
     }

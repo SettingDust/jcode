@@ -12,13 +12,11 @@ const cardWidth = 224;
 const positionKey = key => 'jcode.cardPosition.'+key;
 const ownerKey = key => 'jcode.cardWindow.'+key;
 const snapRange = 28;
-const clampSnap = n => Math.max(-snapRange,Math.min(snapRange,n));
 const motion = (duration, easing='ease-out') => ({duration,easing});
 const fade = (id, visible, policy, child) => div().id('fade-'+id).opacity(visible ? 1 : 0)
   .transition('opacity',policy).child(child);
 
-// Native overlay dragging tracks the pointer. Only the small residual displacement
-// to a nearby edge is animated, in logical pixels, once the button is released.
+// Snap the native frame on release so its hit area stays flush with the cards.
 function snapDistance(start, size, edges) {
   let nearest = 0;
   for (const d of edges) {
@@ -30,7 +28,6 @@ function snapDistance(start, size, edges) {
 
 export default class Workers extends View {
   init(_, cx) {
-    this.snap = {x:0,y:0};
     this.scroll = ScrollHandle.new();
     this.more = false;
     if (checking()) return;
@@ -43,13 +40,12 @@ export default class Workers extends View {
     }
     this.single = props().card;
     this.key = this.single || 'stack';
-    this.snap = props().offset ?? this.snap;
     const id = props().overlay;
     // Hot reload recreates the host, but previously opened overlays can survive it.
     this.refresh(cx);
     cx.timer.every(300, cx => {
       const owner = shared(ownerKey(this.key));
-      if (!props().offset || (owner && owner !== id)) return closeOverlay(id);
+      if (!props().tightFrame || (owner && owner !== id)) return closeOverlay(id);
       this.refresh(cx);
     });
   }
@@ -74,7 +70,7 @@ export default class Workers extends View {
       const pinnedOffset = pins.slice(0,pins.indexOf(key)).reduce((y,k) => y + ({agents:140,changes:162,commits:184,context:82}[k] ?? 0),0);
       const y = pinned ? Math.max(40,(height-570)/2)+pinnedOffset : Math.max(40,(height-490)/2);
       // A keyed native window restores the unsnapped outer frame and ignores `at`.
-      // Persist the visible top left instead, in logical units without the animation gutter.
+      // Persist the visible top left instead, in logical units.
       const saved = shared(positionKey(key));
       const place = (value, limit, size) => Math.max(0,Math.min(value,limit-size-10));
       const left = place(saved?.x ?? x,width-sidebar,cardWidth);
@@ -82,19 +78,17 @@ export default class Workers extends View {
       const live = this.windows.get(key);
       if (live) {
         // A drag already moved the native frame. Reopen only for a layout correction.
-        if (saved && (live.savedX !== saved.x || live.savedY !== saved.y)) {
-          live.left = live.savedX = saved.x;
-          live.top = live.savedY = saved.y;
+        if (saved && live.drag !== saved.drag) {
+          live.drag = saved.drag;
+          live.left = saved.dropX;
+          live.top = saved.dropY;
         }
         if (live.left === left && live.top === top && live.zoom === zoom) continue;
         closeOverlay(live.id);
       }
-      const frameX = Math.max(0,left-snapRange);
-      const frameY = Math.max(0,top-snapRange);
-      const offset = {x:left-frameX-snapRange,y:top-frameY-snapRange};
       const id = openOverlay({mod:'jcode-float',kind:'window',frame:'none',
-        at:{x:frameX*zoom,y:frameY*zoom},props:{card:pinned ? key : null,offset}});
-      this.windows.set(key,{id,left,top,zoom,savedX:saved?.x,savedY:saved?.y});
+        at:{x:left*zoom,y:top*zoom},props:{card:pinned ? key : null,tightFrame:true}});
+      this.windows.set(key,{id,left,top,zoom,drag:saved?.drag});
       setShared(ownerKey(key),id);
     }
   }
@@ -188,10 +182,8 @@ export default class Workers extends View {
     const showWorkers = workers.length > 0 || data.workers || this.single==='agents';
     const showCommits = commits.length > 0 || data.unpushed != null;
     const stack = v_flex().id('motion-stack').relative().w(cardWidth).gap(4).text_size(12).text_color(t.foreground)
-      .left(this.snap.x).top(this.snap.y)
-      .transition('left',motion(160)).transition('top',motion(160))
       .on_mouse_down('left',e=>{ this.press = e.position; })
-      .on_window_mouse_up('left',(e,cx)=>{
+      .on_window_mouse_up('left',e=>{
         const down = this.press;
         this.press = null;
         if (!down || !e.bounds || Math.hypot(e.position.x-down.x,e.position.y-down.y)<3) return;
@@ -204,15 +196,10 @@ export default class Workers extends View {
         const b = e.bounds;
         const dx = snapDistance(b.x/zoom,b.width/zoom,edges);
         const dy = snapDistance(b.y/zoom,b.height/zoom,[10,view.height/zoom-10]);
-        const x = clampSnap(this.snap.x+dx);
-        const y = clampSnap(this.snap.y+dy);
+        const dropX = b.x/zoom, dropY = b.y/zoom;
         setShared(positionKey(this.key),{
-          x:b.x/zoom+x-this.snap.x, y:b.y/zoom+y-this.snap.y, height:b.height/zoom,
+          drag:Date.now(), dropX, dropY, x:dropX+dx, y:dropY+dy, height:b.height/zoom,
         });
-        if (dx || dy) {
-          this.snap = {x,y};
-          cx.notify();
-        }
       });
     const card = key => v_flex().w_full().flex_none().rounded(10).bg(t.surface).border_1().border_color(this.hover===key ? t.ansi4 : t.border);
     const text = (s, color=t.foreground, size=12) => div().text_size(size).text_color(color).child(String(s));
@@ -343,7 +330,6 @@ export default class Workers extends View {
       stack.child(card('context').child(heading('context','上下文',stats,open))
         .child(click(v_flex().px(13).child(bar).child(footer),'open-context',open)));
     }
-    // Herdr clips overlays to their measured bounds, including during relative motion.
-    return v_flex().p(snapRange).child(stack);
+    return stack;
   }
 }
