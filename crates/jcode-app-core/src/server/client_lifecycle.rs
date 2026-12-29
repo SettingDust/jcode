@@ -3562,6 +3562,7 @@ pub(super) async fn process_reserved_message_with_role(
             system_reminder,
             event_tx,
             display_role,
+            false,
         )
         .await;
     if result.is_ok() {

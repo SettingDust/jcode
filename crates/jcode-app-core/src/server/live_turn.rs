@@ -38,6 +38,7 @@ pub(super) struct LiveTurnSwarmContext {
     pub event_counter: Arc<AtomicU64>,
     pub event_tx: broadcast::Sender<SwarmEvent>,
     elapsed_review_task: Option<String>,
+    notified_dm: bool,
 }
 
 impl LiveTurnSwarmContext {
@@ -55,7 +56,13 @@ impl LiveTurnSwarmContext {
             event_counter: Arc::clone(event_counter),
             event_tx: event_tx.clone(),
             elapsed_review_task: None,
+            notified_dm: false,
         }
+    }
+
+    pub(super) fn with_notified_dm(mut self, notified: bool) -> Self {
+        self.notified_dm = notified;
+        self
     }
 
     pub(super) fn for_stall(mut self, task: &crate::bus::BackgroundTaskStalled) -> Self {
@@ -261,6 +268,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
                 &message,
                 system_reminder,
                 display_role,
+                swarm.notified_dm,
                 event_tx.clone(),
             )
             .await
@@ -494,8 +502,17 @@ mod durable_error_tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
     async fn failed_wake_error_is_durable_before_live_terminal_event() {
+        check_failed_wake(false).await;
+    }
+
+    #[tokio::test]
+    async fn notified_dm_wake_persists_without_republishing_input() {
+        check_failed_wake(true).await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    async fn check_failed_wake(notified_dm: bool) {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
         struct RestoreHome(Option<std::ffi::OsString>);
@@ -565,15 +582,20 @@ mod durable_error_tests {
         );
         assert_eq!(provider.0.load(Ordering::SeqCst), 0);
         drop(accepted);
+        let input = if notified_dm {
+            "DM from owl: done"
+        } else {
+            "wake worker"
+        };
         assert!(
             spawn_tracked_live_turn(
                 &session_id,
                 agent.clone().lock_owned().await,
-                "wake worker".into(),
+                input.into(),
+                notified_dm.then(|| "Review the direct message".to_owned()),
                 None,
                 None,
-                None,
-                swarm,
+                swarm.with_notified_dm(notified_dm),
             )
             .await
         );
@@ -593,7 +615,7 @@ mod durable_error_tests {
                         display_role,
                         ..
                     } => {
-                        assert_eq!(content, "wake worker");
+                        assert_eq!(content, input);
                         assert_eq!(display_role.as_deref(), Some("system"));
                         assert!(!stopped, "input delivery must precede terminal events");
                         wake_entries += 1;
@@ -617,7 +639,7 @@ mod durable_error_tests {
         .await
         .expect("failed live turn must terminate");
         assert!(stopped);
-        assert_eq!(wake_entries, 1);
+        assert_eq!(wake_entries, usize::from(!notified_dm));
         assert_eq!(error_message, format!("mock HTTP 400: {FAILURE}"));
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         assert_eq!(members.read().await[&session_id].status, "failed");
@@ -637,7 +659,10 @@ mod durable_error_tests {
             .position(|message| message.role == "error")
             .unwrap();
         assert_eq!(history[failure].content, error_message);
-        assert_eq!(history[failure - 1].content, "wake worker");
+        assert_eq!(
+            history[..failure].iter().filter(|row| row.content == input).count(),
+            1
+        );
         assert_eq!(
             history
                 .iter()

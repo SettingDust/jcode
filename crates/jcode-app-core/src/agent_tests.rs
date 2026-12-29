@@ -770,6 +770,47 @@ async fn jarvis_voice_provenance_survives_history_without_marking_typed_lookalik
 }
 
 #[tokio::test]
+async fn notified_dm_reaches_history_without_repeating_the_live_notification() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = Agent::new(provider, registry);
+    let start = agent.session.messages.len();
+    for (source, content) in [
+        (SoftInterruptSource::NotifiedDm, "private message"),
+        (SoftInterruptSource::User, "follow up"),
+        // A second identical DM after user input is still a distinct model input.
+        (SoftInterruptSource::NotifiedDm, "private message"),
+        (SoftInterruptSource::System, "system notice"),
+    ] {
+        agent.queue_soft_interrupt(content.into(), vec![], false, source);
+    }
+    let injected = agent.inject_soft_interrupts();
+    let history = &agent.session.messages[start..];
+    assert_eq!(history.len(), 4);
+    assert_eq!(
+        history[0].display_role,
+        Some(crate::session::StoredDisplayRole::System)
+    );
+    for index in [0, 2] {
+        assert!(matches!(
+            &history[index].content[0],
+            ContentBlock::Text { text, .. } if text == "private message"
+        ));
+    }
+
+    let events = Agent::build_soft_interrupt_events(injected, "C", Some(2));
+    assert_eq!(events.len(), 2);
+    for (event, expected, skipped) in [
+        (&events[0], "follow up", Some(2)),
+        (&events[1], "system notice", None),
+    ] {
+        assert!(matches!(event, ServerEvent::SoftInterruptInjected { content, tools_skipped, .. }
+            if content == expected && *tools_skipped == skipped));
+    }
+}
+
+#[tokio::test]
 async fn adjacent_notifications_each_emit_a_delivery_event() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;

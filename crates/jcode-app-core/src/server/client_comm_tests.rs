@@ -371,7 +371,7 @@ async fn comm_message_with_wake_queues_soft_interrupt_for_busy_connected_session
     assert_eq!(pending[0].content, "DM from falcon: hello now");
     assert_eq!(
         pending[0].source,
-        jcode_agent_runtime::SoftInterruptSource::System
+        jcode_agent_runtime::SoftInterruptSource::NotifiedDm
     );
 }
 
@@ -481,6 +481,20 @@ async fn comm_list_includes_member_status_and_detail() {
 
 #[tokio::test]
 async fn comm_message_accepts_friendly_name_dm_target() {
+    check_friendly_dm(CommDeliveryMode::Notify, true).await;
+}
+
+#[tokio::test]
+async fn comm_message_notified_dm_queues_model_input() {
+    check_friendly_dm(CommDeliveryMode::Interrupt, true).await;
+    }
+
+    #[tokio::test]
+    async fn comm_message_notified_dm_falls_back_when_receiver_closed() {
+        check_friendly_dm(CommDeliveryMode::Interrupt, false).await;
+}
+
+async fn check_friendly_dm(mode: CommDeliveryMode, connected: bool) {
     let sender = test_agent().await;
     let target = test_agent().await;
 
@@ -498,6 +512,9 @@ async fn comm_message_accepts_friendly_name_dm_target() {
 
     let (sender_event_tx, _sender_event_rx) = mpsc::unbounded_channel();
     let (target_event_tx, mut target_event_rx) = mpsc::unbounded_channel();
+    if !connected {
+        target_event_rx.close();
+    }
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let swarm_members = Arc::new(RwLock::new(HashMap::from([
@@ -569,7 +586,7 @@ async fn comm_message_accepts_friendly_name_dm_target() {
         "hello bear".to_string(),
         Some("bear".to_string()),
         None,
-        Some(CommDeliveryMode::Notify),
+        Some(mode),
         None,
         None,
         None,
@@ -587,6 +604,14 @@ async fn comm_message_accepts_friendly_name_dm_target() {
     )
     .await;
 
+    if !connected {
+        assert!(target_event_rx.recv().await.is_none());
+        let queue = target.lock().await.soft_interrupt_queue();
+        let pending = queue.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].source, jcode_agent_runtime::SoftInterruptSource::System);
+        return;
+    }
     match target_event_rx.recv().await.expect("target notification") {
         ServerEvent::Notification {
             from_session,
@@ -607,7 +632,20 @@ async fn comm_message_accepts_friendly_name_dm_target() {
         }
         other => panic!("unexpected event: {:?}", other),
     }
-
+    let queue = target.lock().await.soft_interrupt_queue();
+    {
+        let pending = queue.lock().unwrap();
+        if matches!(mode, CommDeliveryMode::Interrupt) {
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].content, "DM from falcon: hello bear");
+            assert_eq!(
+                pending[0].source,
+                jcode_agent_runtime::SoftInterruptSource::NotifiedDm
+            );
+        } else {
+            assert!(pending.is_empty());
+        }
+    }
     match client_event_rx.recv().await.expect("done event") {
         ServerEvent::Done { id } => assert_eq!(id, 1),
         other => panic!("unexpected client event: {:?}", other),

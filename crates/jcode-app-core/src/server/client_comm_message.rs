@@ -395,7 +395,7 @@ pub(super) async fn handle_comm_message(
                 };
                 let delivery_mode = resolve_comm_delivery_mode(scope, delivery, wake);
                 let notification_msg = format!("{} from {}: {}", scope_label, from_label, message);
-                let _ = fanout_session_event(
+                let notified = fanout_session_event(
                     swarm_members,
                     session_id,
                     ServerEvent::Notification {
@@ -411,6 +411,13 @@ pub(super) async fn handle_comm_message(
                 )
                 .await;
 
+                // The notification owns the live card only if a client was reached.
+                let notified_dm = scope == "dm" && notified > 0;
+                let source = if notified_dm {
+                    SoftInterruptSource::NotifiedDm
+                } else {
+                    SoftInterruptSource::System
+                };
                 let sender_name = friendly_name
                     .clone()
                     .unwrap_or_else(|| from_session.clone());
@@ -441,7 +448,7 @@ pub(super) async fn handle_comm_message(
                             session_id,
                             notification_msg.clone(),
                             false,
-                            SoftInterruptSource::System,
+                            source,
                             soft_interrupt_queues,
                             sessions,
                         )
@@ -488,7 +495,8 @@ pub(super) async fn handle_comm_message(
                                 event_history,
                                 event_counter,
                                 swarm_event_tx,
-                            ),
+                            )
+                            .with_notified_dm(notified_dm),
                         )
                         .await;
 
@@ -497,7 +505,7 @@ pub(super) async fn handle_comm_message(
                                 session_id,
                                 notification_msg.clone(),
                                 false,
-                                SoftInterruptSource::System,
+                                source,
                                 soft_interrupt_queues,
                                 sessions,
                             )

@@ -405,9 +405,9 @@ pub(super) async fn process_reserved_locked_message_with_server_failover(
     super::runtime_ssh_loops::run_reserved_followups(agent, lease, result, event_tx).await
 }
 
-/// A server wake has no local user echo. Persist it as a context entry and
-/// publish its delivery before streaming, including when receipt notifications
-/// were disabled. Failover retries reuse that entry rather than publishing it
+/// Persist every wake, including already-notified DMs.
+/// Publish the input only if it still needs a live card.
+/// Failover retries reuse that entry rather than publishing it
 /// again.
 pub(super) async fn process_reserved_locked_context_with_server_failover(
     agent: &mut Agent,
@@ -415,6 +415,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
     content: &str,
     system_reminder: Option<String>,
     display_role: crate::session::StoredDisplayRole,
+    notified_dm: bool,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
@@ -427,6 +428,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             system_reminder,
             event_tx.clone(),
             Some(display_role),
+            notified_dm,
         )
         .await;
     if result.is_ok() {

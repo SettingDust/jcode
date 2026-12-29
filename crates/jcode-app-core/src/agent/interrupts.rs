@@ -79,7 +79,9 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
     match source {
         SoftInterruptSource::User => None,
         SoftInterruptSource::JarvisUser => Some(StoredDisplayRole::JarvisUser),
-        SoftInterruptSource::System => Some(StoredDisplayRole::System),
+        SoftInterruptSource::System | SoftInterruptSource::NotifiedDm => {
+            Some(StoredDisplayRole::System)
+        }
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
     }
@@ -730,6 +732,7 @@ impl Agent {
         ));
         injected
             .into_iter()
+            .filter(|interrupt| interrupt.source != SoftInterruptSource::NotifiedDm)
             .enumerate()
             .map(|(idx, interrupt)| ServerEvent::SoftInterruptInjected {
                 content: interrupt.content,

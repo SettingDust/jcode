@@ -135,6 +135,7 @@ impl Agent {
             system_reminder,
             event_tx,
             display_role,
+            false,
         )
         .await
     }
@@ -148,6 +149,7 @@ impl Agent {
         system_reminder: Option<String>,
         event_tx: mpsc::UnboundedSender<ServerEvent>,
         display_role: Option<crate::session::StoredDisplayRole>,
+        notified_dm: bool,
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
         let _runtime_activity =
@@ -218,8 +220,9 @@ impl Agent {
             display_role,
             continues_turn,
         )?;
-        // Jarvis input already has a user echo (or a turn-start pickup).
-        if !local_resume
+        // Jarvis and already-notified DMs have their own live presentation.
+        if !notified_dm
+            && !local_resume
             && (continues_turn
                 || display_role
                     .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser))
@@ -234,7 +237,9 @@ impl Agent {
         if let Some(reminder) = system_reminder {
             let reminder_start = self.session.messages.len();
             self.append_turn_system_reminder(&reminder)?;
-            self.emit_context_messages_since(reminder_start, &event_tx);
+            if !notified_dm {
+                self.emit_context_messages_since(reminder_start, &event_tx);
+            }
         }
         crate::session_metrics::record_turn(&self.session.id);
         if self.provider.name() == "serverless" {

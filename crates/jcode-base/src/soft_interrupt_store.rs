@@ -29,7 +29,8 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
         match value {
             SoftInterruptSource::User => Self::User,
             SoftInterruptSource::JarvisUser => Self::JarvisUser,
-            SoftInterruptSource::System => Self::System,
+            // A restored client may have missed the live DM notification.
+            SoftInterruptSource::System | SoftInterruptSource::NotifiedDm => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
             SoftInterruptSource::FileActivity => Self::FileActivity,
         }

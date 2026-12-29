@@ -19,6 +19,8 @@ pub enum SoftInterruptSource {
     JarvisUser,
     User,
     System,
+    /// The live client already received this DM through a separate notification.
+    NotifiedDm,
     BackgroundTask,
     /// A swarm peer changed a file this agent edited. Typed so clients can
     /// render it without the notice text carrying an identifying prefix.
