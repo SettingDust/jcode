@@ -100,6 +100,44 @@ test('Core puts review ahead of parallel work without taking over a preview or f
   assert.equal(state.previewTask,'c');assert.equal(state.task,'c');
   await click('cancel-filter');await click('clear');assert.equal(state.events,anchor);
 });
+test('picker previews another task across levels without leaking work from another goal',async()=>{
+  const {feed,state,render,click,texts}=fixture();
+  feed.objectives[0].tasks.push({id:'b',title:'检查',status:'pending'});
+  const check={...feed.nodes[2],id:'check',task_ids:['b'],title:'检查结果'};
+  feed.nodes.push({...check,id:'foreign',objective_id:'old'},check);
+  feed.projection=['foreign','check','linked'].map(id=>({id,level:id==='linked'?'overview':'detail',headline:id+' headline'}));
+  feed.todoSummary=['a','b'];
+  render();const anchor=state.events;
+  await click('taska');await click('all-tasks');await click('taskb');
+  assert.equal(state.task,'a');
+  assert.ok(texts.includes('关联 1 项工作'));
+  assert.ok(texts.some(text=>text.endsWith('check headline')));
+  await click('apply-filter');assert.equal(state.task,'b');
+  await click('clear');assert.equal(state.events,anchor);
+});
+test('old snapshots with repeated task IDs keep the first title, number and scroll target',async()=>{
+  const {feed,state,render,click,texts}=fixture();
+  feed.objectives[0].tasks.push({id:'a',title:'重复项',status:'pending'});
+  Object.assign(feed,{projection:[],todoSummary:['missing','a']});
+  render();
+  assert.ok(texts.includes('构建')&&texts.includes('01')&&!texts.includes('重复项'));
+  await click('all-tasks');assert.equal(state.tasks.index,0);
+});
+test('legacy preview skips unrelated work and replacing a filter retains the original reading position',async()=>{
+  const {feed,state,render,click}=fixture();
+  feed.objectives[0].tasks.unshift({id:'b',title:'检查',status:'pending'});
+  feed.projection=[{id:'linked',level:'overview'}];
+  feed.nodes.push({...feed.nodes[2],id:'foreign',objective_id:'old',task_ids:['b']});
+  const events=state.events,foldOverrides=new Map([['linked',true]]);
+  Object.assign(state,{selected:'linked',expanded:'linked',limit:60,level:'standard',foldOverrides});
+  render();await click('filter');
+  assert.equal(state.previewTask,'a');assert.equal(state.tasks.index,1);
+  await click('apply-filter');await click('all-tasks');await click('taskb');await click('apply-filter');
+  assert.equal(state.task,'b');await click('clear-footer');
+  assert.equal(state.events,events);assert.equal(state.foldOverrides,foldOverrides);
+  assert.equal(state.selected,'linked');assert.equal(state.expanded,'linked');
+  assert.equal(state.limit,60);assert.equal(state.level,'standard');
+});
 test('blocked work follows Core attention and empty summaries differ from legacy snapshots',async()=>{
   const {feed,state,texts,render,click}=fixture();
   feed.objectives[0].tasks=['cancelled','pending','blocked'].map((status,i)=>({id:'abc'[i],title:'任务'+i,status}));

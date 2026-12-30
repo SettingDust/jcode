@@ -86,7 +86,11 @@ pub(super) struct Browser {
 mod tests {
     use super::*;
     impl App {
-        pub(crate) fn todo_panel_samples() -> Vec<String> {
+        pub(crate) fn todo_panel_samples() -> Vec<(String, crate::tui::TimelineTasks)> {
+            let sample_view = |b: &Browser| {
+                let mut panel = None;
+                (b.render_panel(&mut panel), panel.unwrap())
+            };
             let mut b = sample();
             b.feed.objectives[0].tasks = [
                 ("a", "pending"),
@@ -102,7 +106,7 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-            let mut samples = vec![b.render()];
+            let mut samples = vec![sample_view(&b)];
             for key in [
                 KeyCode::Char('p'),
                 KeyCode::Char('z'),
@@ -113,7 +117,7 @@ mod tests {
                 assert!(b.task_panel_key(key));
                 assert_eq!(b.task, None);
                 assert_eq!(b.task_index, 2);
-                samples.push(b.render());
+                samples.push(sample_view(&b));
             }
             samples
         }
@@ -833,6 +837,25 @@ fn clock(at: i64) -> String {
         .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default()
 }
+fn task_status(t: &crate::timeline_feed::Task) -> &str {
+    match t.status.as_str() {
+        "completed" => "完成",
+        "in_progress" if !t.owner.is_empty() => t
+            .owner
+            .strip_prefix("session_")
+            .and_then(|s| s.split_once('_'))
+            .map_or(t.owner.as_str(), |(name, _)| name),
+        "in_progress" => "进行中",
+        "waiting" => "等待中",
+        "pending" => "待开始",
+        "failed" => "失败",
+        "blocked" => "受阻",
+        "needs_review" => "待确认",
+        "needs_user" => "需要你",
+        _ => &t.status,
+    }
+}
+
 fn icon(s: &str) -> &'static str {
     match s {
         "completed" => "\u{eba4}",
@@ -1336,7 +1359,11 @@ impl Browser {
         self.other_task = Some((o.id.clone(), t.id.clone()));
         true
     }
+    #[cfg(test)]
     pub(super) fn render(&self) -> String {
+        self.render_panel(&mut None)
+    }
+    pub(super) fn render_panel(&self, panel: &mut Option<crate::tui::TimelineTasks>) -> String {
         if let Some((oid, tid)) = &self.other_task {
             let mut s = String::from("◆ 其他目标任务\tEsc 返回\n");
             for o in self
@@ -1421,22 +1448,6 @@ impl Browser {
         self.other_hint(&mut s);
         let selected = self.selected();
         if !tasks.is_empty() {
-            let done = tasks.iter().filter(|t| t.status == "completed").count();
-            let heading = if goal.todo_attention() {
-                "需要确认"
-            } else {
-                "任务摘要"
-            };
-            let shortcut = match (self.focus_tasks, self.folded) {
-                (true, true) => "P 返回  Z 展开",
-                (true, false) => "P 返回  Z 折叠",
-                (false, true) => "P 全部任务  Z 展开",
-                (false, false) => "P 全部任务  Z 折叠",
-            };
-            let _ = writeln!(s, "◆ {heading}  {done}/{}\t{shortcut}", tasks.len());
-            if self.focus_tasks {
-                s.push_str("◆ 按任务筛选\tEsc 返回\n");
-            }
             let active = if self.focus_tasks {
                 Some(self.task_index)
             } else {
@@ -1461,37 +1472,32 @@ impl Browser {
                 }
                 indices
             };
-            for &i in &shown {
-                let Some(t) = tasks.get(i) else { continue };
-                let _ = write!(
-                    s,
-                    "{} {} {:02} {}",
-                    if Some(i) == active { "▸" } else { "·" },
-                    icon(&t.status),
-                    i + 1,
-                    line(&t.title)
-                );
-                if self.focus_tasks || self.expanded_tracks {
-                    let status = match t.status.as_str() {
-                        "completed" => "完成",
-                        "in_progress" if !t.owner.is_empty() => t
-                            .owner
-                            .strip_prefix("session_")
-                            .and_then(|s| s.split_once('_'))
-                            .map_or(t.owner.as_str(), |(name, _)| name),
-                        "in_progress" => "进行中",
-                        "waiting" => "等待中",
-                        "pending" => "待开始",
-                        "failed" => "失败",
-                        "blocked" => "受阻",
-                        "needs_review" => "待确认",
-                        "needs_user" => "需要你",
-                        _ => &t.status,
-                    };
-                    let _ = write!(s, "\t{status}");
-                }
-                s.push('\n');
-            }
+            let plan = crate::tui::TimelineTasks {
+                first_line: s.lines().count(),
+                done: tasks.iter().filter(|t| t.status == "completed").count(),
+                total: tasks.len(),
+                attention: goal.todo_attention(),
+                picker: self.focus_tasks,
+                folded: self.folded,
+                rows: shown
+                    .iter()
+                    .map(|&i| {
+                        let t = tasks[i];
+                        crate::tui::TimelineTaskRow {
+                            label: format!("{} {:02} {}", icon(&t.status), i + 1, line(&t.title)),
+                            status: if self.focus_tasks || self.expanded_tracks {
+                                line(task_status(t))
+                            } else {
+                                String::new()
+                            },
+                            selected: Some(i) == active,
+                            emphasized: t.status == "in_progress" || needs_confirmation(&t.status),
+                        }
+                    })
+                    .collect(),
+            };
+            let _ = write!(s, "{plan}");
+            *panel = Some(plan);
             let hidden = tasks
                 .iter()
                 .enumerate()

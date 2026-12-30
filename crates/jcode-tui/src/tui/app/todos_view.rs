@@ -573,6 +573,7 @@ impl App {
 
         let session_id = session_id.map(str::to_owned);
         let view = self.timeline.view;
+        self.timeline.task_panel = None;
         self.timeline.owners = owners;
         self.timeline.label = label;
         let mut body = self
@@ -589,7 +590,9 @@ impl App {
                     .objective()
                     .map(|goal| goal.title.clone())
                     .unwrap_or_else(|| "会话回顾".into());
-                body = self.journal.render_live(&self.timeline.browser);
+                body = self
+                    .journal
+                    .render_panel(&self.timeline.browser, &mut self.timeline.task_panel);
             }
             TimelineView::Live => {
                 if self.timeline.expanded {

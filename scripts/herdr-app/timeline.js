@@ -131,6 +131,98 @@ function activateGoal(s,id,folded=false){
 function planTasks(feed,goal){
   return (feed.projection?goal.tasks:visibleTasks(feed,goal)).filter(t=>t.status!=='cancelled');
 }
+const isPriorityTask=task=>waitingForUser(task)||isRunning(task);
+function taskPage(s,data,feed,goal){
+  const projected=Array.isArray(feed.projection);
+  const historical=!!s.goal&&s.goal!==feed.current;
+  const local=n=>n.objective_id===goal?.id;
+  const tasks=goal?.tasks?planTasks(feed,goal):(data.tasks||[]).filter(t=>t.status!=='cancelled').map((x,i)=>({...x,id:String(i),title:x.content}));
+  // Preserve first-match numbering even for repeated IDs in old snapshots.
+  const positions=new Map();
+  let done=0;
+  tasks.forEach((task,i)=>{
+    if(!positions.has(task.id))positions.set(task.id,i);
+    if(isDone(task))done++;
+  });
+  const lookup=id=>tasks[positions.get(id)];
+  const number=id=>positions.has(id)?pad(positions.get(id)+1):'';
+  const chosen=lookup(s.task);
+  const corePlan=projected&&!historical&&Array.isArray(feed.todoSummary)
+    ?feed.todoSummary.map(lookup).filter(Boolean):null;
+  return {tasks,chosen,feed,local,projected,historical,corePlan,positions,lookup,number,done};
+}
+function homeTasks(s,{tasks,chosen,feed,local,projected,corePlan}){
+  if(s.periodOpen||!tasks.length)return null;
+  if(projected){
+    if(s.taskPicker||s.node||!corePlan?.length)return null;
+    if(!chosen||corePlan.includes(chosen))return corePlan;
+    const plan=corePlan.slice();
+    plan.splice(2,1,chosen);
+    return plan;
+  }
+  if(s.allTasks)return tasks;
+  const linked=new Set(feed.nodes.filter(local).flatMap(n=>n.task_ids));
+  const visible=tasks.filter(task=>!isDone(task)||linked.has(task.id)||task===chosen);
+  const pinned=visible.filter(isPriorityTask);
+  const rest=visible.filter(task=>!isDone(task));
+  const compact=new Set(pinned.length?pinned.slice(0,3):[...rest,...visible.filter(isDone).reverse()].slice(0,3));
+  if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
+  return tasks.filter(task=>compact.has(task));
+}
+function initialPreview({tasks,chosen,corePlan,feed,local,positions}){
+  if(chosen)return chosen.id;
+  // An empty Core summary still overrides the legacy ranking.
+  if(corePlan)return corePlan[0]?.id??tasks[0].id;
+  const priority=tasks.find(isPriorityTask);
+  if(priority)return priority.id;
+  const nodes=feed.nodes;
+  for(let i=nodes.length-1;i>=0;i--){
+    const node=nodes[i];
+    if(!local(node)||!relevant(node))continue;
+    const id=node.task_ids.find(id=>positions.has(id));
+    if(id)return id;
+  }
+  return tasks[0].id;
+}
+function taskPreview({feed,lookup,local},id,work,mixed){
+  const target=lookup(id);
+  // A new preview can be outside the active task filter.
+  const byId=mixed?work:new Map(feed.nodes.map(n=>[n.id,n]));
+  const related=target?feed.projection.map(e=>byId.get(e.id)).filter(n=>n&&local(n)&&n.task_ids.includes(id)):[];
+  return {target,count:related.length,node:related.find(relevant)||related[0]};
+}
+function taskControls(s,view){
+  const fold=()=>s.folded=!s.folded;
+  const toggleAll=()=>{s.allTasks=!s.allTasks;s.folded=false;s.tasks=ScrollHandle.new();};
+  const preview=id=>s.previewTask=id;
+  const picker=()=>{
+    s.goalsOpen=false;s.taskPicker=!s.taskPicker;
+    if(!s.taskPicker)return;
+    preview(initialPreview(view));
+    s.tasks=ScrollHandle.new();
+    s.tasks.scroll_to_item(view.positions.get(s.previewTask)??-1);
+  };
+  const resetHistory=()=>{s.events=ScrollHandle.new();s.frozen=null;s.limit=30;s.hovered=null;};
+  const focus=id=>{
+    s.taskPicker=false;
+    if(!s.task)s.returnTo={events:s.events,limit:s.limit,selected:s.selected,expanded:s.expanded,
+      level:s.level,foldOverrides:s.foldOverrides,brief:s.brief};
+    s.brief=s.foldOverrides=null;
+    s.task=id;s.events=ScrollHandle.new();s.limit=30;s.hovered=s.selected=s.expanded=null;
+  };
+  const clear=()=>{
+    s.taskPicker=false;s.brief=s.task=null;
+    if(s.returnTo)Object.assign(s,s.returnTo);
+    else resetHistory();
+    s.returnTo=null;
+  };
+  const now=()=>{s.taskPicker=false;s.brief=s.returnTo=null;resetHistory();};
+  const followTag=id=>{
+    s.allTasks=true;s.folded=false;focus(id);
+    s.tasks.scroll_to_item(view.positions.get(id)??-1);
+  };
+  return {picker,focus,clear,now,fold,toggleAll,preview,followTag};
+}
 export function prepareTimeline(s,feed,cx){
   s.level??='overview';
   if(feed&&feed.revision<s.lastRevision){
@@ -214,19 +306,19 @@ export function timeline(panel, data, t, cx,close) {
 
   const feed=(s.periodOpen||s.frozen!=null)&&s.readingFeed?{...s.readingFeed,thread:live.thread}:live;
   const goal = feed.objectives.find(o=>o.id===(s.goal || feed.current));
-  const tasks=goal?.tasks?planTasks(feed,goal):(data.tasks||[]).filter(t=>t.status!=='cancelled').map((x,i)=>({...x,id:String(i),title:x.content}));
-  if (!tasks.some(x=>x.id===s.task)) s.task=null;
+  const taskView=taskPage(s,data,feed,goal);
+  const {tasks,chosen,number,done,projected,historical,local}=taskView;
+  if(!chosen)s.task=null;
   if(data.timeline)catchUp(s,live);
   const nodes=visibleNodes(feed,goal?.id,s.task);
   const mixed=!s.goal&&!s.task;
-  const projected=Array.isArray(feed.projection);
+
   const levels=['overview','standard','detail'];
   const level=s.level??'overview';
-  const local=n=>n.objective_id===goal?.id;
+
   const others=mixed&&!projected?feed.nodes.filter(n=>!local(n)&&(relevant(n)||n.kind==='delegation')).reverse():[];
-  const historical=!!s.goal&&s.goal!==feed.current;
+
   const state=goal?.status;
-  const chosen=tasks.find(x=>x.id===s.task);
   const accent=t.accent??t.ansi4, muted=t.muted;
   const label = (text,color=t.foreground)=>div().text_color(color).child(text);
   const row = ()=>h_flex().gap(6).items_center().flex_none();
@@ -288,7 +380,6 @@ export function timeline(panel, data, t, cx,close) {
     if(quote){s.quoteDraft=s.drafts.get(id);s.quoteScroll=ScrollHandle.new();}
     else submit(id,'open','',cx);
   };
-  const resetHistory=()=>{s.events=ScrollHandle.new();s.frozen=null;s.limit=30;s.hovered=null;};
   const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);};
   const submit=(node,action,text,cx)=>{
     const id=panel.id;
@@ -309,7 +400,6 @@ export function timeline(panel, data, t, cx,close) {
     });
   };
   const one=(text,color)=>label(text,color).flex_1().min_w(0).truncate();
-  const number=id=>{const i=tasks.findIndex(task=>task.id===id);return i<0?'':pad(i+1);};
   const small=(text,color=muted)=>label(text,color).text_size(11);
   // Put the full verdict before a long identifier in single-line rows.
   // The tooltip, proof and quoted source retain the original wording.
@@ -332,7 +422,6 @@ export function timeline(panel, data, t, cx,close) {
     s.journal=ScrollHandle.new();
   };
   const title=goal?.title||data.title||'当前目标';
-  const done=tasks.filter(isDone).length;
   const reportButton=()=>button('reports','时段摘要 ›',()=>{
     s.periodOpen=true;s.journal=ScrollHandle.new();
     const selectedWork=records.find(n=>n.id===s.selected);
@@ -351,27 +440,7 @@ export function timeline(panel, data, t, cx,close) {
   const draft=selected&&s.drafts?.get(s.node);
   const composing=!!draft&&s.quoteDraft===draft;
   const back=()=>{s.node=null;s.quickQuote=false;s.notice='';s.quoteDraft=s.quoteScroll=null;};
-  const focus=id=>{
-    s.taskPicker=false;
-    if(!s.task)s.returnTo={events:s.events,limit:s.limit,selected:s.selected,expanded:s.expanded,
-      level:s.level,foldOverrides:s.foldOverrides,brief:s.brief};
-    s.brief=s.foldOverrides=null;
-    s.task=id;s.events=ScrollHandle.new();s.limit=30;s.hovered=s.selected=s.expanded=null;
-  };
-  const clear=()=>{s.taskPicker=false;s.brief=null;s.task=null;if(s.returnTo)Object.assign(s,s.returnTo);else resetHistory();s.returnTo=null;};
-  const now=()=>{s.taskPicker=false;s.brief=s.returnTo=null;resetHistory();};
-  const corePlan=projected&&!historical&&Array.isArray(feed.todoSummary)
-    ?feed.todoSummary.map(id=>tasks.find(task=>task.id===id)).filter(Boolean):null;
-  const picker=()=>{
-    s.goalsOpen=false;s.taskPicker=!s.taskPicker;
-    if(s.taskPicker){
-      s.tasks=ScrollHandle.new();
-      s.previewTask=chosen?.id??(corePlan?corePlan[0]?.id??tasks[0]?.id:
-        tasks.find(x=>waitingForUser(x)||isRunning(x))?.id||
-        feed.nodes.findLast(n=>local(n)&&relevant(n)&&n.task_ids.some(id=>number(id)))?.task_ids.find(id=>number(id))||tasks[0]?.id);
-      s.tasks.scroll_to_item(Math.max(0,tasks.findIndex(x=>x.id===s.previewTask)));
-    }
-  };
+  const {picker,focus,clear,now,fold,toggleAll,preview:previewTask,followTag}=taskControls(s,taskView);
   const header=row().h(projected?38:33);
   if(projected&&!s.periodOpen&&(!s.node||s.quickQuote)){
     header.child(click(one((feed.label||'Timeline')+'    /    目标 ⌄',muted).py(4),'goals',()=>s.goalsOpen=!s.goalsOpen));
@@ -419,29 +488,15 @@ export function timeline(panel, data, t, cx,close) {
     return root.child(sheet.child(body));
   };
   // Keep the plan independent of the filtered or paginated event list.
-  const summary=!s.taskPicker&&!s.node&&corePlan;
-  if((!projected||summary?.length)&&tasks.length&&!s.periodOpen){
-    let plan;
-    if(projected){
-      plan=summary.slice();
-      if(chosen&&!plan.includes(chosen))plan.splice(2,1,chosen);
-    }else{
-      const linked=new Set(feed.nodes.filter(local).flatMap(n=>n.task_ids));
-      const visible=tasks.filter(task=>!isDone(task)||linked.has(task.id)||task===chosen);
-      const pinned=visible.filter(task=>waitingForUser(task)||isRunning(task));
-      const rest=visible.filter(task=>!isDone(task));
-      const compact=new Set(pinned.length?pinned.slice(0,3):[...rest,...visible.filter(isDone).reverse()].slice(0,3));
-      if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
-      plan=s.allTasks?tasks:tasks.filter(task=>compact.has(task));
-    }
+  const plan=homeTasks(s,taskView);
+  if(plan){
     const confirm=projected&&typeof feed.todoAttention==='boolean'?feed.todoAttention:
       tasks.some(waitingForUser)||waitingForUser(goal);
-    const fold=()=>s.folded=!s.folded;
     const heading=confirm?'需要确认':'任务摘要';
     const bar=projected?row().h(24).child(click(label(heading+(s.folded?'  ⌄':'  ⌃'),
       confirm?t.ansi3:s.hot==='fold'?t.foreground:muted).text_size(12).py(3),'fold',fold,false)):
       row().h(34).child(button('fold','Todo',fold).px(0).text_color(t.foreground).font_semibold().text_size(13));
-    if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',()=>{s.allTasks=!s.allTasks;s.folded=false;s.tasks=ScrollHandle.new();}));
+    if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',toggleAll));
     root.child(bar);
     if(!s.folded&&plan.length){
       const height=projected?24:30;
@@ -656,19 +711,16 @@ export function timeline(panel, data, t, cx,close) {
     if(s.taskPicker){
       root.child(row().h(56).child(one('按任务筛选').text_size(15).font_semibold()).child(button('cancel-filter','取消',picker)));
       const plan=scroll(s.tasks).id('timeline-tasks').gap(2);
-      const target=tasks.find(x=>x.id===s.previewTask);
+      const {target,count,node:n}=taskPreview(taskView,s.previewTask,work,mixed);
       for(const task of tasks){
         const active=target===task;
         const item=row().px(8).h(36).child(small(number(task.id),active?accent:muted).w(24))
           .child(one(task.title,active?accent:t.foreground).text_size(13).tooltip(taskHint(task)))
           .child(small(isDone(task)?'✓':task.caption||names[task.status]||'',isDone(task)?t.ansi6:attention(task)?t.ansi3:muted));
-        plan.child(taskRow(item,task,active,()=>s.previewTask=task.id));
+        plan.child(taskRow(item,task,active,()=>previewTask(task.id)));
       }
-      const byId=new Map(feed.nodes.map(n=>[n.id,n]));
-      const related=target?feed.projection.map(e=>byId.get(e.id)).filter(n=>n&&local(n)&&n.task_ids.includes(target.id)):[];
-      const n=related.find(relevant)||related[0];
       const pane=v_flex().flex_none().gap(10).py(16).max_h('50%').overflow_y_scrollbar().mode('hover');
-      pane.child(small('关联 '+related.length+' 项工作'));
+      pane.child(small('关联 '+count+' 项工作'));
       if(n){
         const entry=projectedRows.get(n.id);
         pane.child(label(time(n.at)+'    '+(entry.headline||n.title)).font_semibold().text_size(14));
@@ -805,8 +857,7 @@ export function timeline(panel, data, t, cx,close) {
         card.child(label(description,t.ansi3).text_size(12));
       card.child(row().child(button('changes','查看变化 ↓',()=>{
         const needed=Math.max(levels.indexOf(level),levels.indexOf(projectedRows.get(featured.id)?.level));
-        const rows=projected?entries.filter(e=>levels.indexOf(e.level)<=needed):records;
-        const index=rows.findIndex(e=>e.id===featured.id);
+        const index=records.findIndex(e=>e.id===featured.id);
         dismiss();
         if(index<0)return;
         s.level=levels[needed];s.limit=Math.max(s.limit||30,index+1);
@@ -833,21 +884,20 @@ export function timeline(panel, data, t, cx,close) {
     else card.relative().child(div().absolute().left(8).right(8).bottom(0).h(1).bg(t.border));
     const left=small(stamp,muted);
     const headline=row().items_start().child(left.w(38).flex_none().tooltip(day(n.at)+' '+time(n.at)));
-    const entry=projectedRows.get(n.id);
-    const title=open?n.title:entry?.headline??(entry?.rank==null?checkTitle(n,n.title):n.title);
-    const caption=label(title,(projected?urgent.has(n.id):attention(n))?t.ansi3:t.foreground).text_size(13).font_semibold().flex_1().min_w(0);
+    const title=open?n.title:checkTitle(n,n.title);
+    const caption=label(title,attention(n)?t.ansi3:t.foreground).text_size(13).font_semibold().flex_1().min_w(0);
     headline.child(caption);
     const tag=badge(n);
     const ids=n.task_ids.filter(id=>local(n)&&number(id));
     if(tag||ids.length){
       if(ids.length&&ids.length<=3){
-        for(const id of ids)headline.child(button('tag-'+n.id+'-'+id,number(id),()=>{s.allTasks=true;s.folded=false;focus(id);s.tasks.scroll_to_item(tasks.findIndex(t=>t.id===id));}).py(0).px(0));
+        for(const id of ids)headline.child(button('tag-'+n.id+'-'+id,number(id),()=>followTag(id)).py(0).px(0));
       }else headline.child(small(tag,ids.length?accent:t.ansi6).max_w(75).truncate().tooltip(tag));
     }
     if(!open)headline.child(quoteIcon(n.id,cx=>openNode(n.id,cx,false,true),s.hovered===n.id));
     headline.child(small(open?'⌃':'›',accent));
     const body=v_flex().flex_none().gap(2).child(headline);
-    const facts=new Set(open?[detailOf(n),n.metric,n.verification,n.evidence]:[entry?.summary??detailOf(n)]);
+    const facts=new Set(open?[detailOf(n),n.metric,n.verification,n.evidence]:[detailOf(n)]);
     for(const text of facts){
       if(!text||text===title)continue;
       const fact=label(text,text===n.verification?t.ansi3:muted).ml(44).text_size(12);

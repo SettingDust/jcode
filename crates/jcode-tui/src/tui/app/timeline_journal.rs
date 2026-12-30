@@ -225,15 +225,20 @@ impl Journal {
         n.id = key;
         Some(n)
     }
+    #[cfg(test)]
     pub(super) fn render_live(&self, b: &super::timeline_live::Browser) -> String {
-        if b.quote.is_some() {
-            return b.render();
+        self.render_panel(b, &mut None)
+    }
+    pub(super) fn render_panel(
+        &self,
+        b: &super::timeline_live::Browser,
+        panel: &mut Option<crate::tui::TimelineTasks>,
+    ) -> String {
+        if b.quote.is_some() || (!self.settings && !self.browsing()) {
+            return b.render_panel(panel);
         }
         if self.settings {
             return self.report_text(&b.feed);
-        }
-        if !self.browsing() {
-            return b.render();
         }
         let mut out = format!(
             "◆ 时段报告  {}m\tR 周期  Esc 返回\n",

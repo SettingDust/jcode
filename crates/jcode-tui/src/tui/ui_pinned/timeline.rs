@@ -5,7 +5,10 @@ use jcode_tui_style::theme::{error_color, info_color, success_color, warning_col
 // A live agent repaints frequently even when the sidebar is unchanged.
 // Keep a single layout per render thread and invalidate on resize or content change.
 type Layout = (Vec<Line<'static>>, usize);
+use crate::tui::TimelineTasks;
 struct TimelineLayout {
+    plan: Option<TimelineTasks>,
+    skip: usize,
     rows: Layout,
     owners: Vec<Option<usize>>,
 }
@@ -94,7 +97,16 @@ fn publish_work_rows(body: Rect, visible: &mut [Line<'static>], owners: Vec<Opti
         hits.replace(Some((body, owners)));
     });
 }
+#[cfg(test)]
 fn layout(content: &str, width: usize) -> std::rc::Rc<TimelineLayout> {
+    panel_layout(content, width, None, 0)
+}
+fn panel_layout(
+    content: &str,
+    width: usize,
+    plan: Option<&TimelineTasks>,
+    skip: usize,
+) -> std::rc::Rc<TimelineLayout> {
     let palette = [
         accent_color(),
         dim_color(),
@@ -109,13 +121,20 @@ fn layout(content: &str, width: usize) -> std::rc::Rc<TimelineLayout> {
             && *colors == palette
             && *w == width
             && text == content
+            && previous.plan.as_ref() == plan
+            && previous.skip == skip
         {
             return previous.clone();
         }
         let mut owners = Vec::new();
-        let rows = rows_with_owners(content, width, &mut owners);
+        let rows = rows_with_owners(content, width, &mut owners, plan, skip);
         owners.resize(rows.0.len(), None);
-        let next = std::rc::Rc::new(TimelineLayout { rows, owners });
+        let next = std::rc::Rc::new(TimelineLayout {
+            rows,
+            owners,
+            plan: plan.cloned(),
+            skip,
+        });
         if content.len() <= 128 * 1024 {
             cache.replace(Some((width, content.to_owned(), palette, next.clone())));
         }
@@ -378,14 +397,17 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
     }
     (lines, anchor)
 }
-fn is_task_heading(row: &str) -> bool {
-    row.starts_with("◆ 任务摘要  ") || row.starts_with("◆ 需要确认  ")
-}
 #[cfg(test)]
 fn rows(content: &str, width: usize) -> Layout {
-    rows_with_owners(content, width, &mut Vec::new())
+    rows_with_owners(content, width, &mut Vec::new(), None, 0)
 }
-fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>) -> Layout {
+fn rows_with_owners(
+    content: &str,
+    width: usize,
+    owners: &mut Vec<Option<usize>>,
+    plan: Option<&TimelineTasks>,
+    skip: usize,
+) -> Layout {
     if content.contains("─ 关键进展\tV 原始记录") {
         return delivery_rows(content, width);
     }
@@ -398,7 +420,11 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
     let delivery = content.contains("时间线 · 已交付");
     let mut owner = None;
     let mut work = false;
-    for row in content.lines().filter(|row| !row.is_empty()) {
+    for (index, row) in content
+        .lines()
+        .enumerate()
+        .filter(|(_, row)| !row.is_empty())
+    {
         // Close the previous source row after all wrapping and truncation.
         owners.resize(result.len(), owner);
         if !row.starts_with(['▹', '▿', '▪', '↵']) {
@@ -412,26 +438,53 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
         {
             result.push(Line::default());
         }
-        if is_task_heading(row)
-            && let Some((label, meta)) = row.split_once("  ")
-            && let Some((_, shortcut)) = meta.split_once('\t')
-        {
-            result.push(columns(
-                Line::styled(
-                    label.to_owned(),
-                    Style::default()
-                        .fg(if label == "◆ 需要确认" {
-                            warning_color()
-                        } else {
-                            dim_color()
-                        })
-                        .add_modifier(ratatui::style::Modifier::BOLD),
-                ),
-                shortcut,
-                dim_color(),
-                width,
-            ));
-            continue;
+        if let Some(tasks) = plan {
+            if index + skip == tasks.first_line {
+                result.push(columns(
+                    Line::styled(
+                        tasks.heading(),
+                        Style::default()
+                            .fg(if tasks.attention {
+                                warning_color()
+                            } else {
+                                dim_color()
+                            })
+                            .add_modifier(ratatui::style::Modifier::BOLD),
+                    ),
+                    tasks.shortcut(),
+                    dim_color(),
+                    width,
+                ));
+                continue;
+            }
+            let first = tasks.first_line + 1 + usize::from(tasks.picker);
+            if let Some(task) = (index + skip)
+                .checked_sub(first)
+                .and_then(|i| tasks.rows.get(i))
+            {
+                highlighted = task.selected;
+                if highlighted {
+                    anchor = Some(result.len());
+                }
+                let mut item = columns(
+                    Line::from(task.label.clone()),
+                    &task.status,
+                    dim_color(),
+                    width.saturating_sub(2),
+                );
+                item.spans.insert(
+                    0,
+                    Span::styled(
+                        if highlighted { "› " } else { "  " },
+                        rail_style(highlighted),
+                    ),
+                );
+                if task.selected || task.emphasized {
+                    item.style = item.style.add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                result.push(fit(&item, width));
+                continue;
+            }
         }
         if row.starts_with("R 摘要 ") {
             continue;
@@ -634,7 +687,7 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
             };
             item.spans
                 .insert(0, Span::styled(edge, rail_style(highlighted)));
-            if highlighted || left.starts_with("· \u{f192} ") || left.starts_with("· \u{ea6c} ") {
+            if highlighted {
                 item.style = item.style.add_modifier(ratatui::style::Modifier::BOLD);
             }
             result.push(fit(&item, width));
@@ -795,6 +848,7 @@ pub(super) fn draw(
         view,
         expanded,
         follow,
+        tasks: plan,
     } = header;
     // The host paints its dismiss button over the right edge after the rail.
     let title_width = super::super::side_panel_dismiss_area(area)
@@ -805,11 +859,7 @@ pub(super) fn draw(
         .next()
         .and_then(|s| s.strip_prefix("◆ 已完成\t"))
         .filter(|_| view == TimelineView::Live);
-    let task_count = content
-        .lines()
-        .find(|row| is_task_heading(row))
-        .and_then(|row| row.split_once("  ")?.1.split_once('\t'))
-        .map(|(n, _)| format!("P {n}"));
+    let task_count = plan.map(|p| format!("P {}/{}", p.done, p.total));
     let tasks = task_count.is_some();
     let title_line = columns(
         Line::from(if tasks {
@@ -848,6 +898,7 @@ pub(super) fn draw(
         return;
     }
     super::super::clear_area(frame, body);
+    let full_len = content.len();
     let mut content = content;
     let w = body.width as usize;
     if body.height >= 5 {
@@ -1032,7 +1083,17 @@ pub(super) fn draw(
             ),
         );
     }
-    draw_body(frame, body, app, content, scroll, follow, Some(view));
+    draw_body(
+        frame,
+        body,
+        app,
+        content,
+        scroll,
+        follow,
+        Some(view),
+        plan,
+        usize::from(content.len() != full_len),
+    );
 }
 
 pub(super) fn draw_workers(
@@ -1053,7 +1114,7 @@ pub(super) fn draw_workers(
         super::super::draw_right_rail_chrome(frame, area, title, side_panel_border_style(focused))
     {
         super::super::clear_area(frame, body);
-        draw_body(frame, body, app, content, scroll, false, None);
+        draw_body(frame, body, app, content, scroll, false, None, None, 0);
     }
 }
 fn draw_body(
@@ -1064,12 +1125,14 @@ fn draw_body(
     scroll: usize,
     follow: bool,
     view: Option<crate::tui::TimelineView>,
+    plan: Option<&TimelineTasks>,
+    skip: usize,
 ) {
     use crate::tui::TimelineView;
     if view != Some(TimelineView::Live) && !super::super::secondary_render_active() {
         set_timeline_hover(None);
     }
-    let layout = layout(content, body.width as usize);
+    let layout = panel_layout(content, body.width as usize, plan, skip);
     let (lines, anchor) = &layout.rows;
     let h = body.height as usize;
     let max = lines.len().saturating_sub(h);
@@ -1269,11 +1332,11 @@ mod layout_tests {
     }
     #[test]
     fn todo_panel_keys_at_42_columns() {
-        for (i, content) in crate::tui::App::todo_panel_samples()
+        for (i, (content, plan)) in crate::tui::App::todo_panel_samples()
             .into_iter()
             .enumerate()
         {
-            let (lines, anchor) = rows(&content, 42);
+            let (lines, anchor) = rows_with_owners(&content, 42, &mut Vec::new(), Some(&plan), 0);
             assert!(lines.iter().all(|l| l.width() <= 42));
             let text = lines
                 .iter()
@@ -1296,15 +1359,44 @@ mod layout_tests {
     }
     #[test]
     fn compact_summary_at_42_columns() {
-        let (lines, anchor) = rows(
-            "◆ 需要确认  1/2\tP 收起  Z 折叠\n· \u{eba4} 01 检查\n▸ \u{ea6c} 02 核对\nSpace 筛选",
-            42,
+        use crate::tui::TimelineTaskRow;
+        let task = |label: &str, selected, emphasized| TimelineTaskRow {
+            label: label.into(),
+            status: String::new(),
+            selected,
+            emphasized,
+        };
+        let mut plan = TimelineTasks {
+            first_line: 1,
+            done: 1,
+            total: 2,
+            attention: true,
+            folded: false,
+            picker: false,
+            rows: vec![
+                task("\u{eba4} 01 检查", false, false),
+                task("\u{ea6c} 02 核对", true, false),
+            ]
+            .into(),
+        };
+        let exported = plan.to_string();
+        assert_eq!(
+            exported,
+            "◆ 需要确认  1/2\tP 全部任务  Z 折叠\n· \u{eba4} 01 检查\n▸ \u{ea6c} 02 核对\n"
         );
+        let content = exported.as_str();
+        let layout = panel_layout(content, 42, Some(&plan), 1);
+        let (lines, anchor) = layout.rows.clone();
         assert!(lines.iter().all(|l| l.width() <= 42));
-        let (running, _) = rows(
-            "◆ 任务摘要  0/1\tP 全部任务\n· \u{f192} 01 这是很长的任务名称需要保证只占一行并且执行中时加粗\n时间线\t标准",
-            42,
+        plan.attention = false;
+        std::sync::Arc::make_mut(&mut plan.rows)[0] = task(
+            "不同图标 01 这是很长的任务名称需要保证只占一行并且执行中时加粗",
+            false,
+            true,
         );
+        let next = panel_layout(content, 42, Some(&plan), 1);
+        let running = &next.rows.0;
+        assert!(running[0].to_string().contains("任务摘要"));
         assert_eq!(running.len(), 3);
         assert!(
             running[1].width() <= 42

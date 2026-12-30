@@ -2128,15 +2128,17 @@ impl crate::tui::TuiState for App {
         self.diff_pane_focus
     }
     fn timeline_header(&self) -> Option<crate::tui::TimelineHeader<'_>> {
-        self.timeline_visible().then_some(crate::tui::TimelineHeader {
-            title: &self.timeline.title,
-            session: &self.timeline.label,
-            progress: self.timeline.progress,
-            segments: self.timeline.segments,
-            view: self.timeline.view,
-            expanded: self.timeline.expanded,
-            follow: self.diff_pane_auto_scroll,
-        })
+        self.timeline_visible()
+            .then_some(crate::tui::TimelineHeader {
+                tasks: self.timeline.task_panel.as_ref(),
+                title: &self.timeline.title,
+                session: &self.timeline.label,
+                progress: self.timeline.progress,
+                segments: self.timeline.segments,
+                view: self.timeline.view,
+                expanded: self.timeline.expanded,
+                follow: self.diff_pane_auto_scroll,
+            })
     }
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot {
         // Keep the actual snapshot for linked-file refresh and tool updates.

@@ -2293,7 +2293,76 @@ pub enum TimelineView {
     Discussion,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TimelineTasks {
+    pub first_line: usize,
+    pub done: usize,
+    pub total: usize,
+    pub attention: bool,
+    pub folded: bool,
+    pub picker: bool,
+    pub rows: std::sync::Arc<[TimelineTaskRow]>,
+}
+
+// The text export and native rail share the same ordered rows and shortcuts.
+impl std::fmt::Display for TimelineTasks {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            out,
+            "{}  {}/{}\t{}",
+            self.heading(),
+            self.done,
+            self.total,
+            self.shortcut()
+        )?;
+        if self.picker {
+            writeln!(out, "◆ 按任务筛选\tEsc 返回")?;
+        }
+        for task in self.rows.iter() {
+            write!(
+                out,
+                "{} {}",
+                if task.selected { "▸" } else { "·" },
+                task.label
+            )?;
+            if !task.status.is_empty() {
+                write!(out, "\t{}", task.status)?;
+            }
+            writeln!(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl TimelineTasks {
+    pub fn shortcut(&self) -> &'static str {
+        match (self.picker, self.folded) {
+            (true, true) => "P 返回  Z 展开",
+            (true, false) => "P 返回  Z 折叠",
+            (false, true) => "P 全部任务  Z 展开",
+            (false, false) => "P 全部任务  Z 折叠",
+        }
+    }
+
+    pub fn heading(&self) -> &'static str {
+        if self.attention {
+            "◆ 需要确认"
+        } else {
+            "◆ 任务摘要"
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TimelineTaskRow {
+    pub label: String,
+    pub status: String,
+    pub selected: bool,
+    pub emphasized: bool,
+}
+
 pub struct TimelineHeader<'a> {
+    pub(crate) tasks: Option<&'a TimelineTasks>,
     pub title: &'a str,
     pub session: &'a str,
     pub progress: Option<u8>,
