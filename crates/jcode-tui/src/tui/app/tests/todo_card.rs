@@ -3,6 +3,35 @@
 include!("todo_card_remote.rs");
 
 #[test]
+fn timeline_command_focuses_sidebar_and_returns_to_chat_on_close() {
+    let mut app = create_test_app();
+    app.diff_mode = crate::config::DiffDisplayMode::Inline;
+    for (command, open) in [
+        ("/timeline", true),
+        ("/timeline", false),
+        ("/timeline on", true),
+        ("/timeline off", false),
+    ] {
+        assert!(super::commands::handle_session_command(&mut app, command));
+        assert_eq!(app.timeline_visible(), open, "{command}");
+        assert_eq!(app.diff_pane_focus, open, "{command}");
+    }
+}
+
+#[test]
+fn timeline_auto_open_keeps_chat_focus_until_explicit_on() {
+    let mut app = create_test_app();
+    app.set_todos_view_enabled(true, false);
+    assert!(app.timeline_visible());
+    assert!(!app.diff_pane_focus);
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/timeline on"
+    ));
+    assert!(app.diff_pane_focus);
+}
+
+#[test]
 fn todos_command_requires_a_token_boundary() {
     let mut app = create_test_app();
     assert!(!super::todos_view::handle_todos_view_command(

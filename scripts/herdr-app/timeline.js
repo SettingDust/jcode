@@ -116,7 +116,12 @@ export function visibleNodes(feed, objective, task) {
   return feed.nodes.filter(n => n.objective_id === objective && (!task || n.task_ids.includes(task))).reverse();
 }
 // Keep user choices separate from the defaults of a particular view.
+function readingPosition(s){
+  const {events,limit,selected,expanded,foldOverrides}=s;
+  return {events,limit,selected,expanded,foldOverrides};
+}
 function activateGoal(s,id,folded=false){
+  s.levelAnchor=s.restoreAt=s.levelPositions=null;
   s.views ||= new Map();
   if(s.activeGoal!=null){
     const {folded,task,allTasks}=s;
@@ -202,11 +207,12 @@ function taskControls(s,view){
     s.tasks=ScrollHandle.new();
     s.tasks.scroll_to_item(view.positions.get(s.previewTask)??-1);
   };
-  const resetHistory=()=>{s.events=ScrollHandle.new();s.frozen=null;s.limit=30;s.hovered=null;};
+  const resetHistory=()=>{s.levelPositions=null;s.events=ScrollHandle.new();s.frozen=null;s.limit=30;s.hovered=null;};
   const focus=id=>{
     s.taskPicker=false;
-    if(!s.task)s.returnTo={events:s.events,limit:s.limit,selected:s.selected,expanded:s.expanded,
-      level:s.level,foldOverrides:s.foldOverrides,brief:s.brief};
+    if(!s.task)s.returnTo={...readingPosition(s),levelPositions:s.levelPositions,
+      level:s.level,brief:s.brief};
+    s.levelPositions=null;
     s.brief=s.foldOverrides=null;
     s.task=id;s.events=ScrollHandle.new();s.limit=30;s.hovered=s.selected=s.expanded=null;
   };
@@ -226,7 +232,7 @@ function taskControls(s,view){
 export function prepareTimeline(s,feed,cx){
   s.level??='overview';
   if(feed&&feed.revision<s.lastRevision){
-    s.returnTo=s.taskPicker=s.frozen=s.readingFeed=s.seen=s.brief=s.pendingBrief=null;
+    s.levelPositions=s.returnTo=s.taskPicker=s.frozen=s.readingFeed=s.seen=s.brief=s.pendingBrief=null;
     s.events=ScrollHandle.new();
   }
   if(feed?.revision!=null)s.awaitingSnapshot=false;
@@ -674,7 +680,23 @@ export function timeline(panel, data, t, cx,close) {
   const tools=row().h(projected?56:40).child(one('时间线').text_size(projected?15:13).font_semibold());
   levels.forEach((key,i)=>{
     const tab=segment('level-'+key,['概览','标准','详细'][i],level===key,()=>{
-      s.level=key;s.limit=30;if(projected)s.foldOverrides=s.expanded=null;s.events=ScrollHandle.new();
+      const positions=s.levelPositions??=new Map();
+      positions.set(level,readingPosition(s));
+      s.level=key;s.hovered=null;
+      if(positions.has(key)){
+        Object.assign(s,positions.get(key));
+        return;
+      }
+      // GPUI exposes scroll geometry but no first-visible child index.
+      const y=Math.abs(s.events.offset().y);
+      let anchor=page.find(n=>n.id===s.selected);
+      if(!anchor&&y>1&&page.length){
+        const height=s.events.content_size()?.height;
+        if(height>0)anchor=page[Math.min(page.length-1,Math.floor(y/height*page.length))];
+      }
+      s.events=ScrollHandle.new();
+      if(projected)s.foldOverrides=s.expanded=null;
+      if(anchor)s.levelAnchor=anchor;
     }).w(48).px(10);
     tools.child(tab);
   });
@@ -689,15 +711,17 @@ export function timeline(panel, data, t, cx,close) {
     if(fallback)visible.push(fallback);
   }
   const records=projected?visible.map(e=>work.get(e.id)):nodes.concat(others).sort((a,b)=>b.at-a.at||(b.seq??0)-(a.seq??0));
-  if(s.restoreAt!=null){
-    if(!records.some(n=>n.id===s.selected)){
-      const distance=n=>Math.abs(n.at-s.restoreAt);
-      const nearest=records.reduce((a,n)=>!a||distance(n)<distance(a)?n:a,null);
-      s.selected=nearest?.id;s.expanded=null;
+  if(s.levelAnchor||s.restoreAt!=null){
+    if(s.levelAnchor||!records.some(n=>n.id===s.selected)){
+      const at=s.levelAnchor?.at??s.restoreAt;
+      const distance=n=>Math.abs(n.at-at);
+      const nearest=records.find(n=>n.id===s.levelAnchor?.id)||records.reduce((a,n)=>!a||distance(n)<distance(a)?n:a,null);
+      if(s.expanded!==nearest?.id)s.expanded=null;
+      s.selected=nearest?.id;
       const index=records.indexOf(nearest);
       if(index>=0){s.limit=Math.max(s.limit,index+1);s.events.scroll_to_item(index);}
     }
-    s.restoreAt=null;
+    s.levelAnchor=s.restoreAt=null;
   }
   const page=records.slice(0,s.limit||30);
   const delivery=!historical&&entries.find(e=>local(work.get(e.id))&&work.get(e.id).kind==='result')?.delivery;

@@ -561,6 +561,21 @@ mod tests {
     }
 
     #[test]
+    fn task_scope_keeps_all_linked_rows_across_levels() {
+        let mut b = sample();
+        b.feed.nodes[0].kind = "task".into();
+        b.feed.nodes[1].objective_id = "other".into();
+        b.reproject();
+        b.filter_task(Some("a".into()));
+        for level in [Level::Overview, Level::Standard, Level::Detail] {
+            b.level = level;
+            let rows: Vec<_> = b.nodes().map(|n| n.id.as_str()).collect();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.contains(&"decision") && rows.contains(&"verification"));
+        }
+    }
+
+    #[test]
     fn task_preview_keeps_frozen_reading() {
         let mut b = sample();
         b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
@@ -1159,7 +1174,7 @@ impl Browser {
         let rows: Vec<_> = if self.projection.is_some() {
             let mut rows: Vec<_> = self
                 .scoped()
-                .filter(|(e, _)| self.level.includes(e.level))
+                .filter(|(e, _)| self.task.is_some() || self.level.includes(e.level))
                 .map(|(e, n)| (n, Some(e)))
                 .collect();
             if rows.is_empty()

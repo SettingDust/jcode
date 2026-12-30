@@ -32,7 +32,7 @@ function fixture(theme={},clock=Date){
   const {timeline,prepareTimeline}=runInNewContext(source+'\n;({timeline,prepareTimeline})',{
     Date:clock,div:element,svg:element,h_flex:element,v_flex:element,
     checking:()=>false,current:()=>({address:terminal}),home:()=>'/tmp',
-    ScrollHandle:{new:()=>{assert.ok(!rendering);return {scroll_to_item(i){this.index=i;},offset(){return {y:this.y||0};}};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
+    ScrollHandle:{new:()=>{assert.ok(!rendering);return {scroll_to_item(i){this.index=i;},offset(){return {y:this.y||0};},content_size(){return {height:300};}};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
     writeTextFile:async(path,body)=>calls.push(JSON.parse(body))
   });
   const panel={id:'t1',selection:{away:false}};
@@ -677,6 +677,35 @@ test('a goal switch and a new summary wait for return to live',async()=>{
   await click('now');
   assert.equal(state.activeGoal,'old');
   assert.ok(!texts.includes('新增摘要'));await click('reports');assert.ok(texts.includes('新增摘要'));
+});
+
+test('switching levels reveals selected work and returns to the previous reading position',async()=>{
+  const {feed,state,render,click,hasButton}=fixture();
+  feed.revision=7;
+  feed.nodes=Array.from({length:80},(_,i)=>({...feed.nodes[2],id:'n'+i,at:100-i}));
+  feed.projection=feed.nodes.map((n,i)=>({id:n.id,level:i%2?'detail':'overview'}));
+  render();await click('more');await click('n66');
+  const overview=state.events;overview.y=-2400;
+  await click('level-overview');assert.equal(state.events,overview);
+  await click('level-detail');assert.equal(state.events.index,66);assert.ok(hasButton('n66'));
+  const detail=state.events;detail.y=-5100;
+  await click('proof-n66');await click('back');assert.equal(state.events,detail);
+  await click('level-overview');assert.equal(state.events,overview);assert.ok(hasButton('n66'));
+  assert.equal(state.expanded,'n66');assert.equal(state.frozen,7);
+  await click('filter');await click('taska');await click('apply-filter');
+  await click('clear-footer');await click('level-detail');assert.equal(state.events,detail);
+  await click('updates');await click('level-overview');assert.notEqual(state.events,overview);
+});
+
+test('scrolling without selecting keeps separate positions and never leaks them after a revision rollback',async()=>{
+  const {feed,state,render,click}=fixture();
+  feed.revision=2;
+  feed.projection=feed.nodes.map(n=>({id:n.id,level:'overview'}));
+  render();const overview=state.events;overview.y=120;render();
+  await click('level-standard');const standard=state.events;assert.notEqual(standard,overview);assert.equal(standard.index,1);
+  standard.y=260;await click('level-overview');assert.equal(state.events.y,120);
+  await click('level-standard');assert.equal(state.events.y,260);
+  feed.revision=1;render();await click('level-overview');assert.notEqual(state.events,overview);
 });
 
 test('Core order, cumulative levels, labels and version history in both layouts',async()=>{

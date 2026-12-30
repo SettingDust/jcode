@@ -451,9 +451,18 @@ impl App {
     pub(super) fn timeline_visible(&self) -> bool {
         self.side_panel.focused_page_id.as_deref() == Some(TODOS_VIEW_PAGE_ID)
     }
+    fn set_timeline_panel_open(&mut self, open: bool) {
+        self.set_todos_view_enabled(open, open);
+        if !self.diff_pane_visible() {
+            self.set_diff_pane_focus(false);
+        } else if open {
+            self.set_diff_pane_focus(true);
+        }
+    }
+
     pub(super) fn toggle_timeline(&mut self) {
         if !self.herdr_panels.get_mut().request("timeline") {
-            self.set_todos_view_enabled(!self.timeline_visible(), true);
+            self.set_timeline_panel_open(!self.timeline_visible());
         }
     }
     pub(super) fn refresh_todos_view_if_needed(&mut self) -> bool {
@@ -667,10 +676,10 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     }
     match arg {
         "" | "panel" => app.toggle_timeline(),
-        "card" | "pin" | "pin on" => app.set_todos_view_enabled(true, true),
-        "pin off" => app.set_todos_view_enabled(false, false),
-        "on" | "panel on" => app.set_todos_view_enabled(true, true),
-        "off" | "panel off" => app.set_todos_view_enabled(false, false),
+        "card" | "pin" | "pin on" => app.set_timeline_panel_open(true),
+        "pin off" => app.set_timeline_panel_open(false),
+        "on" | "panel on" => app.set_timeline_panel_open(true),
+        "off" | "panel off" => app.set_timeline_panel_open(false),
         "expand" | "collapse" | "live" => {
             match arg {
                 "live" => app.timeline.view = TimelineView::Live,
@@ -681,7 +690,7 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
                     }
                 }
             }
-            app.set_todos_view_enabled(true, true);
+            app.set_timeline_panel_open(true);
             app.diff_pane_auto_scroll = true;
             app.diff_pane_scroll = usize::MAX;
         }
