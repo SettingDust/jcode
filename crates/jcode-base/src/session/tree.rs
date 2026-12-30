@@ -179,12 +179,13 @@ impl Session {
             .enumerate()
             .map(|(i, k)| (k, i + 1))
             .collect();
-        let project = |messages: &[StoredMessage], mut parent: Option<String>, active: bool| {
+        // Entry order defines the path. Only a branch needs its fork parent.
+        let project = |messages: &[StoredMessage], parent: Option<&str>, active: bool| {
             let mut rows = Vec::new();
             let mut tools = HashMap::new();
             // Collect only prefixes leading to this fork, nearest ancestor first.
             let mut prefixes = Vec::new();
-            let mut fork = parent.as_deref();
+            let mut fork = parent;
             while let Some(id) = fork {
                 if let Some(i) = self.messages.iter().position(|m| m.id == id) {
                     prefixes.push(&self.messages[..=i]);
@@ -227,7 +228,10 @@ impl Session {
                 };
                 let info = tool.and_then(|(id, _)| tools.get(id));
                 let role = info.map_or(role, |(name, _)| *name);
-                let mut row = json!({"id":m.id,"parent":parent,"role":role,"text":excerpt(&body),"current":false,"number":if active{numbers.get(&i)}else{None},"at":m.timestamp});
+                let mut row = json!({"id":m.id,"role":role,"text":excerpt(&body),"current":false});
+                if active && let Some(number) = numbers.get(&i) {
+                    row["number"] = json!(number);
+                }
                 if body.trim().chars().nth(180).is_some() {
                     row["truncated"] = json!(true);
                 }
@@ -236,11 +240,14 @@ impl Session {
                         .and_then(|(_, input)| crate::message::ToolCall::intent_from_input(input))
                         .map(|s| excerpt(&s));
                     row["toolId"] = json!(id);
-                    row["intent"] = json!(intent);
-                    row["isError"] = json!(error);
+                    if let Some(intent) = intent {
+                        row["intent"] = json!(intent);
+                    }
+                    if let Some(error) = error {
+                        row["isError"] = json!(error);
+                    }
                 }
                 rows.push(row);
-                parent = Some(m.id.clone());
             }
             rows
         };
@@ -252,13 +259,9 @@ impl Session {
                 .map(|m| m.id.as_str())
                 .collect();
             let at = entries.partition_point(|row| covered.contains(row["id"].as_str().unwrap()));
-            let parent = at.checked_sub(1).map(|p| entries[p]["id"].clone());
-            let mut summary = json!({"id":"compaction", "role":"summary", "text":excerpt(&state.summary_text), "current":false,"parent":parent});
+            let mut summary = json!({"id":"compaction", "role":"summary", "text":excerpt(&state.summary_text), "current":false});
             if state.summary_text.trim().chars().nth(180).is_some() {
                 summary["truncated"] = json!(true);
-            }
-            if let Some(next) = entries.get_mut(at) {
-                next["parent"] = json!("compaction");
             }
             entries.insert(at, summary);
         }
@@ -270,7 +273,7 @@ impl Session {
             .branches
             .iter()
             .map(|b| {
-                let mut rows = project(&b.messages, b.parent.clone(), false);
+                let mut rows = project(&b.messages, b.parent.as_deref(), false);
                 Self::annotate_tree_entries(&mut rows);
                 json!({"id":b.id,"parent":b.parent,"entries":rows})
             })
@@ -558,7 +561,14 @@ mod tests {
         s.archive_tail(cut, Some(root));
         add(&mut s, "write");
         let view = s.tree_view();
-        assert_eq!(view["entries"][1]["role"], "write");
+        let owner = &view["entries"][0];
+        assert_eq!(owner["number"], 1);
+        assert_eq!(view["branches"][0]["parent"], owner["id"]);
+        let event = &view["entries"][1];
+        assert_eq!(event["ownerId"], owner["id"]);
+        assert!(event.get("at").is_none() && event.get("parent").is_none());
+        assert!(event.get("number").is_none());
+        assert_eq!(event["role"], "write");
         assert_eq!(view["entries"][1]["intent"], "write");
         assert_eq!(view["entries"][0]["group"]["failed"], 1);
         let branch = &view["branches"][0]["entries"][0];
