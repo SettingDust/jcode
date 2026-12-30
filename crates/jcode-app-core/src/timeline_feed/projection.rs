@@ -109,11 +109,52 @@ impl Feed {
             .find(|v| v.seq == seq)
     }
 
+    // Keep originals addressable by report/source key. Only identical automatic
+    // completions with no intervening transition for this task are replays.
+    pub fn displayed_nodes(&self) -> impl Iterator<Item = &Node> {
+        let mut last = HashMap::new();
+        self.nodes.iter().filter(move |&n| {
+            if !matches!(n.kind.as_str(), "task" | "delegation") {
+                return true;
+            }
+            let [task] = n.task_ids.as_slice() else {
+                return true;
+            };
+            let plain = |node: &Node| {
+                node.kind == "task"
+                    && node.status == "completed"
+                    && node.source.is_empty()
+                    && node.work_id.is_empty()
+                    && node.history.is_empty()
+                    && node.delivery.is_none()
+                    && node.evidence.is_empty()
+                    && node.metric.is_empty()
+                    && node.verification.is_empty()
+            };
+            let previous = last.insert((&n.objective_id, task), n);
+            task.is_empty()
+                || n.objective_id.is_empty()
+                || !plain(n)
+                || !previous.is_some_and(|p| {
+                    plain(p) && p.seq < n.seq && p.title == n.title && p.detail == n.detail
+                })
+        })
+    }
+
     pub fn projection(&self) -> Vec<Row> {
         let mut labels = HashMap::new();
         let mut goals = HashMap::new();
         let mut titles = HashMap::new();
+        let mut deliveries = HashMap::new();
         for n in &self.nodes {
+            if n.kind == "result"
+                && n.status == "completed"
+                && n.delivery
+                    .as_ref()
+                    .is_some_and(|d| d.deployment == Some(super::Deployment::Deployed))
+            {
+                deliveries.entry(n.objective_id.as_str()).or_insert(n.seq);
+            }
             let first = titles
                 .entry(n.title.as_str())
                 .or_insert(Some(n.objective_id.as_str()));
@@ -140,8 +181,8 @@ impl Feed {
             }
         }
         let mut rows = Vec::with_capacity(self.nodes.len());
-        for n in &self.nodes {
-            let task_labels = n
+        for n in self.displayed_nodes() {
+            let task_labels: Vec<_> = n
                 .task_ids
                 .iter()
                 .filter_map(|id| labels.get(&(n.objective_id.as_str(), id.as_str())).cloned())
@@ -155,7 +196,19 @@ impl Feed {
             };
             // Avoid repeating a project label on every historical row. Keep it for
             // ambiguous titles and checks where the affected target matters.
-            let origin = if n.objective_id != self.current
+            // No task number for records outside the archived plan. Keep the
+            // original objective and avoid inventing a task or renumbering it.
+            let origin = if task_labels.is_empty()
+                && !n.task_ids.is_empty()
+                && matches!(n.kind.as_str(), "task" | "delegation")
+                && deliveries
+                    .get(n.objective_id.as_str())
+                    .is_some_and(|end| n.seq > *end)
+                && self.objectives.iter().any(|o| {
+                    o.id == n.objective_id && o.closed() && n.task_ids.iter().all(|id| !o.owns(id))
+                }) {
+                Some("交付后记录".to_owned())
+            } else if n.objective_id != self.current
                 && !n.objective_id.is_empty()
                 && n.task_ids.is_empty()
                 && (rank == 0 || n.kind == "verification" || titles[n.title.as_str()].is_none())
@@ -203,6 +256,73 @@ impl Feed {
 mod tests {
     use super::*;
     use crate::timeline_feed::{Objective, Task};
+    #[test]
+    fn replay_hides_only_unchanged_completions_and_preserves_sources() {
+        let mut feed = Feed {
+            current: "g".into(),
+            ..Default::default()
+        };
+        feed.objectives.push(Objective {
+            id: "g".into(),
+            status: "completed".into(),
+            tasks: ["a", "b"]
+                .map(|id| Task {
+                    id: id.into(),
+                    status: "completed".into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        });
+        let row = |seq, goal: &str, id: &str, status: &str| Node {
+            id: format!("n{seq}"),
+            seq,
+            at: seq as i64,
+            objective_id: goal.into(),
+            kind: "task".into(),
+            title: id.into(),
+            task_ids: vec![id.into()],
+            status: status.into(),
+            ..Default::default()
+        };
+        feed.nodes = vec![
+            row(1, "g", "a", "completed"),
+            row(2, "g", "b", "completed"),
+            row(3, "g", "a", "completed"),
+            row(4, "other", "a", "completed"),
+        ];
+        assert_eq!(feed.todo_summary(&feed.objectives[0]), ["b"]);
+        assert_eq!(feed.source("n3@3").unwrap().seq, 3);
+        feed.nodes.extend([
+            row(5, "g", "a", "failed"),
+            row(6, "g", "a", "completed"),
+            Node {
+                evidence: "log".into(),
+                ..row(7, "g", "a", "completed")
+            },
+            Node {
+                kind: "result".into(),
+                delivery: Some(Delivery {
+                    scope: "local".into(),
+                    committed: true,
+                    verified: true,
+                    deployment: Some(crate::timeline_feed::Deployment::Deployed),
+                }),
+                task_ids: vec![],
+                ..row(8, "g", "", "completed")
+            },
+            row(9, "g", "extra", "completed"),
+        ]);
+        let rows = feed.projection();
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["n9", "n8", "n7", "n6", "n5", "n4", "n2", "n1"]
+        );
+        assert_eq!(rows[0].origin.as_deref(), Some("交付后记录"));
+        assert!(rows[0].labels.is_empty());
+        assert_eq!(feed.nodes.len(), 9);
+    }
+
     #[test]
     fn work_rows_use_goal_scoped_labels_and_stable_ties() {
         let mut feed = Feed {

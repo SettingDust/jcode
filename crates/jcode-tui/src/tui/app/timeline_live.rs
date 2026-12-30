@@ -533,6 +533,34 @@ mod tests {
         );
     }
     #[test]
+    fn task_preview_prefers_linked_outcome_to_later_worker_status() {
+        let mut b = sample();
+        b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
+            id: "a".into(),
+            ..Default::default()
+        });
+        b.feed.nodes.clear();
+        for (kind, title, at) in [
+            ("result", "linked outcome", 1),
+            ("delegation", "worker status", 2),
+        ] {
+            b.feed.nodes.push(Node {
+                id: kind.into(),
+                title: title.into(),
+                at,
+                kind: kind.into(),
+                task_ids: vec!["a".into()],
+                objective_id: b.feed.current.clone(),
+                ..Default::default()
+            });
+        }
+        b.focus_tasks = true;
+        let text = b.render();
+        let preview = text.split_once("关联工作预览").unwrap().1;
+        assert!(preview.lines().nth(1).unwrap().contains("linked outcome"));
+    }
+
+    #[test]
     fn task_preview_keeps_frozen_reading() {
         let mut b = sample();
         b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
@@ -1525,10 +1553,15 @@ impl Browser {
             s.push_str("◆ 关联工作预览\n");
             let linked = self
                 .feed
-                .nodes
-                .iter()
+                .displayed_nodes()
                 .filter(|n| n.objective_id == goal.id && n.task_ids.contains(&t.id))
-                .max_by_key(|n| (n.kind != "task", n.at, n.seq));
+                .max_by_key(|n| {
+                    (
+                        !matches!(n.kind.as_str(), "task" | "delegation"),
+                        n.at,
+                        n.seq,
+                    )
+                });
             if let Some(n) = linked {
                 let _ = writeln!(s, "› {}  {}", clock(n.at), line(&n.title));
                 for text in [&n.detail, &n.metric, &n.verification]

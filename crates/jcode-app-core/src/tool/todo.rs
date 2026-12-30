@@ -1394,15 +1394,23 @@ impl TodoTool {
                     )?;
                 }
                 if let Some(input) = activity.as_ref() {
-                    crate::timeline_feed::validate(&ctx.session_id, input, &plan, &todos)?;
+                    crate::timeline_feed::validate_edit(
+                        &ctx.session_id,
+                        input,
+                        &plan,
+                        &previous,
+                        &todos,
+                    )?;
                 }
                 write.save(&todos)?;
                 save_goals(&ctx.session_id, &goals)?;
                 save_plan(&ctx.session_id, &plan)?;
-                crate::timeline_feed::record(
+                crate::timeline_feed::record_edit(
                     &ctx.session_id,
                     &activity.unwrap_or_default(),
-                    Some((&plan, &todos)),
+                    &plan,
+                    &previous,
+                    &todos,
                 )?;
                 if let Err(err) = update_todo_review_cycle(&ctx.session_id, &previous, &todos) {
                     crate::logging::warn(&format!(

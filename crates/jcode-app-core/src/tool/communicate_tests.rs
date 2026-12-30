@@ -758,6 +758,14 @@ fn spawning_one_lane_only_refreshes_that_worker() {
     let new = add("new", "new task");
     seed_spawn_lane("root", "worker2", &new).unwrap();
     assert!(!path.exists(), "unrelated spawn reseeded an old worker");
+    let feed = crate::timeline_feed::load("root").unwrap();
+    let tasks = &feed.objective().unwrap().tasks;
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .any(|t| t.owner == "worker2" && t.title == "new task")
+    );
     assert_eq!(add("old", "follow up"), old);
     assert_eq!(crate::todo::load_todos("worker1").unwrap().len(), 2);
     assert_eq!(crate::todo::load_todos("worker2").unwrap().len(), 1);

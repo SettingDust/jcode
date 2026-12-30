@@ -256,6 +256,36 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn evidence_adds_scoped_links_without_rewriting_report_source() -> Result<()> {
+        let mut feed = Feed::default();
+        let tasks = [build_task("a")?, build_task("b")?];
+        let mut input = Input {
+            events: vec![Event {
+                kind: "result".into(),
+                work_id: "release".into(),
+                title: "Release".into(),
+                task_ids: vec!["a".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        feed.apply(&input, Some((&TodoPlan::default(), &tasks)))?;
+        let key = feed.nodes.last().unwrap().source_key();
+        let event = &mut input.events[0];
+        event.change = Change::Evidence;
+        event.evidence = "log".into();
+        event.task_ids = vec!["b".into()];
+        feed.apply(&input, None)?;
+        let revision = feed.revision;
+        feed.apply(&input, None)?;
+        assert_eq!(feed.revision, revision);
+        assert_eq!(feed.nodes.last().unwrap().task_ids, ["a", "b"]);
+        assert_eq!(feed.source(&key).unwrap().task_ids, ["a"]);
+        assert_eq!(feed.projection()[0].labels, ["01", "02"]);
+        Ok(())
+    }
+
+    #[test]
     fn work_retry_and_recovery() {
         let mut feed = Feed::default();
         let failure = Node {
@@ -574,6 +604,123 @@ mod tests {
             feed.nodes.iter().find(|n| n.id == worker).unwrap().status,
             "completed"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn closed_plan_replay_only_records_real_transitions() -> Result<()> {
+        for status in ["completed", "cancelled"] {
+            let mut feed = Feed::default();
+            let plan = TodoPlan::default();
+            let mut tasks = [build_task("a")?, build_task("b")?];
+            for task in &mut tasks {
+                task.assigned_to = None;
+                task.status = "completed".into();
+            }
+            feed.apply(
+                &Input {
+                    status: Some(status.into()),
+                    ..Default::default()
+                },
+                Some((&plan, &tasks[..1])),
+            )?;
+            feed.apply(&Input::default(), Some((&plan, &tasks)))?;
+            let revision = feed.revision;
+            feed.apply(&Input::default(), Some((&plan, &tasks)))?;
+            assert_eq!(feed.revision, revision, "{status}");
+            assert_eq!(feed.objective().unwrap().tasks.len(), 1);
+            for state in ["in_progress", "failed", "in_progress", "completed"] {
+                tasks[1].status = state.into();
+                feed.apply(&Input::default(), Some((&plan, &tasks)))?;
+                assert_eq!(feed.nodes.last().unwrap().status, state);
+            }
+            assert_eq!(feed.revision, revision + 4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cumulative_edit_starts_one_follow_up_and_keeps_it_scoped() -> Result<()> {
+        let mut feed = Feed::default();
+        let plan = TodoPlan::default();
+        let mut items = [build_task("old")?, build_task("late")?, build_task("new")?];
+        for task in &mut items[..2] {
+            task.status = "completed".into();
+            task.assigned_to = None;
+        }
+        feed.apply(
+            &Input {
+                objective: Some("release".into()),
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            Some((&plan, &items[..1])),
+        )?;
+        let closed = feed.objectives[0].clone();
+        let input = Input::default();
+        feed.apply_from(&input, Some((&plan, &items)), Origin::Edit(&items[..2]))?;
+        let revision = feed.revision;
+        assert_eq!(feed.objectives.len(), 2);
+        assert_eq!(feed.objective().unwrap().tasks, [Task::from(&items[2])]);
+        feed.apply_from(&input, Some((&plan, &items)), Origin::Edit(&items))?;
+        feed.apply_from(&input, Some((&plan, &items)), Origin::Worker)?;
+        assert_eq!(feed.revision, revision);
+        items[2].status = "completed".into();
+        feed.apply_from(&input, Some((&plan, &items)), Origin::Worker)?;
+        assert_eq!(feed.objectives[0], closed);
+        assert_eq!(feed.objective().unwrap().tasks, [Task::from(&items[2])]);
+        assert_eq!(feed.nodes.len(), 2);
+        let named = Input {
+            objective: Some("follow-up".into()),
+            ..Default::default()
+        };
+        feed.apply_from(&named, Some((&plan, &items)), Origin::Edit(&items))?;
+        assert_eq!(feed.current, "follow-up");
+        assert_eq!(feed.objectives.len(), 2);
+        assert_eq!(feed.objective().unwrap().tasks, [Task::from(&items[2])]);
+        Ok(())
+    }
+
+    #[test]
+    fn closed_session_sync_does_not_republish_unscoped_tasks() -> Result<()> {
+        let plan = TodoPlan::default();
+        let mut items = (0..85)
+            .map(|i| build_task(&format!("t{i}")))
+            .collect::<Result<Vec<_>>>()?;
+        for task in &mut items {
+            task.assigned_to = None;
+            task.status = "completed".into();
+        }
+        let mut feed = Feed::default();
+        feed.apply(
+            &Input {
+                status: Some("completed".into()),
+                ..Default::default()
+            },
+            Some((&plan, &items[..42])),
+        )?;
+        let revision = feed.revision;
+        let activity = Input {
+            events: vec![Event {
+                kind: "result".into(),
+                title: "Release".into(),
+                work_id: "release".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            feed.apply_from(&activity, Some((&plan, &items)), Origin::Edit(&items))?;
+            feed.apply_from(
+                &Input::default(),
+                Some((&plan, &items[42..])),
+                Origin::Worker,
+            )?;
+        }
+        assert_eq!(feed.revision, revision + 1);
+        assert_eq!(feed.objectives.len(), 1);
+        assert_eq!(feed.objective().unwrap().tasks.len(), 42);
+        assert_eq!(feed.nodes.len(), 43);
         Ok(())
     }
 
@@ -1004,7 +1151,22 @@ fn implicit_id(id: &str) -> bool {
             .is_some_and(|n| n.parse::<u64>().is_ok())
 }
 
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Snapshot,
+    Edit(&'a [TodoItem]),
+    Worker,
+}
+
 impl Objective {
+    fn closed(&self) -> bool {
+        matches!(self.status.as_str(), "completed" | "cancelled")
+    }
+
+    fn owns(&self, id: &str) -> bool {
+        self.tasks.iter().any(|task| task.id == id)
+    }
+
     fn matches_plan<'a>(&self, ids: impl Iterator<Item = &'a str>) -> bool {
         let expected: std::collections::HashSet<_> =
             self.tasks.iter().map(|t| t.id.as_str()).collect();
@@ -1062,8 +1224,7 @@ impl Feed {
             .map(|t| (t.id.as_str(), t))
             .collect();
         let latest = self
-            .nodes
-            .iter()
+            .displayed_nodes()
             .filter(|n| {
                 n.objective_id == goal.id
                     && n.status == "completed"
@@ -1125,7 +1286,15 @@ impl Feed {
                 node.metric.clone_from(&old.metric);
                 node.verification.clone_from(&old.verification);
                 node.delivery.clone_from(&old.delivery);
+                // Evidence can supply an explicit missing link but cannot
+                // remove an existing association or change a past source.
+                let extra = std::mem::take(&mut node.task_ids);
                 node.task_ids.clone_from(&old.task_ids);
+                for id in extra {
+                    if !node.task_ids.contains(&id) {
+                        node.task_ids.push(id);
+                    }
+                }
                 node.source.clone_from(&old.source);
             }
             node.id.clone_from(&old.id);
@@ -1199,23 +1368,65 @@ impl Feed {
         Ok(())
     }
     fn apply(&mut self, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Result<()> {
+        self.apply_from(input, plan, Origin::Snapshot)
+    }
+
+    fn apply_from(
+        &mut self,
+        input: &Input,
+        plan: Option<(&TodoPlan, &[TodoItem])>,
+        origin: Origin<'_>,
+    ) -> Result<()> {
         let default_title =
             plan.and_then(|(p, _)| p.title.as_deref().or(p.user_intention.as_deref()));
         let mut id = input
             .objective
             .clone()
             .unwrap_or_else(|| self.current.clone());
-        // An implicit replacement plan after a closed goal must not rewrite its history.
-        if input.objective.is_none()
-            && let Some(previous) = self.objective()
-            && matches!(previous.status.as_str(), "completed" | "cancelled")
-            && let Some((_, items)) = plan
-            && !items.is_empty()
-            && !items
+        let mut tasks = plan.map(|(_, items)| items.iter().map(Task::from).collect::<Vec<_>>());
+        let referenced = |task: &Task| {
+            input
+                .events
                 .iter()
-                .any(|item| previous.tasks.iter().any(|t| t.id == item.id))
+                .flat_map(|event| &event.task_ids)
+                .any(|key| key == &task.id || key == &task.title)
+        };
+        // The Todo store is session-wide. Only a user-facing plan edit can
+        // start another objective from a cumulative list, never a worker echo.
+        if let Some(previous) = self.objective()
+            && let Some(items) = &mut tasks
         {
-            id = format!("plan-{}", self.revision + 1);
+            let added = |task: &Task| {
+                !task.id.is_empty()
+                    && matches!(origin, Origin::Edit(before) if !before.iter().any(|old| old.id == task.id))
+            };
+            let replace = input.objective.is_none()
+                && previous.closed()
+                && match origin {
+                    Origin::Snapshot => {
+                        !items.is_empty() && items.iter().all(|task| !previous.owns(&task.id))
+                    }
+                    Origin::Edit(_) => items
+                        .iter()
+                        .any(|task| added(task) && !previous.owns(&task.id)),
+                    Origin::Worker => false,
+                };
+            if replace {
+                id = format!("plan-{}", self.revision + 1);
+            }
+            if !matches!(origin, Origin::Snapshot) {
+                let target = self.objectives.iter().find(|goal| goal.id == id);
+                let adopting = target.is_none()
+                    && implicit_id(&previous.id)
+                    && previous.status == "in_progress"
+                    && !implicit_id(&id);
+                items.retain(|task| {
+                    added(task)
+                        || referenced(task)
+                        || target.is_some_and(|goal| goal.owns(&task.id))
+                        || (adopting && previous.owns(&task.id))
+                });
+            }
         }
         if id.is_empty() {
             id = "main".into()
@@ -1225,7 +1436,7 @@ impl Feed {
             && input.objective.is_some()
             && !implicit_id(&id)
             && !self.objectives.iter().any(|o| o.id == id)
-            && let Some((_, items)) = plan
+            && let Some(items) = &tasks
             && let Some(previous) = self.objective()
             && implicit_id(&previous.id)
             && previous.status == "in_progress"
@@ -1252,6 +1463,7 @@ impl Feed {
             obj.title = public(title)
         } else if input.objective.is_none()
             && obj.id == "main"
+            && !obj.closed()
             && let Some(title) = default_title
         {
             obj.title = public(title)
@@ -1259,8 +1471,7 @@ impl Feed {
         if let Some(status) = &input.status {
             obj.status = status.clone()
         }
-        if let Some((_, items)) = plan {
-            let mut tasks: Vec<_> = items.iter().map(Task::from).collect();
+        if let Some(mut tasks) = tasks {
             if obj.tasks.is_empty()
                 && !implicit_id(&obj.id)
                 && input.events.iter().all(|e| e.task_ids.is_empty())
@@ -1274,6 +1485,11 @@ impl Feed {
                     tasks.clear();
                 }
             }
+            // A closed delivery keeps its task list. Snapshot-only late events
+            // have no task row to compare against, so use the latest transition.
+            let closed = input.objective.is_none()
+                && obj.closed()
+                && old.as_ref().is_some_and(Objective::closed);
             for task in &tasks {
                 let prev = obj.tasks.iter().find(|t| t.id == task.id);
                 if prev == Some(task) {
@@ -1296,24 +1512,39 @@ impl Feed {
                     node.source = format!("worker:{}:{}", task.id, task.owner);
                     node.detail = owner_label(&task.owner).to_owned()
                 }
+                if closed
+                    && prev.is_none()
+                    && self
+                        .nodes
+                        .iter()
+                        .rev()
+                        .find(|n| {
+                            n.objective_id == obj.id
+                                && matches!(n.kind.as_str(), "task" | "delegation")
+                                && n.task_ids.as_slice() == [task.id.as_str()]
+                        })
+                        .is_some_and(|n| {
+                            n.title == node.title
+                                && n.status == node.status
+                                && n.detail == node.detail
+                                && n.source == node.source
+                        })
+                {
+                    continue;
+                }
                 self.push(node);
             }
-            // A late worker notification still belongs in the event log, but
-            // cannot expand a completed delivery's task list.
-            if input.objective.is_none()
-                && obj.status == "completed"
-                && old.as_ref().is_some_and(|o| o.status == "completed")
-            {
-                tasks.retain(|task| {
-                    obj.tasks.iter().any(|t| t.id == task.id)
-                        || input.events.iter().any(|e| {
-                            e.task_ids
-                                .iter()
-                                .any(|key| key == &task.id || key == &task.title)
-                        })
-                });
+            if closed || (matches!(origin, Origin::Worker) && old.is_some()) {
+                for task in tasks {
+                    if let Some(existing) = obj.tasks.iter_mut().find(|t| t.id == task.id) {
+                        *existing = task;
+                    } else if referenced(&task) {
+                        obj.tasks.push(task);
+                    }
+                }
+            } else {
+                obj.tasks = tasks;
             }
-            obj.tasks = tasks;
         }
         if switched || old.as_ref() != Some(&obj) {
             self.revision += 1;
@@ -1395,10 +1626,51 @@ pub fn schema() -> serde_json::Value {
 "metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
 "verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
 "delivery":{"type":"object","additionalProperties":false,"required":["scope"],"description":"For result only. Supply the complete set of confirmed facts for a single artifact or version on each update. Omit unknown deployment.","properties":{"scope":{"type":"string","minLength":1},"committed":{"type":"boolean"},"verified":{"type":"boolean"},"deployment":{"type":"string","enum":["not_deployed","deployed","rolled_back"]}}},
-"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Choose a stable key for the deliverable, e.g. timeline-reading. Reuse it when the conclusion changes. Give independent deliverables distinct keys. Do not derive it from a stage, timestamp or commit."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Task IDs or unique names"}}}}}})
+"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Choose a stable key for the deliverable, e.g. timeline-reading. Reuse it when the conclusion changes. Give independent deliverables distinct keys. Do not derive it from a stage, timestamp or commit."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Link progress, verification and results to known task IDs or unique names. Omit uncertain links. Evidence adds links to the same work_id."}}}}}})
 }
-pub fn validate(session: &str, input: &Input, plan: &TodoPlan, items: &[TodoItem]) -> Result<()> {
-    read(&path(session)?)?.apply(input, Some((plan, items)))
+pub(crate) fn validate_edit(
+    session: &str,
+    input: &Input,
+    plan: &TodoPlan,
+    previous: &[TodoItem],
+    items: &[TodoItem],
+) -> Result<()> {
+    read(&path(session)?)?.apply_from(input, Some((plan, items)), Origin::Edit(previous))
+}
+
+pub(crate) fn record_edit(
+    session: &str,
+    input: &Input,
+    plan: &TodoPlan,
+    previous: &[TodoItem],
+    items: &[TodoItem],
+) -> Result<()> {
+    publish_plan(session, input, plan, items, Origin::Edit(previous))
+}
+
+pub(crate) fn record_workers(session: &str, items: &[TodoItem]) -> Result<()> {
+    publish_plan(
+        session,
+        &Input::default(),
+        &TodoPlan::default(),
+        items,
+        Origin::Worker,
+    )
+}
+
+fn publish_plan(
+    session: &str,
+    input: &Input,
+    plan: &TodoPlan,
+    items: &[TodoItem],
+    origin: Origin<'_>,
+) -> Result<()> {
+    if mutate_stored(&path(session)?, |stored| {
+        stored.feed.apply_from(input, Some((plan, items)), origin)
+    })? {
+        crate::timeline_reports::schedule(session);
+    }
+    Ok(())
 }
 fn update(p: &Path, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Result<()> {
     mutate_stored(p, |stored| stored.feed.apply(input, plan)).map(|_| ())
@@ -1427,17 +1699,7 @@ fn mutate_stored(p: &Path, apply: impl FnOnce(&mut StoredFeed) -> Result<()>) ->
 pub(crate) fn sync_workers(session: &str) -> Result<()> {
     let write = crate::todo::TodoWrite::lock(session)?;
     let todos = write.load()?;
-    if load(session)?
-        .objective()
-        .is_some_and(|o| matches!(o.status.as_str(), "completed" | "cancelled"))
-    {
-        return Ok(());
-    }
-    record(
-        session,
-        &Input::default(),
-        Some((&TodoPlan::default(), &todos)),
-    )
+    record_workers(session, &todos)
 }
 pub fn record(session: &str, input: &Input, plan: Option<(&TodoPlan, &[TodoItem])>) -> Result<()> {
     update(&path(session)?, input, plan)?;

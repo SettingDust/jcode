@@ -440,8 +440,7 @@ impl State {
         let mut changed = false;
         // A delayed tick can span multiple versions of one work item.
         let mut changes: Vec<_> = feed
-            .nodes
-            .iter()
+            .displayed_nodes()
             .flat_map(|n| n.history.iter().chain(std::iter::once(n)))
             .filter(|n| n.seq > self.through && n.at <= now)
             .collect();

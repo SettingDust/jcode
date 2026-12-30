@@ -50,6 +50,17 @@ fn prepare_spawn_lane(
     );
     if updated != todos {
         write.save_lane(&updated, &lane_id)?;
+        // A newly requested lane is a plan edit. Later assignment notifications
+        // only mirror state and cannot decide which goal owns new tasks.
+        if let Err(error) = crate::timeline_feed::record_edit(
+            session_id,
+            &Default::default(),
+            &Default::default(),
+            &todos,
+            &updated,
+        ) {
+            crate::logging::warn(&format!("Timeline lane creation: {error}"));
+        }
     }
     let count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
     Ok((lane_id, count))

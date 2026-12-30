@@ -798,6 +798,25 @@ test('mixed rows lead with the whole verdict and never call a previous goal curr
   assert.ok(texts.includes('复测未通过 · '+key));
   assert.ok(!texts.some(x=>x.endsWith('其他目标')));
 });
+test('projected tasks preview the result before a newer delegation and keep hidden completion sources',async()=>{
+  const {feed,state,render,click,texts,hasButton,hasSource}=fixture();
+  const result=Object.assign(feed.nodes[2],{kind:'result',title:'构建成果'});
+  const done={...result,id:'done',kind:'task',status:'completed',title:'构建已完成'};
+  feed.nodes.push(done,{...result,id:'worker',kind:'delegation',at:124,title:'新委派'});
+  feed.projection=['worker','linked','other'].map(id=>({id,level:'standard'}));
+  feed.sources={done};feed.reports[0].nodeIds=['done'];
+  render();await click('level-standard');const scroll=state.events;
+  assert.ok(hasButton('worker')&&hasButton('other')&&!texts.includes(done.title));
+  await click('filter');await click('taska');
+  assert.ok(texts.some(t=>t.endsWith(result.title))&&!texts.some(t=>t.endsWith('新委派')));
+  await click('apply-filter');assert.ok(hasButton('linked')&&!hasButton('other')&&!hasButton('done'));
+  await click('reports');await click('period60');await click('summary-legacy');await click('all-sources');
+  assert.ok(hasSource('legacy','done',done.title));await click('summary-source-legacy-done');
+  assert.ok(texts.includes(done.title));await click('back');await click('summary-legacy');
+  await click('return-live');assert.equal(state.task,'a');await click('clear-footer');
+  assert.equal(state.events,scroll);assert.ok(hasButton('other')&&!hasButton('done'));
+});
+
 test('Pencil task picker previews a completed task before applying its filter',async()=>{
   const {feed,render,click,hasButton,texts}=fixture();
   feed.objectives[0].status='completed';
