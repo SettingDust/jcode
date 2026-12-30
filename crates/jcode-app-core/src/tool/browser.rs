@@ -166,7 +166,7 @@ impl BrowserProvider for FirefoxBridgeProvider {
 
     fn supported_browsers(&self) -> &'static [&'static str] {
         &[
-            "auto", "firefox", "chrome", "chromium", "edge", "brave", "safari",
+            "auto", "firefox", "floorp", "chrome", "chromium", "edge", "brave", "safari",
         ]
     }
 
@@ -281,7 +281,8 @@ impl Tool for BrowserTool {
             "browser".into(),
             json!({
                 "type": "string",
-                "enum": ["auto", "firefox", "chrome", "chromium", "edge", "brave", "safari"]
+                "description": "Floorp shares the Firefox bridge.",
+                "enum": FIREFOX_PROVIDER.supported_browsers()
             }),
         );
         properties.insert(
@@ -689,7 +690,7 @@ fn ready_in_requested_browser(
     requested: BrowserKind,
     explicit: bool,
 ) -> Result<Option<String>> {
-    if !explicit {
+    if !explicit && requested != BrowserKind::Floorp {
         return Ok(None);
     }
     let answering = status
@@ -697,7 +698,7 @@ fn ready_in_requested_browser(
         .as_deref()
         .and_then(BrowserKind::parse)
         .unwrap_or(BrowserKind::Firefox);
-    if answering == requested || answering.family() == requested.family() {
+    if requested.matches_connected(answering) {
         return Ok(None);
     }
     anyhow::bail!(

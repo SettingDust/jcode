@@ -155,7 +155,7 @@ pub fn resolve_target_browser(requested: Option<&str>) -> Result<BrowserDetectio
         Some(name) => {
             let kind = BrowserKind::parse(name).with_context(|| {
                 format!(
-                    "Unknown browser '{}'. Supported: auto, firefox, chrome, chromium, edge, brave, safari.",
+                    "Unknown browser '{}'. Supported: auto, firefox, floorp, chrome, chromium, edge, brave, safari.",
                     name
                 )
             })?;
@@ -223,7 +223,7 @@ impl BridgeEnv for tokio::process::Command {
 
 /// Bridge browser name for `kind`, as the extension reports it.
 pub fn bridge_browser_name(kind: BrowserKind) -> &'static str {
-    kind.id()
+    kind.bridge_id()
 }
 
 pub fn is_browser_command(command: &str) -> bool {
@@ -282,7 +282,7 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
         && target.source != browser_detect::DetectionSource::EnvOverride
     {
         log.push_str(
-            "Override with `jcode browser setup <firefox|chrome|edge|brave|chromium|safari>` or JCODE_BROWSER.\n",
+            "Override with `jcode browser setup <firefox|floorp|chrome|edge|brave|chromium|safari>` or JCODE_BROWSER.\n",
         );
     }
 
@@ -491,7 +491,8 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
 fn manual_install_hint(kind: BrowserKind) -> String {
     match kind.family() {
         BrowserFamily::Gecko => format!(
-            "       Manually install: Firefox > about:addons > Install from file > {}\n",
+            "       Manually install: {} > about:addons > Install from file > {}\n",
+            kind.display_name(),
             xpi_path().display()
         ),
         BrowserFamily::Chromium => format!(
@@ -520,9 +521,7 @@ fn ping_matches(info: &serde_json::Value, kind: BrowserKind) -> bool {
     match info.get("browser").and_then(|b| b.as_str()) {
         // Older extensions do not report a browser and are Firefox-only.
         None => kind.family() == BrowserFamily::Gecko,
-        Some(reported) => {
-            BrowserKind::parse(reported).is_some_and(|r| r == kind || r.family() == kind.family())
-        }
+        Some(reported) => BrowserKind::parse(reported).is_some_and(|r| kind.matches_connected(r)),
     }
 }
 
@@ -537,9 +536,7 @@ fn connected_matches(status: &BrowserStatus, kind: BrowserKind) -> bool {
 pub fn status_answered_by(status: &BrowserStatus, kind: BrowserKind) -> bool {
     match status.connected_browser.as_deref() {
         None => kind.family() == BrowserFamily::Gecko,
-        Some(reported) => {
-            BrowserKind::parse(reported).is_some_and(|r| r == kind || r.family() == kind.family())
-        }
+        Some(reported) => BrowserKind::parse(reported).is_some_and(|r| kind.matches_connected(r)),
     }
 }
 
@@ -949,10 +946,23 @@ async fn bridge_ping_info(kind: BrowserKind) -> Result<Option<serde_json::Value>
             if !stdout.contains("pong") {
                 return Ok(None);
             }
-            Ok(Some(
-                serde_json::from_str(stdout.trim())
-                    .unwrap_or_else(|_| serde_json::json!({"pong": true})),
-            ))
+            let mut info: serde_json::Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|_| serde_json::json!({"pong": true}));
+            // The extension reports firefox for every Gecko browser.
+            if info
+                .get("browser")
+                .and_then(|v| v.as_str())
+                .unwrap_or("firefox")
+                == "firefox"
+                && is_browser_running(BrowserKind::Floorp)
+            {
+                anyhow::ensure!(
+                    !is_browser_running(BrowserKind::Firefox),
+                    "Firefox and Floorp share a bridge identity. Close the other browser before using the bridge."
+                );
+                info["browser"] = serde_json::json!("floorp");
+            }
+            Ok(Some(info))
         }
         _ => Ok(None),
     }
@@ -1027,7 +1037,7 @@ pub async fn inspect_browser_status_for(target: &BrowserDetection) -> Result<Bro
     let binary_installed = browser_binary_path().exists();
     let setup_complete = is_setup_complete();
     let ping = if binary_installed {
-        bridge_ping_info(target.kind).await.unwrap_or(None)
+        bridge_ping_info(target.kind).await?
     } else {
         None
     };
@@ -1345,7 +1355,7 @@ pub async fn try_launch_browser_for_bridge_with(
     Ok(Some(refreshed))
 }
 
-async fn install_extension() -> Result<String> {
+async fn install_extension(kind: BrowserKind) -> Result<String> {
     let xpi = xpi_path();
     let mut msg = String::new();
 
@@ -1353,20 +1363,24 @@ async fn install_extension() -> Result<String> {
         return Err(anyhow::anyhow!("XPI file not found at {}", xpi.display()));
     }
 
-    // Try to open Firefox with the XPI to trigger install prompt
+    // Try to open the selected Gecko browser with the XPI to trigger install prompt
     let xpi_url = url::Url::from_file_path(&xpi)
         .map_err(|_| anyhow::anyhow!("Could not convert XPI path to file URL: {}", xpi.display()))?
         .to_string();
 
     // A generic file opener may reveal the XPI in a file manager (or open it
-    // with another browser). Use the same Firefox-specific launcher as normal
+    // with another browser). Use the same browser-specific launcher as normal
     // cold startup, including its ESR/Flatpak and platform-specific fallbacks.
     anyhow::ensure!(
-        launch_browser_detached(BrowserKind::Firefox, Some(&xpi_url)),
-        "Could not launch Firefox to install the extension"
+        launch_browser_detached(kind, Some(&xpi_url)),
+        "Could not launch {} to install the extension",
+        kind.display_name()
     );
 
-    msg.push_str("       Opened Firefox with extension install prompt.\n");
+    msg.push_str(&format!(
+        "       Opened {} with extension install prompt.\n",
+        kind.display_name()
+    ));
     msg.push_str("       Click \"Add\" when prompted to install the extension.\n");
 
     Ok(msg)
@@ -1374,7 +1388,7 @@ async fn install_extension() -> Result<String> {
 
 async fn install_extension_for(kind: BrowserKind) -> Result<String> {
     match kind.family() {
-        BrowserFamily::Gecko => install_extension().await,
+        BrowserFamily::Gecko => install_extension(kind).await,
         BrowserFamily::Chromium => install_chromium_extension(kind),
         BrowserFamily::Safari => install_safari_extension().await,
     }

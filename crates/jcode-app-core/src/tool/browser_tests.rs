@@ -386,9 +386,12 @@ fn schema_exposes_advanced_browser_fields() {
 
 #[test]
 fn resolve_provider_accepts_every_supported_browser() {
+    let schema = BrowserTool.parameters_schema();
+    let choices = schema["properties"]["browser"]["enum"].as_array().unwrap();
     for browser in [
-        "auto", "firefox", "chrome", "chromium", "edge", "brave", "safari",
+        "auto", "firefox", "floorp", "chrome", "chromium", "edge", "brave", "safari",
     ] {
+        assert!(choices.contains(&json!(browser)), "{browser}");
         assert!(resolve_provider(Some(browser)).is_ok(), "{browser}");
     }
 }
@@ -421,6 +424,7 @@ fn explicit_browser_request_refuses_a_different_connected_browser() {
         err.to_string()
             .contains("connected to Firefox, not Google Chrome")
     );
+    assert!(ready_in_requested_browser(&status, BrowserKind::Floorp, true).is_err());
     // Auto mode drives whichever browser owns the bridge.
     assert!(ready_in_requested_browser(&status, BrowserKind::Chrome, false).is_ok());
     // Chromium-family browsers share one extension build.

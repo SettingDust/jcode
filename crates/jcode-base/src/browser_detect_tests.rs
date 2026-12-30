@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn floorp_is_distinct_but_uses_the_gecko_bridge() {
+    let kind = BrowserKind::Floorp;
+    for id in ["floorpPortableURL", "FloorpURL-123"] {
+        assert_eq!(browser_from_windows_prog_id(id), Some(kind));
+    }
+    assert_eq!(
+        browser_from_linux_desktop_id("one.ablaze.floorp.desktop"),
+        Some(kind)
+    );
+    assert_eq!(kind.bridge_id(), "firefox");
+    assert_eq!(kind.extensions_page(), "about:addons");
+    assert_eq!(kind.windows_start_target(), "floorp");
+    assert_eq!(
+        kind.windows_native_host_registry_roots(),
+        BrowserKind::Firefox.windows_native_host_registry_roots()
+    );
+    assert_ne!(kind.process_names(), BrowserKind::Firefox.process_names());
+    #[cfg(windows)]
+    assert_eq!(
+        resolve_detection(
+            None,
+            None,
+            Some("floorpPortableURL".into()),
+            &[BrowserKind::Edge]
+        )
+        .kind,
+        kind
+    );
+}
+
+#[test]
 fn parses_browser_names_and_aliases() {
     assert_eq!(BrowserKind::parse("Chrome"), Some(BrowserKind::Chrome));
     assert_eq!(

@@ -240,7 +240,7 @@ async fn browser_launch_and_extension_install_use_firefox_not_file_associations(
             ),
         );
         assert!(launch_browser_detached(BrowserKind::Firefox, None));
-        let message = install_extension().await.unwrap();
+        let message = install_extension(BrowserKind::Firefox).await.unwrap();
         let url = url::Url::from_file_path(xpi_path()).unwrap();
         let (expected_launch, expected_install) = if executable == "flatpak" {
             (
@@ -273,7 +273,7 @@ async fn extension_install_reports_missing_firefox_instead_of_claiming_success()
     let _env = BrowserLaunchTestEnv::set(&[("JCODE_HOME", temp.path()), ("PATH", temp.path())]);
     std::fs::create_dir_all(browser_dir()).unwrap();
     std::fs::write(xpi_path(), "test extension").unwrap();
-    let error = install_extension().await.unwrap_err();
+    let error = install_extension(BrowserKind::Firefox).await.unwrap_err();
     assert!(error.to_string().contains("Could not launch Firefox"));
 }
 

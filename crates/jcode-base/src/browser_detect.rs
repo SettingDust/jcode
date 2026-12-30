@@ -13,6 +13,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BrowserKind {
     Firefox,
+    Floorp,
     Chrome,
     Chromium,
     Edge,
@@ -65,6 +66,7 @@ pub struct BrowserDetection {
 
 pub const ALL_BROWSERS: &[BrowserKind] = &[
     BrowserKind::Firefox,
+    BrowserKind::Floorp,
     BrowserKind::Chrome,
     BrowserKind::Edge,
     BrowserKind::Brave,
@@ -73,8 +75,22 @@ pub const ALL_BROWSERS: &[BrowserKind] = &[
 ];
 
 impl BrowserKind {
+    /// The extension reports all Gecko browsers as Firefox.
+    pub fn bridge_id(self) -> &'static str {
+        match self.family() {
+            BrowserFamily::Gecko => "firefox",
+            _ => self.id(),
+        }
+    }
+
+    pub fn matches_connected(self, other: Self) -> bool {
+        self == other
+            || (self.family() == BrowserFamily::Chromium && other.family() == self.family())
+    }
+
     pub fn id(self) -> &'static str {
         match self {
+            BrowserKind::Floorp => "floorp",
             BrowserKind::Firefox => "firefox",
             BrowserKind::Chrome => "chrome",
             BrowserKind::Chromium => "chromium",
@@ -86,6 +102,7 @@ impl BrowserKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            BrowserKind::Floorp => "Floorp",
             BrowserKind::Firefox => "Firefox",
             BrowserKind::Chrome => "Google Chrome",
             BrowserKind::Chromium => "Chromium",
@@ -97,7 +114,7 @@ impl BrowserKind {
 
     pub fn family(self) -> BrowserFamily {
         match self {
-            BrowserKind::Firefox => BrowserFamily::Gecko,
+            BrowserKind::Firefox | BrowserKind::Floorp => BrowserFamily::Gecko,
             BrowserKind::Safari => BrowserFamily::Safari,
             _ => BrowserFamily::Chromium,
         }
@@ -105,6 +122,7 @@ impl BrowserKind {
 
     pub fn parse(value: &str) -> Option<BrowserKind> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "floorp" => Some(BrowserKind::Floorp),
             "firefox" | "ff" | "gecko" => Some(BrowserKind::Firefox),
             "chrome" | "google-chrome" | "googlechrome" => Some(BrowserKind::Chrome),
             "chromium" => Some(BrowserKind::Chromium),
@@ -123,7 +141,7 @@ impl BrowserKind {
     /// The URL of the browser's extension management page.
     pub fn extensions_page(self) -> &'static str {
         match self {
-            BrowserKind::Firefox => "about:addons",
+            BrowserKind::Firefox | BrowserKind::Floorp => "about:addons",
             BrowserKind::Edge => "edge://extensions",
             BrowserKind::Brave => "brave://extensions",
             BrowserKind::Safari => "Safari > Settings > Extensions",
@@ -136,6 +154,7 @@ impl BrowserKind {
         #[cfg(target_os = "macos")]
         {
             match self {
+                BrowserKind::Floorp => &["floorp"],
                 BrowserKind::Firefox => &["firefox"],
                 BrowserKind::Chrome => &["Google Chrome"],
                 BrowserKind::Chromium => &["Chromium"],
@@ -147,6 +166,7 @@ impl BrowserKind {
         #[cfg(target_os = "windows")]
         {
             match self {
+                BrowserKind::Floorp => &["floorp.exe"],
                 BrowserKind::Firefox => &["firefox.exe"],
                 BrowserKind::Chrome | BrowserKind::Chromium => &["chrome.exe"],
                 BrowserKind::Edge => &["msedge.exe"],
@@ -158,6 +178,7 @@ impl BrowserKind {
         {
             // Linux truncates comm to 15 characters.
             match self {
+                BrowserKind::Floorp => &["floorp", "floorp-bin"],
                 BrowserKind::Firefox => &["firefox", "firefox-bin", "firefox-esr"],
                 BrowserKind::Chrome => &["chrome", "google-chrome"],
                 BrowserKind::Chromium => &["chromium", "chromium-browse"],
@@ -171,6 +192,7 @@ impl BrowserKind {
     /// Executables to try on Linux, in order.
     pub fn linux_commands(self) -> &'static [&'static [&'static str]] {
         match self {
+            BrowserKind::Floorp => &[&["floorp"], &["flatpak", "run", "one.ablaze.floorp"]],
             BrowserKind::Firefox => &[
                 &["firefox"],
                 &["firefox-esr"],
@@ -202,6 +224,7 @@ impl BrowserKind {
 
     pub fn flatpak_id(self) -> Option<&'static str> {
         match self {
+            BrowserKind::Floorp => Some("one.ablaze.floorp"),
             BrowserKind::Firefox => Some("org.mozilla.firefox"),
             BrowserKind::Chrome => Some("com.google.Chrome"),
             BrowserKind::Chromium => Some("org.chromium.Chromium"),
@@ -214,6 +237,7 @@ impl BrowserKind {
     /// macOS application name used with `open -a`.
     pub fn macos_app_name(self) -> &'static str {
         match self {
+            BrowserKind::Floorp => "Floorp",
             BrowserKind::Firefox => "Firefox",
             BrowserKind::Chrome => "Google Chrome",
             BrowserKind::Chromium => "Chromium",
@@ -225,6 +249,7 @@ impl BrowserKind {
 
     pub fn macos_bundle_id(self) -> &'static str {
         match self {
+            BrowserKind::Floorp => "one.ablaze.floorp",
             BrowserKind::Firefox => "org.mozilla.firefox",
             BrowserKind::Chrome => "com.google.Chrome",
             BrowserKind::Chromium => "org.chromium.Chromium",
@@ -237,6 +262,7 @@ impl BrowserKind {
     /// Windows `start` target (resolved through App Paths).
     pub fn windows_start_target(self) -> &'static str {
         match self {
+            BrowserKind::Floorp => "floorp",
             BrowserKind::Firefox => "firefox",
             BrowserKind::Chrome | BrowserKind::Chromium => "chrome",
             BrowserKind::Edge => "msedge",
@@ -248,7 +274,9 @@ impl BrowserKind {
     /// Per-user Chromium native messaging registry key (Windows).
     pub fn windows_native_host_registry_roots(self) -> &'static [&'static str] {
         match self {
-            BrowserKind::Firefox => &[r"HKCU\Software\Mozilla\NativeMessagingHosts"],
+            BrowserKind::Firefox | BrowserKind::Floorp => {
+                &[r"HKCU\Software\Mozilla\NativeMessagingHosts"]
+            }
             BrowserKind::Chrome => &[r"HKCU\Software\Google\Chrome\NativeMessagingHosts"],
             BrowserKind::Chromium => &[r"HKCU\Software\Chromium\NativeMessagingHosts"],
             BrowserKind::Edge => &[r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts"],
@@ -271,7 +299,9 @@ impl BrowserKind {
         {
             let support = home.join("Library").join("Application Support");
             match self {
-                BrowserKind::Firefox => vec![support.join("Mozilla").join("NativeMessagingHosts")],
+                BrowserKind::Firefox | BrowserKind::Floorp => {
+                    vec![support.join("Mozilla").join("NativeMessagingHosts")]
+                }
                 BrowserKind::Chrome => {
                     vec![
                         support
@@ -300,7 +330,9 @@ impl BrowserKind {
             let data =
                 jcode_env::data_dir().unwrap_or_else(|| home.join("AppData").join("Roaming"));
             match self {
-                BrowserKind::Firefox => vec![data.join("Mozilla").join("NativeMessagingHosts")],
+                BrowserKind::Firefox | BrowserKind::Floorp => {
+                    vec![data.join("Mozilla").join("NativeMessagingHosts")]
+                }
                 BrowserKind::Safari => Vec::new(),
                 other => vec![
                     data.join("jcode")
@@ -313,7 +345,9 @@ impl BrowserKind {
         {
             let config = home.join(".config");
             match self {
-                BrowserKind::Firefox => vec![home.join(".mozilla").join("native-messaging-hosts")],
+                BrowserKind::Firefox | BrowserKind::Floorp => {
+                    vec![home.join(".mozilla").join("native-messaging-hosts")]
+                }
                 BrowserKind::Chrome => {
                     vec![config.join("google-chrome").join("NativeMessagingHosts")]
                 }
@@ -350,7 +384,11 @@ impl BrowserKind {
         }
         #[cfg(target_os = "windows")]
         {
+            if self == BrowserKind::Floorp && find_in_path("floorp.exe").is_some() {
+                return true;
+            }
             let rel: &[&str] = match self {
+                BrowserKind::Floorp => &[r"Floorp\floorp.exe", r"Programs\Floorp\floorp.exe"],
                 BrowserKind::Firefox => &[r"Mozilla Firefox\firefox.exe"],
                 BrowserKind::Chrome => &[r"Google\Chrome\Application\chrome.exe"],
                 BrowserKind::Chromium => &[r"Chromium\Application\chrome.exe"],
@@ -375,7 +413,7 @@ impl BrowserKind {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = jcode_env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -398,7 +436,9 @@ pub fn browser_from_linux_desktop_id(desktop_id: &str) -> Option<BrowserKind> {
     if id.is_empty() {
         return None;
     }
-    if id.contains("firefox") {
+    if id.contains("floorp") {
+        Some(BrowserKind::Floorp)
+    } else if id.contains("firefox") {
         Some(BrowserKind::Firefox)
     } else if id.contains("google-chrome") || id.contains("com.google.chrome") {
         Some(BrowserKind::Chrome)
@@ -416,6 +456,7 @@ pub fn browser_from_linux_desktop_id(desktop_id: &str) -> Option<BrowserKind> {
 /// Map a macOS bundle id (LaunchServices https handler).
 pub fn browser_from_macos_bundle_id(bundle_id: &str) -> Option<BrowserKind> {
     match bundle_id.trim().to_ascii_lowercase().as_str() {
+        "one.ablaze.floorp" | "org.floorp.floorp" => Some(BrowserKind::Floorp),
         "org.mozilla.firefox" | "org.mozilla.firefoxdeveloperedition" | "org.mozilla.nightly" => {
             Some(BrowserKind::Firefox)
         }
@@ -438,7 +479,9 @@ pub fn browser_from_macos_bundle_id(bundle_id: &str) -> Option<BrowserKind> {
 /// Map a Windows https `UserChoice` ProgId.
 pub fn browser_from_windows_prog_id(prog_id: &str) -> Option<BrowserKind> {
     let id = prog_id.trim().to_ascii_lowercase();
-    if id.starts_with("firefoxurl") {
+    if id.starts_with("floorpurl") || id.starts_with("floorpportableurl") {
+        Some(BrowserKind::Floorp)
+    } else if id.starts_with("firefoxurl") {
         Some(BrowserKind::Firefox)
     } else if id.starts_with("chromehtml") {
         Some(BrowserKind::Chrome)
