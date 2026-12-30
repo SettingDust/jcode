@@ -14,6 +14,7 @@ async function harness(explicit=false, initial, extra={}) {
   const panel={id:'panel',children:[{id:'panel-body',active:'tree'}]};
   const watches=[], writes=[], clicks=new Map(), pending=[];
   let query='';
+  const inputs=new Map(), rightClicks=new Map();
   const icons=[], texts=[], timers=[], rows=[], tips=[];
   let y=0, notified=false, wheel;
   const after=[], transitions=[];
@@ -42,6 +43,7 @@ async function harness(explicit=false, initial, extra={}) {
       if(key==='transition') transitions.push(args[0]);
       if(key==='tooltip') tips.push(args[0]);
       if(key==='on_click') clicks.set(id,args[0]);
+      if(key==='on_mouse_down' && args[0]==='right') rightClicks.set(id,args[1]);
       return node;
     }});
     return node;
@@ -49,7 +51,7 @@ async function harness(explicit=false, initial, extra={}) {
   const cx={notify(){notified=true;},stop_propagation(){},spawn:f=>pending.push(f(cx)),timer:{after(ms,fn){after.push(()=>fn(cx));},every(ms,fn){timers.push({ms,fn});}}};
   const Tree=vm.runInNewContext(source+'\nTree',{
     Date:{now:()=>now},run:()=>{panel.hidden=true;},View:class {},div:el,svg:path=>{icons.push(path.split('/').pop());return el();},v_flex:el,h_flex:el,theme:()=>({}),readable:()=>'',
-    Input:{new:el},InputState:{new:()=>({value:()=>query,set_value:v=>query=v,on(){},focus(){}})},
+    Input:{new:el},InputState:{new:()=>({value:()=>query,set_value:v=>query=v,on(event,fn){inputs.set(event,fn);},focus(){}})},
     ScrollHandle:{new:()=>({offset:()=>({y}),viewport_size:()=>({height:560}),
       content_size:()=>({height:((data.tree?.entries?.length||0)+(data.treeLive?.entries?.length||0))*28+12}),scroll_to_item(){}})},checking:()=>false,current:()=>({address:'tab'}),home:()=>'/home',
     layout:()=>panel,
@@ -65,8 +67,16 @@ async function harness(explicit=false, initial, extra={}) {
   view.init(null,cx);
   async function flush(){while(pending.length) await pending.shift();}
   await flush();
-  function click(...ids){for(const id of ids){ clicks.clear(); view.render(cx); clicks.get('tree-'+id)(null,cx); }}
+  function mouse(id,click_count=1,button='left'){
+    render();
+    const handler=(button==='right'?rightClicks:clicks).get('tree-'+id);
+    assert.equal(typeof handler,'function',`${button} click on tree-${id}`);
+    handler({button,click_count},cx);
+  }
+  function click(...ids){for(const id of ids) mouse(id);}
+  function input(value){view.input.set_value(value); inputs.get('change')(null,cx);}
   function render(){
+    clicks.clear(); rightClicks.clear(); entries.clear();
     icons.length=rows.length=texts.length=tips.length=0;
     view.render(cx);
     return [...rows];
@@ -76,7 +86,7 @@ async function harness(explicit=false, initial, extra={}) {
     for(const {ms,fn} of timers) if(ms<500) fn(cx);
     assert.ok(notified,'scroll should request a redraw');
   }
-  return {entries,icons,wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
+  return {mouse,input,clicks,entries,icons,wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
 }
 
 test('the rounded hover target includes the rail, while tool counts toggle independently',async()=>{
@@ -137,11 +147,19 @@ test('mixed message and tool heights keep the visible window on its scroll offse
 });
 
 test('manual list, nested search, branch switch and explicit number',async()=>{
-  const {view,writes,click}=await harness();
+  const {view,writes,click,render,texts,input,clicks}=await harness();
   assert.deepEqual(writes.shift(),{session:'s',revision:'r',op:'list',id:''});
-  view.input.set_value('note5'); view.locate(0);
+  click('search'); input('note5');
   assert.deepEqual([...view.open],['old','child']);
-  click('switch'); assert.equal(writes[0].id,'child');
+  click('switch'); render();
+  assert.ok(texts.some(t=>t.includes('当前路径')));
+  assert.ok(clicks.has('tree-confirm-switch'));
+  assert.deepEqual(writes,[]);
+  click('cancel'); render();
+  assert.ok(!clicks.has('tree-confirm-switch'));
+  assert.deepEqual(writes,[]);
+  click('switch','confirm-switch');
+  assert.deepEqual(writes,[{session:'s',revision:'r',op:'switch',id:'child'}]);
   const other=await harness(true);
   assert.equal(other.view.selected,'e5'); assert.equal(other.writes.length,0);
 });
@@ -196,7 +214,7 @@ test('expanded first entry appears once and can manage its branch',async()=>{
   texts.length=0;
   view.render(cx);
   assert.equal(texts.filter(t=>t.includes('note4')).length,1);
-  click('entry-e4','switch');
+  click('entry-e4','switch','confirm-switch');
   assert.equal(writes.at(-1).id,'old');
 });
 
@@ -236,16 +254,68 @@ test('rewind deletion pages through main and branch events in groups of 20',asyn
   assert.deepEqual(writes,[]);
 });
 
-test('toolbar search opens, finds a nested event and clears when closed',async()=>{
-  const {view,click}=await harness();
+test('closing search restores selection, filter, expanded branches and scroll handle',async()=>{
+  const {view,click,input,render,texts}=await harness();
+  click('fold-old','entry-e2','filter','filter-1');
+  const before=render(), scroll=view.scroll, selected=view.selected, open=[...view.open];
+  assert.equal(view.filter,1);
   assert.equal(view.searching,false);
   click('search');
   assert.equal(view.searching,true);
-  view.input.set_value('note5'); view.locate(0);
+  input('note5');
   assert.equal(view.selected,'e5');
-  click('search');
+  assert.equal(view.filter,0);
+  assert.ok(view.open.has('child'));
+  assert.notEqual(view.scroll,scroll);
+  assert.deepEqual(render(),['e5']);
+  assert.ok(texts.includes('主线 › old › child'));
+  assert.ok(texts.some(s=>s.startsWith('分叉自 #4')));
+  input('missing event'); render();
+  assert.ok(texts.some(t=>t.includes('没有匹配')));
+  input('note5'); click('search');
   assert.equal(view.searching,false);
   assert.equal(view.input.value(),'');
+  assert.deepEqual(render(),before);
+  assert.equal(view.selected,selected);
+  assert.equal(view.filter,1);
+  assert.deepEqual([...view.open],open);
+  assert.equal(view.scroll,scroll);
+});
+
+test('back and forward revisit selected entries locally',async()=>{
+  const {view,click,writes}=await harness(true);
+  click('entry-e2','entry-e1','back');
+  assert.equal(view.selected,'e2');
+  click('forward');
+  assert.equal(view.selected,'e1');
+  assert.deepEqual(writes,[]);
+});
+
+test('search and navigation history do not cross sessions or override return to current',async()=>{
+  const {view,click,input,tree,refresh}=await harness();
+  click('entry-e2','search'); input('note5'); click('current');
+  assert.equal(view.selected,'e3'); assert.ok(view.follow && !view.searching);
+  click('entry-e2','search'); input('note5');
+  tree.session='another'; await refresh();
+  assert.equal(view.selected,'e3'); assert.ok(!view.searching && !view.origin);
+  assert.equal(view.past.length+view.future.length,0);
+});
+
+test('double click jumps only on the main path',async()=>{
+  const {mouse,writes,flush}=await harness(true);
+  mouse('entry-e5',2); await flush();
+  assert.deepEqual(writes,[]);
+  mouse('entry-e2',2); await flush();
+  assert.deepEqual(writes,[{session:'s',revision:'r',op:'jump',id:'e2'}]);
+});
+
+test('right click exposes jump for the clicked main entry',async()=>{
+  const {mouse,render,clicks,click,writes,flush}=await harness(true);
+  mouse('entry-e2',1,'right'); render();
+  assert.ok(clicks.has('tree-menu-jump'));
+  assert.deepEqual(writes,[]);
+  click('menu-jump'); await flush();
+  assert.deepEqual(writes,[{session:'s',revision:'r',op:'jump',id:'e2'}]);
 });
 
 test('watch renews separately every three seconds only while tree is visible',async()=>{
@@ -271,7 +341,8 @@ test('new revisions follow current until scroll, selection or search locks readi
   click('entry-e99'); await append(104); assert.equal(view.selected,'e99');
   click('current','search'); await append(105); assert.equal(view.selected,'e104');
   view.input.set_value('note5'); view.locate(0); await append(106); assert.equal(view.selected,'e5');
-  click('search','current'); await append(107); assert.equal(view.selected,'e107');
+  click('search'); await append(107); assert.equal(view.selected,'e104');
+  click('current'); await append(108); assert.equal(view.selected,'e108');
 });
 
 test('live revisions overlay immutable base, block mutations and restore history',async()=>{
@@ -474,7 +545,7 @@ test('tool groups stay independent across messages, live updates and search',asy
   click('tools-e1'); assert.deepEqual(render(),['e1','e2','e3','e4']);
   click('tools-e4'); assert.equal(render().length,7);
   click('entry-e5','tools-e4'); assert.deepEqual(render(),['e1','e2','e3','e4']);
-  assert.equal(view.detailId,null);
+  assert.equal(view.selected,'e5');
   click('search'); view.input.set_value('needle'); view.locate(0);
   assert.ok(render().includes('l'));
   click('search'); assert.deepEqual(render(),['e1','e2','e3','e4']);
@@ -534,7 +605,7 @@ test('explicit history detail reads use event IDs and server character offsets, 
   assert.deepEqual([cmd.op,cmd.id,cmd.offset,cmd.session,cmd.revision],['detail','old',0,'s','r']);
   assert.ok(cmd.requestId);
   data.treeDetail={...cmd,text:'文😀',next:2}; await refresh(); render();
-  assert.ok(texts.includes('文😀') && texts.includes('切换到末尾'));
+  assert.ok(texts.includes('文😀') && texts.includes('切换到末尾…'));
   click('detail-next'); await flush(); assert.equal(writes[1].offset,2);
   data.treeDetail={...writes[1],text:'end',next:null}; await refresh(); render();
   assert.ok(texts.includes('end') && !texts.includes('下一页'));

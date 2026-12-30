@@ -144,7 +144,6 @@ export default class Tree extends View {
     return latest(tree);
   }
   init(_,cx) {
-    this.scroll = ScrollHandle.new();
     this.input = InputState.new({placeholder:'搜索内容、角色或 #编号'});
     this.input.on('change',(_,cx) => { this.stage = null; this.locate(0); cx.notify(); });
     this.input.on('submit',(_,cx) => { this.locate(1); cx.notify(); });
@@ -182,6 +181,10 @@ export default class Tree extends View {
     cx.timer.every(500,cx => this.refresh(cx));
   }
   reset() {
+    this.scroll = ScrollHandle.new();
+    this.origin = null;
+    this.past = [];
+    this.future = [];
     this.motion = this.arrival = null;
     this.follow = true;
     this.readY = 0;
@@ -207,7 +210,7 @@ export default class Tree extends View {
     // Shorter replies and a new session can clamp the offset at the bottom.
     const remaining = this.scroll.content_size().height - this.scroll.viewport_size().height - y;
     if (y < this.readY && remaining > 1) this.follow = false;
-    if (y > this.readY && !this.searching && !this.input.value().trim() &&
+    if (y > this.readY && !this.detailId && !this.searching && !this.input.value().trim() &&
         remaining <= ROW) this.follow = !this.filter;
     this.readY = y;
   }
@@ -325,6 +328,7 @@ export default class Tree extends View {
       }
       const arrived = tree && !this.tree;
       Object.assign(this,{id,session,base,live,tree,at,active:true,title:data?.title});
+      if (opening || explicit) this.endSearch();
       if (opening) this.openGroups.clear();
       if (explicit || opening || arrived) {
         this.stage = null;
@@ -355,6 +359,7 @@ export default class Tree extends View {
     if (this.live && op !== 'list' && !detail) return;
     if (checking() || this.pending || this.busy || !session || id !== current()?.address || !/^[\w-]+$/.test(id)) return;
     if (!['detail','list','jump','keep','summary','drop','switch','delete'].includes(op)) return;
+    if (op === 'switch' && this.stage !== 'switch') return;
     if (['drop','delete'].includes(op) && this.stage !== 'confirm') return;
     if (op !== 'list' && (!this.rows.includes(row) || (!detail && !!row.branch !== ['switch','delete'].includes(op)))) return;
     const command = {op,session,revision:tree?.revision || '',id:row?.branch?.id ?? row?.entry.id ?? ''};
@@ -384,7 +389,50 @@ export default class Tree extends View {
       } finally { if (this.busy === request) this.busy = null; cx.notify(); }
     });
   }
+  beginSearch() {
+    const {scroll,filter,selected,detailId,full,page,open,openGroups,follow,readY} = this;
+    this.origin = {scroll,filter,selected,detailId,full,page,open,openGroups,follow,readY};
+    this.scroll = ScrollHandle.new();
+    this.open = new Set(open);
+    this.openGroups = new Set(openGroups);
+    this.searching = true;
+    this.follow = this.filterMenu = false;
+    this.filter = this.readY = 0;
+    this.motion = this.arrival = this.jump = this.requested = this.reveal = this.stage = null;
+    this.input.focus();
+  }
+  endSearch() {
+    if (!this.searching) return;
+    this.searching = false;
+    this.input.set_value('');
+    Object.assign(this,this.origin);
+    this.origin = this.stage = this.motion = this.arrival = this.jump = this.requested = this.reveal = null;
+    if (this.page?.loading || this.page?.revision !== this.base?.revision) this.page = null;
+    // An arrival during search must not silently move the restored reading position.
+    const restored = this.rows.find(r=>r.entry.id===this.selected);
+    if (!restored && this.selected) this.selectCurrent();
+    else if (!restored?.entry.current) this.follow = false;
+  }
+  visit(row) {
+    if (!this.searching && this.selected && this.selected !== row.entry.id) {
+      this.past.push(this.selected);
+      if (this.past.length > 100) this.past.shift();
+      this.future.length = 0;
+    }
+    this.select(row);
+  }
+  navigate(from,to) {
+    while (from.length) {
+      const id = from.pop();
+      const row = this.rows.find(r=>r.entry.id===id);
+      if (!row || id === this.selected) continue;
+      if (this.selected) to.push(this.selected);
+      this.select(row);
+      break;
+    }
+  }
   selectCurrent(explicit=false) {
+    if (explicit) this.endSearch();
     this.filter = 0;
     this.filterMenu = false;
     const row = this.rows.find(r => r.entry.current);
@@ -426,7 +474,7 @@ export default class Tree extends View {
     const t = theme(), accent = t.ansi6, danger = t.ansi1;
     const text = (value,color=t.foreground) => div().text_color(color).child(value);
     const click = (el,id,fn) => el.id('tree-'+id).cursor_pointer().hover(s => s.bg(t.hover))
-      .on_mouse_down('left',(_,cx) => cx.stop_propagation()).on_click((_,cx) => { cx.stop_propagation(); fn(cx); cx.notify(); });
+      .on_mouse_down('left',(_,cx) => cx.stop_propagation()).on_click((event,cx) => { cx.stop_propagation(); fn(cx,event); cx.notify(); });
     const button = (id,name,fn,color=accent) => click(text(name,color).rounded(5).px(6).py(5).flex_none(),id,fn);
     const bar = () => h_flex().items_center().gap(5).flex_none();
     const icon = (name,color=accent) => svg(`mods/jcode-tree/${name}.svg`).size(16).flex_none().text_color(color);
@@ -435,13 +483,10 @@ export default class Tree extends View {
     const root = v_flex().size_full().px(14).text_size(12).text_color(t.foreground).bg(t.surface);
     root.child(bar().h(42).child(icon('fork'))
       .child(text('会话树').font_semibold().text_size(15).flex_1())
-      .child(action('search','search','',()=>{
-        this.motion = this.arrival = this.jump = this.requested = this.reveal = null;
-        this.filterMenu=false;
-        this.filter=0;
-        this.searching = !this.searching;
-        if (this.searching) this.input.focus(); else this.input.set_value('');
-      },this.searching?accent:t.muted).tooltip('搜索'))
+      .when(!this.searching && this.past.length,el=>el.child(button('back','←',()=>this.navigate(this.past,this.future)).tooltip('后退')))
+      .when(!this.searching && this.future.length,el=>el.child(button('forward','→',()=>this.navigate(this.future,this.past)).tooltip('前进')))
+      .child(action('search','search',this.searching?'退出':'',()=>this.searching ? this.endSearch() : this.beginSearch(),
+        this.searching?accent:t.muted).tooltip(this.searching?'返回搜索前的位置':'搜索'))
       .child(action('reload','refresh','',cx => this.send('list',cx),t.muted).tooltip('刷新'))
       .child(action('close','close','',() => {this.active=false; this.stage=null; run('layout.hide',{id:'panel'});},t.muted)));
     root.child(div().h(1).bg(t.border).flex_none());
@@ -453,7 +498,8 @@ export default class Tree extends View {
     else if (this.receiptError) root.child(text(this.receiptError,danger).py(6));
     else if (busy && !this.message) root.child(text('会话正忙，显示上次加载的记录',t.muted).py(6));
     else if (this.message || this.tree?.error) root.child(text(this.message || this.tree.error,danger).py(6));
-    if (!this.tree) return root.child(text('等待会话树数据…',t.muted));
+    if (!this.tree) return this.message ? root : root.child(text('等待会话树数据…',t.muted));
+    if (this.tree.error && !this.tree.entries.length) return root;
     const tint = alpha => accent?.startsWith('#') ? accent.slice(0,7)+alpha : t.selected;
     const tree = this.tree, matches = this.matches();
     root.child(bar().h(34).child(text(this.title || readable(agent.title)).text_size(14).font_semibold().flex_1().min_w(0).truncate())
@@ -477,8 +523,14 @@ export default class Tree extends View {
       root.child(menu);
     }
     root.child(div().h(1).bg(t.border).flex_none());
-    if (this.searching) root.child(bar().h(32).child(div().flex_1().min_w(0).child(Input.new(this.input)))
-      .when(!!this.input.value(),el => el.child(text(`${matches.findIndex(r=>r.entry.id===this.selected)+1}/${matches.length}`,t.muted))
+    const searching = this.searching && !!this.input.value().trim();
+    if (this.searching) root.on_key_down((ev,cx)=>{
+      if (ev.key === 'escape') this.endSearch();
+      else if (ev.key === 'up' || ev.key === 'down') this.locate(ev.key === 'up' ? -1 : 1);
+      else return;
+      cx.stop_propagation(); cx.notify();
+    }).child(bar().h(32).child(div().flex_1().min_w(0).child(Input.new(this.input)))
+      .when(searching && matches.length>0,el => el.child(text(`${matches.findIndex(r=>r.entry.id===this.selected)+1}/${matches.length}`,t.muted))
         .child(action('prev','up','',()=>this.locate(-1))).child(action('next','down','',()=>this.locate(1)))));
     const list = v_flex().id('tree-list').flex_1().min_h(0).py(6).overflow_y_scroll().track_scroll(this.scroll)
       .on_scroll_wheel((event,cx) => {
@@ -490,7 +542,7 @@ export default class Tree extends View {
     // Track each visible path through its last child, including variable-height cards.
     const grouped = !this.filter && !this.searching;
     const folded = id => grouped && !this.openGroups.has(id);
-    const visible = this.filter ? filtered : this.rows.filter(({path,branch,entry,ownerId}) =>
+    const visible = searching ? matches : this.filter ? filtered : this.rows.filter(({path,branch,entry,ownerId}) =>
       !(ownerId && folded(ownerId)) &&
       path.every(b => this.open.has(b.id) || (b === branch && b.entries[0] === entry)));
     const ends = new Map();
@@ -507,6 +559,7 @@ export default class Tree extends View {
     this.windowed = lo>0 || hi<visible.length;
     this.lastY = this.scroll.offset()?.y || 0;
     const jump = this.jump && anchor;
+    if (selectedIndex < 0) this.jump = this.requested = null;
     this.reveal = null;
     let child = 0, cursor = 0;
     const gap = end => {
@@ -522,12 +575,12 @@ export default class Tree extends View {
       const row = visible[index];
       const rowHeight = offsets[index+1]-offsets[index];
       const {entry:e,branch:b,path} = row;
-      const first = !this.filter && b && b.entries[0] === e;
-      const expanded = b && (this.filter || this.open.has(b.id));
+      const first = !searching && !this.filter && b && b.entries[0] === e;
+      const expanded = b && (searching || this.filter || this.open.has(b.id));
       const isCurrent = e.current;
       const containsCurrent = row.groupCurrent && folded(e.id);
       const selected = this.detailId === e.id && (!b || expanded);
-      const depth = Math.min(path.length,5);
+      const depth = searching ? 0 : Math.min(path.length,5);
       const wholeRow = !selected && !(first && !expanded);
       const pad = wholeRow ? 3 : 0;
       const height = rowHeight-2*pad, center = height/2;
@@ -573,9 +626,8 @@ export default class Tree extends View {
           line.child(div().flex_1());
         } else {
           const title = preview(e);
-          const hit = this.searching && this.input.value().trim() && matches.includes(row);
           line.child(text(title,failed ? danger : color).flex_1().min_w(0).truncate()
-            .when(!tool || failed,el=>el.font_semibold()).when(hit,el=>el.bg(t.selected)));
+            .when(!tool || failed,el=>el.font_semibold()));
         }
         if (tool && typeof e.isError === 'boolean')
           line.child(icon(failed?'error':'check',failed?danger:accent).size(14));
@@ -589,22 +641,41 @@ export default class Tree extends View {
           if (containsCurrent) badge.child(icon('dot',accent).size(10));
           line.child(click(badge,'tools-'+e.id,()=>{
             if (closed) this.openGroups.add(e.id); else this.openGroups.delete(e.id);
-            this.select(row,false,selected);
+            this.stage = null;
           }).tooltip((closed?'展开':'收起')+counts+(row.toolFailed?'（含失败）':'')+(containsCurrent?' · 包含当前事件':'')));
         }
         if (isCurrent) line.child(text('当前',accent).text_size(11).bg(tint('18')).rounded(4).px(4));
         const card = v_flex().rounded(7).when(selected,el=>el.border_1().border_color(tint('88')).pb(4));
-        const toggleDetail = ()=>{
+        const canJump = !this.live && !b && kind(e) !== 'summary';
+        const toggleDetail = (cx,event)=>{
+          if (event?.click_count === 2) {
+            if (canJump) this.send('jump',cx,row);
+            else if (!selected) this.visit(row);
+            return;
+          }
           if (selected) {
             this.page=this.detailId=this.stage=this.jump=this.reveal=this.requested=null;
             this.follow=!!(isCurrent || containsCurrent) && !this.filter && !this.searching;
-          } else this.select(row);
+          } else this.visit(row);
         };
-        if (wholeRow) click(box,`entry-${e.id}`,toggleDetail);
-        else click(line.bg(tint('20')).px(8),`entry-${e.id}`,toggleDetail);
+        const target = wholeRow ? box : line.bg(tint('20')).px(8);
+        click(target,'entry-'+e.id,toggleDetail)
+          .on_mouse_down('right',(_,cx)=>{
+            cx.stop_propagation();
+            this.visit(row);
+            this.stage='menu';
+            cx.notify();
+          });
+        if (!selected) target.tooltip(canJump?'单击预览 · 双击跳到聊天 · 右键操作':'单击预览 · 右键操作');
         card.child(line);
         if (selected) {
           const detail = v_flex().px(8);
+          if (b) {
+            const route = ['主线',...path.map(branch=>branch.id)].join(' › ');
+            detail.child(text(route,accent).text_size(11).pt(4).truncate().tooltip(route));
+            const parent = this.rows.find(r=>r.entry.id===b.parent);
+            if (parent) detail.child(text('分叉自 '+label(parent.entry),t.muted).text_size(11).truncate().tooltip(label(parent.entry)));
+          }
           // Herdr consumes an element when it is attached to its parent.
           const compact = preview(e);
           const remote = this.canRead(row);
@@ -621,7 +692,21 @@ export default class Tree extends View {
             this.follow = false;
           },t.muted).text_size(11).px(2);
           const cancel = () => { this.stage=null; };
-          if (!this.live && this.stage) {
+          if (this.stage === 'menu') {
+            const menu = bar().flex_wrap().bg(t.surface).rounded(5);
+            if (canJump) menu.child(button('menu-jump','跳到聊天',cx=>this.send('jump',cx,row)));
+            if (clipped) menu.child(more());
+            if (remote) menu.child(button('menu-read','查看全文',cx=>{cancel(); this.send('detail',cx,row);}));
+            if (!this.live && b) menu.child(button('menu-switch','切换…',()=>{this.stage='switch';}))
+              .child(button('menu-delete','删除分支…',()=>{this.stage='confirm';},danger));
+            if (!this.live && !b) menu.child(button('menu-rewind',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}));
+            detail.child(menu.child(button('cancel','关闭',cancel,t.muted)));
+          } else if (!this.live && b && this.stage === 'switch') {
+            detail.child(text('将离开当前路径，切换到此分支末尾（'+b.entries.length+' 个事件）',accent).py(6))
+              .child(text('末尾 · '+label(b.entries.at(-1)),t.muted).truncate())
+              .child(bar().child(button('cancel','取消',cancel,t.muted))
+                .child(button('confirm-switch','确认切换',cx=>this.send('switch',cx,row))));
+          } else if (!this.live && this.stage) {
             const {main,branches,count} = scope(tree,row);
             const deleting = this.stage === 'confirm';
             const color = deleting ? danger : accent;
@@ -659,7 +744,7 @@ export default class Tree extends View {
           } else if (b) {
             detail.child(bar().child(text('历史分支 · 只读预览',t.muted)).when(clipped,el=>el.child(more())));
             if (!this.live) detail.child(bar()
-              .child(button('switch','切换到末尾',cx=>this.send('switch',cx,row)))
+              .child(button('switch','切换到末尾…',()=>{this.stage='switch';}))
               .child(button('delete','删除分支…',()=>{this.stage='confirm';},danger)));
           } else if (!this.live) {
             const actions = bar().gap(4);
@@ -709,9 +794,9 @@ export default class Tree extends View {
       child++;
     }
     gap(visible.length);
-    if (!visible.length) list.child(text('暂无会话事件',t.muted));
+    if (!visible.length) list.child(text(searching ? '没有匹配' : this.filter ? '没有符合筛选的事件' : '暂无会话事件',t.muted));
     return root.child(list).child(div().h(1).bg(t.border).flex_none()).child(bar().h(42)
-      .child(action('current','current','定位当前',()=>this.selectCurrent(true)))
-      .child(action('collapse','collapse','收起分支',()=>{this.open.clear(); this.stage=null;},t.muted)));
+      .child(action('current','current',this.follow?'定位当前':'返回当前',()=>this.selectCurrent(true)))
+      .when(!searching && !this.filter,el=>el.child(action('collapse','collapse','收起分支',()=>{this.open.clear(); this.stage=null;},t.muted))));
   }
 }
