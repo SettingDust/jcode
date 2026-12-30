@@ -50,7 +50,9 @@ async function harness(explicit=false, initial, extra={}) {
     snapshot:async()=>structuredClone(data),writeTextFile:async(path,json,expected)=>{
       if(path==='/home/.jcode/herdr-panels/tab.tree-watch.json') return watches.push(JSON.parse(json));
       assert.equal(path,'/home/.jcode/herdr-panels/tab.tree-command.json');
-      assert.equal(expected,null); writes.push(JSON.parse(json));
+      assert.equal(expected,null);
+      if(data.failCommandWrite) throw new Error('write failed');
+      writes.push(JSON.parse(json));
     }
   });
   const view=new Tree();
@@ -363,7 +365,7 @@ test('compact rows, raw search and event filters keep the original tree',async()
   const {click,render,texts,icons,writes,view}=await harness(false,tree);
   assert.equal(writes.shift()?.op,'list');
   assert.deepEqual(render(),['e1','e2']);
-  assert.ok(texts.includes('4 项工具') && icons.includes('current.svg'));
+  assert.ok(texts.includes('4 项工具') && !texts.includes('当前'));
   click('tools-e2'); render();
   assert.ok(texts.includes('完成 检查') && texts.includes('终端') && texts.includes('6 个事件'));
   assert.ok(icons.includes('ring.svg') && icons.includes('terminal.svg'));
@@ -381,12 +383,56 @@ test('summaries share the preceding message group without interrupting tool orde
   const {render,click,texts,view,icons}=await harness(false,tree,{treeWatch:true});
   assert.deepEqual(render(),['e1','e2','e6']);
   assert.ok(texts.includes('2 项工具 · 1 条摘要') && texts.includes('1 条摘要'));
+  assert.equal(icons.filter(i=>i==='current.svg').length,1); // footer only
+  assert.ok(!texts.includes('当前'));
+  click('current'); assert.deepEqual(render(),['e1','e2','e6','e7']);
   assert.ok(icons.includes('current.svg') && texts.includes('当前'));
-  click('tools-e2');assert.deepEqual(render(),['e1','e2','e3','e4','e5','e6']);
+  click('tools-e6','tools-e2');assert.deepEqual(render(),['e1','e2','e3','e4','e5','e6']);
   click('tools-e2','tools-e6');assert.deepEqual(render(),['e1','e2','e6','e7']);
   click('tools-e6','search');view.input.set_value('note4');view.locate(0);
   assert.equal(view.selected,'e4');assert.ok(render().includes('e4'));
   click('search');assert.deepEqual(render(),['e1','e2','e6']);
+});
+
+test('current button reveals the actual event without redirecting the owner action',async()=>{
+  const {render,click,view,tips,texts,icons,writes,flush}=await harness(false,historyOf(3),{treeWatch:true});
+  assert.deepEqual(render(),['e1']);
+  assert.ok(tips.some(t=>t.includes('包含当前事件')) && icons.filter(i=>i==='current.svg').length===1);
+  click('entry-e1','jump');assert.equal(writes[0].id,'e1');
+  click('current');assert.deepEqual(render(),['e1','e2','e3']);
+  assert.equal(view.selected,'e3');assert.equal(view.reveal,2);
+  assert.equal(texts.filter(t=>t==='当前').length,1);
+  await flush();
+  click('entry-e3','jump');assert.equal(writes[1].id,'e3');
+});
+
+test('failed command write releases the pending jump for retry',async()=>{
+  const {click,view,writes,data,flush}=await harness(false,historyOf(3),{treeWatch:true,treeReceipts:true});
+  data.failCommandWrite=true;
+  click('entry-e1','jump');await flush();
+  assert.equal(writes.length,0);
+  assert.equal(view.pending,null);assert.equal(view.busy,null);
+  assert.match(view.message,/无法写入/);
+  data.failCommandWrite=false;
+  click('jump');await flush();
+  assert.equal(writes.length,1);assert.equal(writes[0].id,'e1');
+  assert.equal(view.pending.id,writes[0].requestId);assert.equal(view.message,null);
+});
+
+test('commands wait for matching execution receipts even without a new revision',async()=>{
+  const {click,view,writes,data,refresh,advance}=await harness(false,historyOf(3),{treeWatch:true,treeReceipts:true});
+  click('entry-e1','jump','jump');assert.equal(writes.length,1);
+  const {session,requestId}=writes[0];assert.ok(requestId);
+  data.treeAck={session:'other',requestId,state:'done'};await refresh();assert.ok(view.pending);
+  data.treeAck={session,requestId,state:'accepted'};await refresh();assert.ok(view.pending.accepted);
+  data.treeAck.state='done';await refresh();assert.equal(view.pending,null);
+  click('jump');await refresh();assert.ok(view.pending);
+  data.treeRejected={session,requestId:writes[1].requestId,state:'error',message:'busy'};
+  await refresh();assert.equal(view.receiptError,'busy');assert.equal(view.pending,null);
+  click('jump');advance(31000);await refresh();assert.match(view.receiptError,/未收到/);
+  assert.equal(writes.length,3);
+  click('jump');data.tree={...historyOf(2),session:'other'};await refresh();
+  assert.equal(view.pending,null);assert.equal(view.receiptError,null);
 });
 
 test('tool groups stay independent across messages, live updates and search',async()=>{
@@ -398,7 +444,7 @@ test('tool groups stay independent across messages, live updates and search',asy
   data.treeLive={session:'s',revision:'live',entries:[{role:'read',text:'needle',id:'l',current:true}]};
   await refresh();
   assert.deepEqual(render(),['e1','e4']);
-  assert.ok(texts.includes('3 项工具') && texts.includes('当前'));
+  assert.ok(texts.includes('3 项工具') && !texts.includes('当前'));
   assert.equal(view.reveal,1);
   click('tools-e1'); assert.deepEqual(render(),['e1','e2','e3','e4']);
   click('tools-e4'); assert.equal(render().length,7);

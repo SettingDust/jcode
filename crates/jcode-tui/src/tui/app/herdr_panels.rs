@@ -28,6 +28,7 @@ pub(super) struct Panels {
     thread: Option<std::thread::JoinHandle<()>>,
     live: tree::Live,
     tree_commands: Option<std::sync::mpsc::Receiver<Value>>,
+    pub(super) tree_rejection: Value,
     checked: Option<Instant>,
     session: String,
     workers: String,
@@ -142,8 +143,13 @@ impl Panels {
                                 crate::timeline_reports::load(session).unwrap_or_default();
                             attach_timeline(&mut value, &feed, &reports);
                         }
-                        let _ =
-                            history.publish_snapshot(&path, &mut previous, value, SystemTime::now());
+                        let result = history.publish_snapshot(
+                            &path,
+                            &mut previous,
+                            value,
+                            SystemTime::now(),
+                        );
+                        tree.finish_publish(result.is_ok());
                     }
                 }
                 cleanup(&path, &mut previous);
@@ -179,6 +185,15 @@ impl Panels {
                 data["timelineThread"] = app.journal.panel_thread(session);
                 data["timelineModel"] = json!(app.journal.report_model());
                 data["treeNumber"] = json!(app.tree_number);
+                data["treeReceipts"] = json!(true);
+                for (key, receipt) in [
+                    ("treeAck", &app.tree.receipt),
+                    ("treeRejected", &self.tree_rejection),
+                ] {
+                    if receipt["session"] == session {
+                        data[key] = receipt.clone();
+                    }
+                }
                 let tree = app
                     .tree_snapshot
                     .as_ref()

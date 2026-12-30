@@ -149,6 +149,7 @@ impl App {
         }
         if jump.session != *self.remote_session_id.as_ref().unwrap_or(&self.session.id) {
             *jump = Jump::default();
+            self.finish_tree_request(Some("会话已切换"));
             return false;
         }
         if let Some((command, visible, start)) = &jump.loading {
@@ -169,8 +170,10 @@ impl App {
             jump.pending = false;
             if let Some(row) = row {
                 self.scroll_offset = row;
+                self.finish_tree_request(None);
             } else {
                 *jump = Jump::default();
+                self.finish_tree_request(Some("该事件没有可显示的聊天内容"));
                 self.set_status_notice("该事件没有可显示的聊天内容");
             }
             return true;
@@ -180,7 +183,11 @@ impl App {
                 .target
                 .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(2))
         {
+            let interrupted = jump.pending;
             *jump = Jump::default();
+            if interrupted {
+                self.finish_tree_request(Some("聊天定位已中断"));
+            }
             return true;
         }
         false

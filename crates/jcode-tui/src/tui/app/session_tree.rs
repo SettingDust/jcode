@@ -151,6 +151,7 @@ pub(super) struct Tree {
     notice: String,
     escape: Option<Instant>,
     pub(super) queued: Option<Value>,
+    pub(super) receipt: Value,
     pub(super) pending: Option<u64>,
     pub(super) replacing: bool,
     session: String,
@@ -224,7 +225,7 @@ impl Tree {
             depth = row.depth + 1;
             self.rows.push(row);
         }
-        self.locate(number);
+        self.locate(number, number.is_some());
         if number.is_none()
             && let Some((session, id, branch)) = self.bookmark.take()
             && session == self.session
@@ -272,15 +273,18 @@ impl Tree {
         self.mode = Mode::Browse;
         self.open = false;
     }
-    fn locate(&mut self, number: Option<usize>) {
+    fn locate(&mut self, number: Option<usize>, reveal: bool) {
         self.detail_open = false;
         self.query.clear();
         self.filter = 0;
-        if let Some(n) = number
+        if reveal
             && let Some(owner) = self
                 .rows
                 .iter()
-                .find(|r| r.branch.is_none() && r.entry.number == Some(n))
+                .find(|r| {
+                    r.branch.is_none()
+                        && number.map_or(r.entry.current, |n| r.entry.number == Some(n))
+                })
                 .and_then(|r| r.tools.owner)
         {
             self.rows[owner].tools.open = true;
@@ -419,7 +423,7 @@ impl Tree {
                 Key::Char('n') if !self.query.is_empty() => {
                     self.selected = (self.selected + 1) % self.visible.len().max(1)
                 }
-                Key::Char('g') => self.locate(None),
+                Key::Char('g') => self.locate(None, true),
                 Key::Up | Key::Char('k') => self.selected = self.selected.saturating_sub(1),
                 Key::Down | Key::Char('j') => {
                     self.selected = (self.selected + 1).min(self.visible.len().saturating_sub(1))
@@ -604,8 +608,46 @@ impl App {
             self.tree.escape = None;
         }
     }
+    pub(super) fn finish_tree_request(&mut self, error: Option<&str>) {
+        let receipt = &mut self.tree.receipt;
+        if receipt["state"] == "accepted" {
+            receipt["state"] = json!(if error.is_some() { "error" } else { "done" });
+            receipt["message"] = json!(error);
+        }
+    }
+
     pub(super) fn send_tree_command(&mut self, command: Value) {
-        if self.tree.pending.is_some() || self.tree.queued.is_some() {
+        let panel_request = command["requestId"].as_str();
+        let busy = self.tree.pending.is_some()
+            || self.tree.queued.is_some()
+            || self.tree.receipt["state"] == "accepted";
+        if busy {
+            if panel_request.is_some() {
+                self.herdr_panels.get_mut().tree_rejection = json!({
+                    "requestId":command["requestId"], "session":command["session"],
+                    "state":"error", "message":"上一项操作尚未完成，请稍后重试"
+                });
+            } else if command["op"] != "list" {
+                self.set_status_notice("上一项会话树操作尚未完成");
+            }
+            return;
+        }
+        if let Some(id) = panel_request {
+            self.tree.receipt =
+                json!({"requestId":id,"session":command["session"],"state":"accepted"});
+        }
+        if let Some(deadline) = command["expiresAt"].as_u64()
+            && std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                >= deadline as u128
+        {
+            self.finish_tree_request(Some("操作已过期，请重新选择"));
+            return;
+        }
+        if self.is_processing && command["op"] == "list" && command["session"].is_string() {
+            self.finish_tree_request(Some("会话正忙，请稍后刷新"));
             return;
         }
         if command["op"] == "jump" {
@@ -655,6 +697,7 @@ impl App {
         }
     }
     pub(super) fn tree_error(&mut self, message: String) {
+        self.finish_tree_request(Some(&message));
         self.tree.pending = None;
         self.tree.replacing = false;
         self.tree.notice = message.clone();
@@ -667,6 +710,7 @@ impl App {
         self.tree.pending = None;
         self.tree.replacing = false;
         if self.tree.session != *self.remote_session_id.as_ref().unwrap_or(&self.session.id) {
+            self.finish_tree_request(Some("会话已切换"));
             return;
         }
         if data["tree"].is_object() {
@@ -682,11 +726,30 @@ impl App {
             self.tree_error(e.into());
             return;
         }
+        self.finish_tree_request(data["tree"]["error"].as_str());
         if data["changed"] == true {
             self.tree.open = false;
-            if let Some(text) = data["refill"].as_str() {
-                self.input = text.into();
-                self.cursor_pos = self.input.len();
+            if let Some(text) = data["refill"].as_str().filter(|text| !text.is_empty()) {
+                // Check at receipt time, including edits made while the jump was pending.
+                if self.input.is_empty()
+                    && self.pending_images.is_empty()
+                    && self.pasted_contents.is_empty()
+                    && self.detached_images.is_empty()
+                {
+                    self.input = text.into();
+                    self.cursor_pos = self.input.len();
+                    self.reset_tab_completion();
+                    self.sync_model_picker_preview_from_input();
+                } else if self.stashed_input.is_none() {
+                    self.stashed_input = Some(super::input::ComposerDraft::from_text(text));
+                    self.set_status_notice("已保留输入，按 Ctrl+S 切换到回填内容");
+                } else {
+                    self.tree_refills
+                        .push((self.tree.session.clone(), text.into()));
+                    self.set_status_notice(
+                        "已保留输入和暂存草稿，输入框为空时按 Ctrl+S 取回回填内容",
+                    );
+                }
             }
             self.follow_chat_bottom();
         }
@@ -915,7 +978,8 @@ impl Tree {
             let selected = pos == t.selected;
             let tools_open =
                 r.tools.open && (!r.head || t.expanded.contains(r.branch.as_ref().unwrap()));
-            let current = e.current || (t.grouped() && !tools_open && r.tools.current);
+            let current = e.current;
+            let hidden_current = t.grouped() && !tools_open && r.tools.current;
             let rail = if r.head {
                 let arrow = if t.expanded.contains(r.branch.as_ref().unwrap()) {
                     "▾"
@@ -933,6 +997,8 @@ impl Tree {
                     "  ".repeat((r.depth - 1).min(8)),
                     if end { "  ╰" } else { "  │" }
                 )
+            } else if hidden_current {
+                "●".into()
             } else if current {
                 "◉".into()
             } else {
@@ -992,7 +1058,7 @@ impl Tree {
             };
             let mut prefix = vec![Span::styled(
                 format!("{rail} "),
-                if current {
+                if current || hidden_current {
                     accent
                 } else if e.tool() {
                     dim
@@ -1047,6 +1113,58 @@ impl Tree {
 #[cfg(test)]
 mod tree_key_tests {
     use super::*;
+
+    #[test]
+    fn tree_refill_preserves_edits_and_stash_at_receipt() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.tree.session = app
+            .remote_session_id
+            .clone()
+            .unwrap_or_else(|| app.session.id.clone());
+        app.input = "新输入 [image 1]".into();
+        app.cursor_pos = "新".len();
+        app.pending_images.push(("image/png".into(), "data".into()));
+        app.pasted_contents.push("paste".into());
+        app.receive_tree(json!({"changed":true,"refill":"原消息"}));
+        app.receive_tree(json!({"changed":true,"refill":"第二条"}));
+        assert_eq!(app.input, "新输入 [image 1]");
+        app.toggle_input_stash();
+        assert_eq!(app.input, "原消息");
+        assert_eq!(app.cursor_pos, app.input.len());
+        assert!(app.pending_images.is_empty() && app.pasted_contents.is_empty());
+        app.toggle_input_stash();
+        assert_eq!(app.input, "新输入 [image 1]");
+        assert_eq!(app.cursor_pos, "新".len());
+        assert_eq!(app.pending_images[0].1, "data");
+        assert_eq!(app.pasted_contents, ["paste"]);
+        app.input.clear();
+        app.cursor_pos = 0;
+        app.pending_images.clear();
+        app.pasted_contents.clear();
+        app.toggle_input_stash();
+        assert_eq!(app.input, "第二条");
+        assert_eq!(app.cursor_pos, app.input.len());
+        app.toggle_input_stash();
+        assert_eq!(app.input, "原消息");
+    }
+
+    #[test]
+    fn tree_refill_preserves_attachment_only_input() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.tree.session = app
+            .remote_session_id
+            .clone()
+            .unwrap_or_else(|| app.session.id.clone());
+        app.pending_images.push(("image/png".into(), "data".into()));
+        app.receive_tree(json!({"changed":true,"refill":"回填"}));
+        assert!(app.input.is_empty());
+        app.toggle_input_stash();
+        assert_eq!(app.input, "回填");
+        assert!(app.pending_images.is_empty());
+        app.toggle_input_stash();
+        assert_eq!(app.input, "[image 1]");
+        assert_eq!(app.pending_images[0].1, "data");
+    }
 
     #[test]
     fn tree_42_columns() {
@@ -1176,12 +1294,14 @@ mod tree_key_tests {
         };
         tree.load(data, None);
         let mut terminal = Terminal::new(TestBackend::new(42, 20)).unwrap();
-        for (role, label) in [
-            ("assistant", "助手"),
-            ("terminal", "终端"),
-            ("assistant", "助手"),
+        for (key, role, label) in [
+            (None, "assistant", "助手"),
+            (Some('g'), "terminal", "终端"),
+            (Some('t'), "assistant", "助手"),
         ] {
-            tree.key(Key::Char('g'));
+            if let Some(key) = key {
+                tree.key(Key::Char(key));
+            }
             assert_eq!(tree.rows[tree.visible[tree.selected]].entry.role, role);
             terminal.draw(|frame| tree.paint(frame, None)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -1194,16 +1314,18 @@ mod tree_key_tests {
                 })
                 .collect::<Vec<_>>();
             assert!(
-                lines
-                    .iter()
-                    .any(|line| line.contains(label) && line.contains("当前")),
+                lines.iter().any(|line| line.contains(label)
+                    && if role == "assistant" {
+                        line.contains('●') && !line.contains("当前")
+                    } else {
+                        line.contains("当前")
+                    }),
                 "{lines:?}"
             );
             assert_eq!(
                 lines.iter().any(|line| line.contains("终端")),
                 role == "terminal"
             );
-            tree.key(Key::Char('t'));
         }
     }
     #[test]
@@ -1248,15 +1370,14 @@ mod tree_key_tests {
             })
             .collect::<Vec<_>>();
         assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("助手") && line.contains("4项工具·1条摘要当前")),
+            lines.iter().any(|line| line.contains("●助手")
+                && line.contains("4项工具·1条摘要")
+                && !line.contains("当前")),
             "{lines:?}"
         );
         assert!(lines.iter().any(|line| line.contains("用户")
             && line.contains("1条摘要")
             && !line.contains("项工具")));
-        tree.key(Key::Char('t'));
         tree.key(Key::Char('g'));
         assert_eq!(tree.rows[tree.visible[tree.selected]].entry.id, "last");
         tree.key(Key::Char('t'));

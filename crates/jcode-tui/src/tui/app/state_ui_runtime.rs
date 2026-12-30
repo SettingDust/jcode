@@ -510,6 +510,21 @@ impl App {
             self.set_status_notice("Clear attachments before reviewing held input");
             return;
         }
+        let stash = stash
+            || !self.pending_images.is_empty()
+            || !self.pasted_contents.is_empty()
+            || !self.detached_images.is_empty();
+        if !stash && !self.tree_refills.is_empty() {
+            let session = self.remote_session_id.as_ref().unwrap_or(&self.session.id);
+            if let Some(index) = self.tree_refills.iter().rposition(|(id, _)| id == session) {
+                self.input = self.tree_refills.remove(index).1;
+                self.cursor_pos = self.input.len();
+                self.reset_tab_completion();
+                self.sync_model_picker_preview_from_input();
+                self.set_status_notice("已取回会话树回填内容，Ctrl+S 可切换暂存草稿");
+                return;
+            }
+        }
         let (mut draft, notice) = match (self.stashed_input.take(), stash) {
             (None, false) => return,
             (Some(draft), false) => (draft, "📋 Input restored from stash"),
@@ -518,6 +533,19 @@ impl App {
         };
         draft.swap(self);
         self.stashed_input = stash.then_some(draft);
+        // Preview sync detaches media without markers, including attachment-only drafts.
+        if self.input.is_empty() {
+            for (index, (mime, data)) in self.pending_images.iter().enumerate() {
+                if !data.is_empty() {
+                    if !self.input.is_empty() {
+                        self.input.push(' ');
+                    }
+                    self.input
+                        .push_str(&crate::tui::attachment::marker(mime, index + 1));
+                }
+            }
+            self.cursor_pos = self.input.len();
+        }
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice(notice);

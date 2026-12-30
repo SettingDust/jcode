@@ -167,7 +167,6 @@ impl App {
             if action["session"]
                 .as_str()
                 .is_some_and(|id| Some(id) == self.active_client_session_id())
-                && !(self.is_processing && action["op"] == "list")
             {
                 self.send_tree_command(action);
             }
@@ -179,6 +178,7 @@ impl App {
             || self.is_processing
             || self.tree.pending.is_some()
             || self.tree.queued.is_some()
+            || self.tree.receipt["state"] == "accepted"
         {
             return;
         }
@@ -211,11 +211,46 @@ impl App {
 pub(super) struct Bridge {
     command: PathBuf,
     tx: SyncSender<Value>,
-    parts: Vec<PathBuf>,
-    revision: String,
+    deferred: Option<Value>,
+    current: TreeParts,
+    pending: Option<TreeParts>,
+}
+
+#[derive(Default)]
+struct TreeParts {
+    meta: Value,
+    files: Vec<PathBuf>,
+}
+
+impl Drop for TreeParts {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 impl Bridge {
+    fn forward_command(&mut self, data: &mut Value) {
+        use std::sync::mpsc::TrySendError;
+        let action = self.deferred.take().or_else(|| {
+            let raw = std::fs::read(&self.command).ok()?;
+            std::fs::remove_file(&self.command).ok()?;
+            serde_json::from_slice(&raw).ok()
+        });
+        let Some(action) = action.filter(|a| a["session"] == data["context"]["session"]) else {
+            return;
+        };
+        match self.tx.try_send(action) {
+            Ok(()) => {}
+            Err(TrySendError::Full(action)) => self.deferred = Some(action),
+            Err(TrySendError::Disconnected(action)) => {
+                data["treeAck"] = json!({"requestId":action["requestId"],"session":action["session"],
+                    "state":"error","message":"会话树连接已断开，请重新打开"});
+            }
+        }
+    }
+
     pub(super) fn new(dir: &Path, id: &str, tx: SyncSender<Value>) -> Self {
         let command = dir.join(format!("{id}.tree-command.json"));
         // Terminal addresses are reused after a restart.
@@ -223,73 +258,118 @@ impl Bridge {
         Self {
             command,
             tx,
-            parts: Vec::new(),
-            revision: String::new(),
+            deferred: None,
+            current: TreeParts::default(),
+            pending: None,
         }
     }
 
     pub(super) fn clear(&mut self) {
-        for part in self.parts.drain(..) {
-            let _ = std::fs::remove_file(part);
+        self.pending = None;
+        self.current = TreeParts::default();
+    }
+
+    pub(super) fn finish_publish(&mut self, published: bool) {
+        if let Some(next) = self.pending.take()
+            && published
+        {
+            self.current = next;
         }
-        self.revision.clear();
     }
 
     pub(super) fn sync(&mut self, data: &mut Value, snapshot: Option<&Value>) {
-        if let Ok(raw) = std::fs::read(&self.command)
-            && std::fs::remove_file(&self.command).is_ok()
-            && let Ok(action) = serde_json::from_slice::<Value>(&raw)
-            && action["session"] == data["context"]["session"]
-        {
-            let _ = self.tx.try_send(action);
-        }
+        self.forward_command(data);
+        self.pending = None;
         let tree = snapshot.unwrap_or(&Value::Null);
-        let Some(revision) = tree["revision"].as_str().filter(|s| safe_id(s)) else {
-            self.clear();
+        let session = data["context"]["session"].as_str().unwrap_or_default();
+        let Some(revision) = tree["revision"]
+            .as_str()
+            .filter(|s| safe_id(s) && !session.is_empty() && tree["session"] == session)
+        else {
+            self.pending = Some(TreeParts::default());
+            data["tree"] = Value::Null;
             return;
         };
-        if revision != self.revision {
-            self.clear();
-            let Ok(raw) = serde_json::to_string(tree) else {
-                return;
-            };
-            // The desktop SDK caps each read at 1 MiB. Allow for JSON escaping.
-            let mut rest = raw.as_str();
-            if rest.len() > 384 * 1024 {
-                while !rest.is_empty() {
-                    let end = rest.floor_char_boundary(384 * 1024);
-                    let (chunk, tail) = rest.split_at(end);
-                    let path = self
-                        .command
-                        .with_extension("")
-                        .with_extension(format!("tree-{revision}-{}.json", self.parts.len()));
-                    if publish(&path, &mut Vec::new(), &json!(chunk)).is_err() {
-                        self.clear();
-                        data["tree"] = json!({"error":"无法写入会话树"});
-                        return;
-                    }
-                    self.parts.push(path);
-                    rest = tail;
-                }
+        let same = self.current.meta["session"] == session;
+        // File names contain only the revision. Never overwrite visible parts.
+        if !self.current.files.is_empty() && self.current.meta["revision"] == revision {
+            if same {
+                data["tree"] = self.current.meta.clone();
+                data["tree"]["error"] = tree["error"].clone();
+            } else {
+                self.pending = Some(TreeParts::default());
+                data["tree"] = json!({"error":"无法写入会话树"});
             }
-            self.revision = revision.to_owned();
+            return;
         }
-        if self.parts.is_empty() {
-            data["tree"] = tree.clone();
-        } else {
-            data["tree"] = json!({"session":tree["session"],"revision":revision,"parts":self.parts.len(),"error":tree["error"]});
+        match self.stage(tree, revision) {
+            Ok(next) => {
+                data["tree"] = next.meta.clone();
+                self.pending = Some(next);
+            }
+            Err(_) if same => data["tree"] = self.current.meta.clone(),
+            Err(_) => {
+                self.pending = Some(TreeParts::default());
+                data["tree"] = json!({"error":"无法写入会话树"});
+            }
         }
     }
-}
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        self.clear();
+
+    fn stage(&self, tree: &Value, revision: &str) -> std::io::Result<TreeParts> {
+        // The desktop SDK caps each read at 1 MiB. Allow for JSON escaping.
+        const LIMIT: usize = 384 * 1024;
+        let raw = serde_json::to_string(tree)?;
+        let mut next = TreeParts::default();
+        if raw.len() <= LIMIT {
+            next.meta = tree.clone();
+            return Ok(next);
+        }
+        let mut rest = raw.as_str();
+        while !rest.is_empty() {
+            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(LIMIT));
+            let path = self
+                .command
+                .with_extension("")
+                .with_extension(format!("tree-{revision}-{}.json", next.files.len()));
+            publish(&path, &mut Vec::new(), &json!(chunk))?;
+            next.files.push(path);
+            rest = tail;
+        }
+        next.meta = json!({"session":tree["session"],"revision":revision,
+            "parts":next.files.len(),"error":tree["error"]});
+        Ok(next)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn herdr_tree_command_backpressure_and_session_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(json!({"op":"list"})).unwrap();
+        let mut bridge = Bridge::new(dir.path(), "t1", tx);
+        let mut data = json!({"context":{"session":"s"}});
+        let command = json!({"session":"s","op":"jump","requestId":"a"});
+        std::fs::write(&bridge.command, command.to_string()).unwrap();
+        bridge.forward_command(&mut data);
+        assert_eq!(rx.try_recv().unwrap()["op"], "list");
+        bridge.forward_command(&mut data);
+        assert_eq!(rx.try_recv().unwrap(), command);
+        bridge.forward_command(&mut data);
+        assert!(rx.try_recv().is_err());
+        bridge.deferred = Some(command.clone());
+        data["context"]["session"] = json!("other");
+        bridge.forward_command(&mut data);
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        data["context"]["session"] = json!("s");
+        bridge.deferred = Some(command);
+        bridge.forward_command(&mut data);
+        assert_eq!(data["treeAck"]["state"], "error");
+    }
+
     #[test]
     fn herdr_tree_watch_expires_and_cannot_cross_sessions() {
         let dir = tempfile::tempdir().unwrap();
@@ -373,6 +453,53 @@ mod tests {
         app.poll_herdr_tree();
         app.poll_herdr_tree();
         assert!(app.herdr_panels.borrow().live.preview.is_none());
+    }
+
+    #[test]
+    fn herdr_tree_publish_failure_retries_and_isolates_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t1.json");
+        let blocked = dir.path().join("blocked.json");
+        std::fs::create_dir(&blocked).unwrap();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        let mut bridge = Bridge::new(dir.path(), "t1", tx);
+        let mut history = super::super::HistoryParts::default();
+        let mut previous = Vec::new();
+        let mut update = |session: &str, revision: &str, target: &Path| {
+            let tree =
+                json!({"session":session,"revision":revision,"entries":["测".repeat(180000)]});
+            let mut data = json!({"context":{"session":session},"overview":revision});
+            bridge.sync(&mut data, Some(&tree));
+            let result = history.publish_snapshot(target, &mut previous, data, SystemTime::now());
+            bridge.finish_publish(result.is_ok());
+            assert_eq!(result.is_ok(), target == path.as_path());
+            serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        let first = update("s", "a", &path);
+        let old = path.with_extension("tree-a-0.json");
+        let bytes = std::fs::read(&old).unwrap();
+        let partial = path.with_extension("tree-b-0.json");
+        let obstacle = path.with_extension("tree-b-1.json");
+        std::fs::create_dir(&obstacle).unwrap();
+        let fallback = update("s", "b", &path);
+        assert_eq!(fallback["overview"], "b");
+        assert_eq!(fallback["tree"], first["tree"]);
+        assert!(!partial.exists());
+        std::fs::remove_dir(&obstacle).unwrap();
+        assert_eq!(update("s", "b", &blocked), fallback);
+        assert_eq!(std::fs::read(&old).unwrap(), bytes);
+        assert!(path.with_extension("tree-a-1.json").is_file());
+        assert!(!partial.exists() && !obstacle.exists());
+        assert_eq!(update("s", "b", &path)["tree"]["parts"], 2);
+        assert!(!old.exists() && partial.is_file() && obstacle.is_file());
+        let switched = update("other", "b", &path);
+        assert!(switched["tree"]["parts"].is_null());
+        assert!(!partial.exists() && !obstacle.exists());
+        assert_eq!(update("other", "b", &path)["tree"]["session"], "other");
+        std::fs::create_dir(path.with_extension("tree-c-1.json")).unwrap();
+        let failed = update("third", "c", &path);
+        assert!(failed["tree"]["session"].is_null());
+        assert!(!partial.exists() && !obstacle.exists());
     }
 
     #[test]

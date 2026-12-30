@@ -75,11 +75,43 @@ fn tree_jump_opens_tool_body_in_completed_group() {
     ));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 36)).unwrap();
     render_and_snap(&app, &mut terminal);
-    app.send_tree_command(serde_json::json!({"op":"jump","id":"e","revision":"rev"}));
+    app.send_tree_command(serde_json::json!({"op":"jump","id":"e","revision":"rev","session":app.session.id,"requestId":"render"}));
+    assert_eq!(app.tree.receipt["state"], "accepted");
     assert_eq!(app.active_tree_jump(), Some((1, true)));
     render_and_snap(&app, &mut terminal);
     let chat = anchored_chat_area(&terminal);
     assert!(chat.contains("receipt1"), "{chat}");
+    app.reconcile_tree_jump();
+    assert_eq!(app.tree.receipt["state"], "done");
+}
+
+#[test]
+fn tree_command_receipt_correlates_rejections_and_remote_completion() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("s".into());
+    let request = |id| serde_json::json!({"op":"list","requestId":id,"session":"s"});
+    let mut expired = request("expired");
+    expired["expiresAt"] = serde_json::json!(1);
+    app.send_tree_command(expired);
+    assert!(app.tree.queued.is_none());
+    assert_eq!(app.tree.receipt["state"], "error");
+    app.send_tree_command(request("first"));
+    assert_eq!(app.tree.receipt["state"], "accepted");
+    app.send_tree_command(request("second"));
+    assert_eq!(
+        app.herdr_panels.borrow().tree_rejection["requestId"],
+        "second"
+    );
+    assert_eq!(app.tree.queued.take().unwrap()["requestId"], "first");
+    app.receive_tree(serde_json::json!({"tree":{"session":"s","revision":"v1"}}));
+    assert_eq!(app.tree.receipt["state"], "done");
+    assert_eq!(app.tree.receipt["requestId"], "first");
+    app.send_tree_command(request("third"));
+    app.tree.queued.take();
+    app.tree_error("failure".into());
+    assert_eq!(app.tree.receipt["state"], "error");
+    assert_eq!(app.tree.receipt["message"], "failure");
 }
 
 #[test]

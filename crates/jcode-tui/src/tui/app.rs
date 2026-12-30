@@ -1765,6 +1765,7 @@ pub struct App {
     scroll_bookmark: Option<usize>,
     // Stashed input: saved via Ctrl+S for later retrieval
     stashed_input: Option<input::ComposerDraft>,
+    tree_refills: Vec<(String, String)>,
     // Only explicit recall can move an unconfirmed hosted send into the composer.
     hosted_drafts: Vec<hosted_input::Draft>,
     // A reload snapshot can precede the first authoritative provider label.

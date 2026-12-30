@@ -1182,6 +1182,14 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
+    pub(super) fn from_text(text: &str) -> Self {
+        Self {
+            input: text.into(),
+            cursor_pos: text.len(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn swap(&mut self, app: &mut App) {
         use std::mem::swap;
         swap(&mut self.input, &mut app.input);

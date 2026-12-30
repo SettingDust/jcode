@@ -182,6 +182,7 @@ export default class Tree extends View {
     this.reveal = null;
     this.open = new Set();
     this.openGroups = new Set();
+    this.busy = this.pending = this.receiptError = null;
     this.detailId = null;
     this.selected = this.stage = this.message = this.jump = this.pendingNumber = null;
     this.input.set_value('');
@@ -240,6 +241,22 @@ export default class Tree extends View {
       const [action, at] = data?.panel || [];
       const explicit = action === 'tree' && at && Date.now()-at < 3000 && (changed || this.at !== at);
       if (changed) this.reset();
+      this.receipts = !!data?.treeReceipts;
+      if (this.pending) {
+        const ack = [data?.treeRejected,data?.treeAck].find(a => a?.session === this.session && a?.requestId === this.pending.id);
+        if (ack?.state === 'done' || ack?.state === 'error') {
+          this.pending = null;
+          this.receiptError = ack.state === 'error' ? ack.message || '操作失败' : null;
+          cx.notify();
+        } else if (Date.now()-this.pending.at > 30000) {
+          this.pending = null;
+          this.receiptError = '未收到执行结果，请刷新确认，避免重复操作';
+          cx.notify();
+        } else if (ack?.state === 'accepted' && !this.pending.accepted) {
+          this.pending.accepted = true;
+          cx.notify();
+        }
+      }
       if (explicit) this.pendingNumber = data.treeNumber;
       if (failed && live) {
         tree = changed ? null : this.base;
@@ -300,7 +317,7 @@ export default class Tree extends View {
   send(op,cx,row) {
     const {id,session,tree} = this;
     if (this.live && op !== 'list') return;
-    if (checking() || this.busy || !session || id !== current()?.address || !/^[\w-]+$/.test(id)) return;
+    if (checking() || this.pending || this.busy || !session || id !== current()?.address || !/^[\w-]+$/.test(id)) return;
     if (!['list','jump','keep','summary','drop','switch','delete'].includes(op)) return;
     if (['drop','delete'].includes(op) && this.stage !== 'confirm') return;
     if (op !== 'list' && (!this.rows.includes(row) || !!row.branch !== ['switch','delete'].includes(op))) return;
@@ -308,20 +325,29 @@ export default class Tree extends View {
     if (op === 'jump') {
       if (!command.revision || !command.id || row.entry.role === 'summary') return;
     }
-    this.busy = true;
-    this.stage = this.message = null;
+    const request = {id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),at:Date.now()};
+    if (this.receipts) {
+      command.requestId = request.id;
+      command.expiresAt = request.at + 30000;
+      this.pending = request;
+    }
+    this.busy = request;
+    this.stage = this.message = this.receiptError = null;
     cx.spawn(async cx => {
       try {
         await writeTextFile(`${home()}/.jcode/herdr-panels/${id}.tree-command.json`,JSON.stringify(command),null);
       } catch {
+        if (this.pending === request) this.pending = null;
         if (session === this.session && id === this.id) this.message = '命令文件忙或无法写入，请稍后重试';
-      } finally { this.busy = false; cx.notify(); }
+      } finally { if (this.busy === request) this.busy = null; cx.notify(); }
     });
   }
-  selectCurrent() {
+  selectCurrent(explicit=false) {
     this.filter = 0;
     this.filterMenu = false;
-    this.select(this.rows.find(r => r.entry.current),true,false);
+    const row = this.rows.find(r => r.entry.current);
+    if (explicit && row?.ownerId) this.openGroups.add(row.ownerId);
+    this.select(row,true,false);
   }
   select(row,follow=false,showDetail=true) {
     // Automatic positioning only moves the scroll anchor. Cards require a user selection.
@@ -380,7 +406,9 @@ export default class Tree extends View {
     if (!agent || agent.address !== this.id) return root.child(text('请选择本地 Jcode 会话',t.muted));
 
     const busy = this.tree?.entries?.length && this.tree.error === '会话正忙，请稍后重试';
-    if (busy && !this.message) root.child(text('会话正忙，显示上次加载的记录',t.muted).py(6));
+    if (this.pending) root.child(text(this.pending.accepted?'正在执行…':'等待会话树响应…',accent).py(6));
+    else if (this.receiptError) root.child(text(this.receiptError,danger).py(6));
+    else if (busy && !this.message) root.child(text('会话正忙，显示上次加载的记录',t.muted).py(6));
     else if (this.message || this.tree?.error) root.child(text(this.message || this.tree.error,danger).py(6));
     if (!this.tree) return root.child(text('等待会话树数据…',t.muted));
     const tint = alpha => accent?.startsWith('#') ? accent.slice(0,7)+alpha : t.selected;
@@ -453,7 +481,8 @@ export default class Tree extends View {
       const {entry:e,branch:b,path} = row;
       const first = !this.filter && b && b.entries[0] === e;
       const expanded = b && (this.filter || this.open.has(b.id));
-      const isCurrent = e.current || (row.groupCurrent && folded(e.id));
+      const isCurrent = e.current;
+      const containsCurrent = row.groupCurrent && folded(e.id);
       const selected = this.detailId === e.id && (!b || expanded);
       const depth = Math.min(path.length,5);
       const box = v_flex().relative().flex_none().pl(depth*16+20);
@@ -510,17 +539,18 @@ export default class Tree extends View {
           const badge = bar().gap(2).flex_none().rounded(4).px(3).py(3)
             .child(text(counts,shade).text_size(11))
             .child(icon(closed?'right':'down',shade).size(12));
+          if (containsCurrent) badge.child(icon('dot',accent).size(10));
           line.child(click(badge,'tools-'+e.id,()=>{
             if (closed) this.openGroups.add(e.id); else this.openGroups.delete(e.id);
             this.select(row,false,selected);
-          }).tooltip((closed?'展开':'收起')+counts+(row.toolFailed?'（含失败）':'')));
+          }).tooltip((closed?'展开':'收起')+counts+(row.toolFailed?'（含失败）':'')+(containsCurrent?' · 包含当前事件':'')));
         }
         if (isCurrent) line.child(text('当前',accent).text_size(11).bg(tint('18')).rounded(4).px(4));
         const card = v_flex().rounded(7).when(selected,el=>el.border_1().border_color(tint('88')).pb(4));
         card.child(click(line.when(selected,el=>el.bg(tint('20')).px(8)),`entry-${e.id}`,()=>{
           if (selected) {
             this.detailId=this.stage=this.jump=this.reveal=this.requested=null;
-            this.follow=!!isCurrent && !this.filter && !this.searching;
+            this.follow=!!(isCurrent || containsCurrent) && !this.filter && !this.searching;
           } else this.select(row);
         }));
         if (selected) {
@@ -597,10 +627,11 @@ export default class Tree extends View {
         box.child(card);
       }
       const motion = this.motion;
-      if (motion && (motion.dy || (isCurrent && this.arrival.fresh))) {
+      const fresh = (isCurrent || containsCurrent) && this.arrival?.fresh;
+      if (motion && (motion.dy || fresh)) {
         box.id('tree-motion-'+motion.id+'-'+e.id);
         if (motion.dy) box.top(motion.start ? motion.dy : 0).transition('top',{duration:190,easing:'ease-out'});
-        if (isCurrent && this.arrival.fresh) box.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
+        if (fresh) box.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
       }
       list.child(box);
       if (jump === e.id) this.reveal = child;
@@ -609,7 +640,7 @@ export default class Tree extends View {
     gap(visible.length);
     if (!visible.length) list.child(text('暂无会话事件',t.muted));
     return root.child(list).child(div().h(1).bg(t.border).flex_none()).child(bar().h(42)
-      .child(action('current','current','定位当前',()=>this.selectCurrent()))
+      .child(action('current','current','定位当前',()=>this.selectCurrent(true)))
       .child(action('collapse','collapse','收起分支',()=>{this.open.clear(); this.stage=null;},t.muted)));
   }
 }
