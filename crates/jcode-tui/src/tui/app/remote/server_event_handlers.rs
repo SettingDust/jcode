@@ -102,6 +102,7 @@ pub(super) fn handle_tool_done(
     app.note_tool_completed(&tool_call, failed);
     app.note_tool_completed_for_subscribe_nudge(&tool_call, duration_secs, &output, failed);
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: display_output,
         tool_calls: vec![],
@@ -153,6 +154,7 @@ pub(super) fn handle_generated_image(
         revised_prompt.as_deref(),
     );
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: summary,
         tool_calls: vec![],

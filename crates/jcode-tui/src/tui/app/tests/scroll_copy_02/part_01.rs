@@ -324,6 +324,7 @@ fn test_copy_selection_reconstructs_wrapped_chat_lines_without_hard_wraps() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: "same physical device: i2c-ELAN900C:00 same vendor/product family: 04F3:4216"
             .to_string(),
@@ -388,6 +389,7 @@ fn test_copy_selection_centered_list_keeps_logical_list_text() {
     let mut app = create_test_app();
     app.set_centered(true);
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: concat!(
             "A goal should support\n\n",
@@ -825,6 +827,7 @@ fn test_ctrl_a_copies_chat_viewport_with_context_when_input_empty() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -893,6 +896,7 @@ fn test_copy_selection_drag_to_top_edge_auto_scrolls_chat() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -1014,6 +1018,7 @@ fn test_edge_autoscroll_is_one_line_per_tick_and_stops_on_release() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -1108,6 +1113,7 @@ fn test_copy_selection_drag_near_top_edge_keeps_auto_scrolling() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -1210,6 +1216,7 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -1319,6 +1326,7 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],
@@ -1435,6 +1443,7 @@ fn test_alt_a_copies_chat_viewport_with_context_when_input_empty() {
         .collect::<Vec<_>>()
         .join("\n");
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: lines,
         tool_calls: vec![],

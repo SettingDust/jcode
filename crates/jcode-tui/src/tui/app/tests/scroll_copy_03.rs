@@ -48,6 +48,7 @@ fn test_prompt_preview_reserves_rows_without_overwriting_visible_history() {
     let mut app = create_test_app();
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "This is a deliberately long prompt preview that should wrap into two preview rows at the top of the viewport".to_string(),
             tool_calls: vec![],
@@ -56,6 +57,7 @@ fn test_prompt_preview_reserves_rows_without_overwriting_visible_history() {
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: App::build_scroll_test_content(0, 20, None),
             tool_calls: vec![],
@@ -755,6 +757,7 @@ fn test_history_anchor_keeps_distance_from_bottom_after_prepend() {
     app.display_messages.insert(
         0,
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: App::build_scroll_test_content(0, 40, None),
             tool_calls: vec![],
@@ -808,6 +811,7 @@ fn test_history_anchor_reconciles_into_scroll_offset_after_render() {
     app.display_messages.insert(
         0,
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: App::build_scroll_test_content(0, 30, None),
             tool_calls: vec![],
@@ -881,6 +885,7 @@ fn compacted_history_app_with_remaining(turns: usize) -> App {
     let rendered = rendered_messages
         .into_iter()
         .map(|msg| DisplayMessage {
+            source_message_id: None,
             role: msg.role,
             content: msg.content,
             tool_calls: msg.tool_calls,
@@ -1547,6 +1552,7 @@ fn test_alt_e_expands_prompt_preview_to_multiple_prompts() {
     let mut msgs = Vec::new();
     for i in 1..=4 {
         msgs.push(DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: format!("question number {i}"),
             tool_calls: vec![],
@@ -1555,6 +1561,7 @@ fn test_alt_e_expands_prompt_preview_to_multiple_prompts() {
             tool_data: None,
         });
         msgs.push(DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: App::build_scroll_test_content(0, 12, None),
             tool_calls: vec![],

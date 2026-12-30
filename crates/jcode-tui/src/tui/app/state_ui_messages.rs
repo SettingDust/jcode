@@ -1211,6 +1211,7 @@ impl App {
         let display_messages = rendered_messages
             .into_iter()
             .map(|msg| DisplayMessage {
+                source_message_id: msg.source_message_id,
                 role: msg.role,
                 content: msg.content,
                 tool_calls: msg.tool_calls,

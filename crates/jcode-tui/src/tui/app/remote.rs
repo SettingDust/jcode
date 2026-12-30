@@ -1390,6 +1390,7 @@ pub(super) fn handle_disconnect(
         let content = app.collapse_reasoning_for_commit(content);
         if !content.trim().is_empty() {
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "assistant".to_string(),
                 content,
                 tool_calls: vec![],
@@ -1421,6 +1422,7 @@ pub(super) fn handle_disconnect(
     state.reconnect_attempts = state.reconnect_attempts.max(1);
     state.reload_recovery_attempted = false;
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "system".to_string(),
         content: reconnect_status_message(app, state, &detail),
         tool_calls: Vec::new(),
@@ -1687,6 +1689,7 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
                 let content = app.collapse_reasoning_for_commit(content);
                 if !content.trim().is_empty() {
                     app.push_display_message(DisplayMessage {
+                        source_message_id: None,
                         role: "assistant".to_string(),
                         content,
                         tool_calls: vec![],

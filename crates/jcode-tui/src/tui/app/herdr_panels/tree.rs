@@ -93,12 +93,19 @@ fn preview(app: &App, session: &str) -> Value {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut entries = Vec::new();
     let mut add = |id: String, role: &str, content: &str, intent: Option<&str>| {
-        let raw: String = content.trim_start().chars().take(180).collect();
-        let text = crate::message::redact_secrets(&raw);
+        let safe = crate::message::redact_secrets(content);
+        let text: String = safe.trim_start().chars().take(180).collect();
         let intent = intent.map(|s| {
-            crate::message::redact_secrets(&s.chars().take(180).collect::<String>()).to_string()
+            crate::message::redact_secrets(s).chars().take(180).collect::<String>()
         });
-        entries.push(json!({"id":id,"role":role,"text":text,"intent":intent,"current":false}));
+        let mut row = json!({"id":id,"role":role,"text":text,"intent":intent,"current":false});
+        if let Some(tool_id) = id.strip_prefix("live-tool-") {
+            row["toolId"] = json!(tool_id);
+        }
+        if content.trim_start().chars().nth(180).is_some() {
+            row["truncated"] = json!(true);
+        }
+        entries.push(row);
     };
     let rows = &app.display_messages;
     let start = rows.len().saturating_sub(128);
@@ -110,7 +117,7 @@ fn preview(app: &App, session: &str) -> Value {
     {
         for (index, m) in rows.iter().enumerate().skip(i) {
             match m.role.as_str() {
-                "user" | "assistant" if !m.content.is_empty() => {
+                "user" | "assistant" | "summary" if !m.content.is_empty() => {
                     add(format!("live-{index}"), &m.role, &m.content, None)
                 }
                 "tool" => {
@@ -148,6 +155,7 @@ fn preview(app: &App, session: &str) -> Value {
         last["current"] = json!(true);
     }
     let mut hash = DefaultHasher::new();
+    crate::session::Session::annotate_tree_entries(&mut entries);
     entries.hash(&mut hash);
     let base = app
         .tree_snapshot
@@ -428,6 +436,11 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["role"], "user");
         assert_eq!(rows[1]["role"], "read");
+        assert_eq!(rows[1]["kind"], "tool");
+        assert_eq!(rows[1]["ownerId"], rows[0]["id"]);
+        assert_eq!(rows[0]["group"]["tools"], 1);
+        assert_eq!(rows[2]["group"]["containsCurrent"], true);
+        assert_eq!(rows[2]["truncated"], true);
         assert_eq!(rows[2]["current"], true);
         assert_eq!(rows[2]["text"].as_str().unwrap().chars().count(), 180);
         assert!(!tail.to_string().contains("hidden"));

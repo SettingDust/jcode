@@ -7,6 +7,7 @@ use crate::session::{RenderedImage, RenderedImageSource};
 
 fn message(role: &str, content: &str) -> HistoryMessage {
     HistoryMessage {
+        source_message_id: None,
         response_stats: None,
         role: role.to_string(),
         content: content.to_string(),
@@ -40,6 +41,10 @@ fn identical_payloads_fingerprint_equal() {
 fn fingerprint_changes_on_content_role_count_and_tool_data() {
     let base = vec![message("user", "hi"), message("assistant", "hello")];
     let fp = history_payload_fingerprint(&base);
+
+    let mut identified = base.clone();
+    identified[0].source_message_id = Some("stored-user".into());
+    assert_ne!(fp, history_payload_fingerprint(&identified));
 
     let content = vec![message("user", "hi"), message("assistant", "hello!")];
     assert_ne!(fp, history_payload_fingerprint(&content));

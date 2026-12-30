@@ -30,6 +30,7 @@ fn compacted_prompt_marker_hydrates_remote_stub_and_composer_numbering() {
         ]
         .into_iter()
         .map(|message| crate::protocol::HistoryMessage {
+            source_message_id: None,
             role: message.role,
             content: message.content,
             tool_calls: None,
@@ -185,6 +186,7 @@ fn test_duplicate_history_for_same_session_is_ignored_after_fast_path_restore() 
             id: 1,
             session_id: "ses_fast_path".to_string(),
             messages: vec![crate::protocol::HistoryMessage {
+                source_message_id: None,
                 response_stats: None,
                 role: "assistant".to_string(),
                 content: "server history replay".to_string(),
@@ -321,6 +323,7 @@ fn test_local_compacted_history_marker_scroll_expands_from_session() {
     let rendered = rendered_messages
         .into_iter()
         .map(|msg| DisplayMessage {
+            source_message_id: None,
             role: msg.role,
             content: msg.content,
             tool_calls: msg.tool_calls,
@@ -391,6 +394,7 @@ fn test_compacted_history_event_applies_expanded_window() {
             session_id: "session_lazy_history".to_string(),
             messages: vec![
                 crate::protocol::HistoryMessage {
+                    source_message_id: None,
                     response_stats: None,
                     role: "system".to_string(),
                     content: "Earlier conversation compacted - 64 older historical messages hidden. Showing 64 of 128 compacted messages. Scroll to the top to load more.".to_string(),
@@ -398,6 +402,7 @@ fn test_compacted_history_event_applies_expanded_window() {
                     tool_data: None,
                 },
                 crate::protocol::HistoryMessage {
+                    source_message_id: None,
                     response_stats: None,
                     role: "assistant".to_string(),
                     content: "older response".to_string(),
@@ -405,6 +410,7 @@ fn test_compacted_history_event_applies_expanded_window() {
                     tool_data: None,
                 },
                 crate::protocol::HistoryMessage {
+                    source_message_id: None,
                     response_stats: None,
                     role: "user".to_string(),
                     content: "current prompt".to_string(),
@@ -760,10 +766,11 @@ fn test_delta_history_rebuilds_transcript_from_advertised_prefix() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    let prefix = vec![
+    let mut prefix = vec![
         DisplayMessage::user("hello".to_string()),
         DisplayMessage::assistant("hi there".to_string()),
     ];
+    prefix[0].source_message_id = Some("stored-user".into());
     app.advertised_history_base = Some(crate::tui::app::AdvertisedHistoryBase {
         session_id: "ses_delta".to_string(),
         base: crate::protocol::HistoryBase {
@@ -783,6 +790,7 @@ fn test_delta_history_rebuilds_transcript_from_advertised_prefix() {
         }]),
     });
     let tail = vec![crate::protocol::HistoryMessage {
+        source_message_id: Some("stored-tail".into()),
         response_stats: None,
         role: "assistant".to_string(),
         content: "new since reload".to_string(),
@@ -806,6 +814,13 @@ fn test_delta_history_rebuilds_transcript_from_advertised_prefix() {
         .map(|m| m.content.as_str())
         .collect();
     assert_eq!(contents, vec!["hello", "hi there", "new since reload"]);
+    let sources: Vec<_> = app
+        .display_messages()
+        .iter()
+        .filter(|m| m.role != "system")
+        .map(|m| m.source_message_id.as_deref())
+        .collect();
+    assert_eq!(sources, vec![Some("stored-user"), None, Some("stored-tail")]);
     assert!(app.advertised_history_base.is_none());
     assert!(remote.has_loaded_history());
 }

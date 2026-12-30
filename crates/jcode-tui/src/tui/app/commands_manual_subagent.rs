@@ -20,6 +20,7 @@ pub(super) fn launch_manual_subagent(app: &mut App, spec: ManualSubagentSpec) {
     };
 
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: tool_call.name.clone(),
         tool_calls: vec![],

@@ -74,6 +74,7 @@ fn test_replace_latest_tool_display_message_updates_latest_match_and_bumps_versi
         intent: None, thought_signature: None, };
 
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "placeholder 1".to_string(),
         tool_calls: vec![],
@@ -82,6 +83,7 @@ fn test_replace_latest_tool_display_message_updates_latest_match_and_bumps_versi
         tool_data: Some(tool_call.clone()),
     });
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "placeholder 2".to_string(),
         tool_calls: vec![],
@@ -121,6 +123,7 @@ fn test_replace_latest_tool_display_message_updates_latest_match_and_bumps_versi
 fn test_replace_latest_tool_display_message_removes_background_lifecycle_card() {
     let mut app = create_test_app();
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "running bash".to_string(),
         tool_calls: vec![],
@@ -211,6 +214,7 @@ fn test_incremental_display_message_counts_match_full_recompute() {
         app.push_display_message(DisplayMessage::assistant(format!("reply {i}")));
         if i % 3 == 0 {
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "tool".to_string(),
                 content: format!("edited file {i}"),
                 tool_calls: vec![],

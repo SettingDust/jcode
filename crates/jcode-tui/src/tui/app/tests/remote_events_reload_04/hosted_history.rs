@@ -14,6 +14,7 @@ fn restore(rows: &[(&str, &str)]) -> App {
     let messages = rows
         .iter()
         .map(|&(role, content)| crate::protocol::HistoryMessage {
+            source_message_id: None,
             role: role.into(),
             content: content.into(),
             tool_calls: None,

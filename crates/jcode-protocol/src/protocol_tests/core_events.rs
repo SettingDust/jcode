@@ -1,4 +1,15 @@
 #[test]
+fn history_source_message_id_defaults_and_roundtrips() -> Result<()> {
+    let mut row: HistoryMessage = serde_json::from_str(r#"{"role":"user","content":"repeat"}"#)?;
+    assert!(row.source_message_id.is_none());
+    assert!(serde_json::to_value(&row)?.get("source_message_id").is_none());
+    row.source_message_id = Some("stored-user".into());
+    let restored: HistoryMessage = serde_json::from_value(serde_json::to_value(row)?)?;
+    assert_eq!(restored.source_message_id.as_deref(), Some("stored-user"));
+    Ok(())
+}
+
+#[test]
 fn provider_oauth_account_label_defaults_and_roundtrips() -> Result<()> {
     for legacy in [
         r#"{"type":"history","id":1,"session_id":"test","messages":[]}"#,
@@ -774,6 +785,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         id: 101,
         session_id: "ses_test_456".to_string(),
         messages: vec![HistoryMessage {
+            source_message_id: None,
             response_stats: None,
             role: "assistant".to_string(),
             content: "hello".to_string(),
@@ -876,6 +888,7 @@ fn test_compacted_history_event_roundtrip() -> Result<()> {
         id: 77,
         session_id: "ses_compact_123".to_string(),
         messages: vec![HistoryMessage {
+            source_message_id: None,
             response_stats: None,
             role: "assistant".to_string(),
             content: "older response".to_string(),
@@ -1035,6 +1048,7 @@ fn test_agent_models_session_setter_and_response_roundtrip() -> Result<()> {
 #[test]
 fn history_prefix_fingerprint_is_stable_and_streaming_consistent() {
     let message = |role: &str, content: &str| HistoryMessage {
+        source_message_id: None,
         response_stats: None,
         role: role.to_string(),
         content: content.to_string(),
@@ -1054,6 +1068,12 @@ fn history_prefix_fingerprint_is_stable_and_streaming_consistent() {
     assert_eq!(streaming.finish(), whole);
     assert_eq!(streaming.base().count, 2);
     assert_ne!(first, whole);
+    let mut identified = messages.clone();
+    identified[0].source_message_id = Some("stored-user".into());
+    assert_ne!(
+        crate::history_prefix_fingerprint(identified.iter().map(crate::HistoryMessageRef::from)),
+        whole
+    );
     // Field boundaries must not alias.
     let shifted = vec![message("user", "hia"), message("ssistant", "hello")];
     assert_ne!(

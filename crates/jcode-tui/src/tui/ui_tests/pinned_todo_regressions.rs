@@ -271,6 +271,7 @@ fn pinned_todos_do_not_duplicate_passive_swarm_gallery_at_any_width() {
 
 fn hidden_todo(payload: &str) -> DisplayMessage {
     DisplayMessage {
+        source_message_id: None,
         role: "tool".into(),
         content: payload.into(),
         tool_calls: Vec::new(),

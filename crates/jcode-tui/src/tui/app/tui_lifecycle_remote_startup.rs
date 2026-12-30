@@ -134,6 +134,7 @@ impl App {
                         let mut fingerprinter = crate::protocol::HistoryFingerprinter::default();
                         for message in &rendered {
                             fingerprinter.push(crate::protocol::HistoryMessageRef {
+                                source_message_id: message.source_message_id.as_deref(),
                                 role: &message.role,
                                 content: &message.content,
                                 tool_calls: &message.tool_calls,
@@ -296,6 +297,7 @@ impl App {
                     );
                 } else {
                     self.push_display_message(DisplayMessage {
+                        source_message_id: None,
                         role: "system".to_string(),
                         content,
                         tool_calls: Vec::new(),

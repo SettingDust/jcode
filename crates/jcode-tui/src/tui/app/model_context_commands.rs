@@ -74,6 +74,7 @@ pub(in crate::tui::app) fn handle_model_command(app: &mut App, trimmed: &str) ->
                     app.provider.active_oauth_account_email().as_deref(),
                 );
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!("✓ Switched to model: {}{}", active_model, auth_suffix),
                     tool_calls: vec![],

@@ -2,6 +2,7 @@ use super::*;
 
 fn message(role: &str, content: String) -> DisplayMessage {
     DisplayMessage {
+        source_message_id: None,
         role: role.into(),
         content,
         tool_calls: vec![],

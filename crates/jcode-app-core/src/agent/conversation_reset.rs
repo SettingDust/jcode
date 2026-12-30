@@ -91,7 +91,7 @@ impl Agent {
     }
 
     pub fn session_tree(&mut self, command: &serde_json::Value) -> Result<serde_json::Value> {
-        if command["op"] == "list" {
+        if matches!(command["op"].as_str(), Some("list" | "detail")) {
             return self.session.session_tree(command);
         }
         let compaction = self.registry.compaction();

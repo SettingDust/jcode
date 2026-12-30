@@ -102,6 +102,7 @@ fn blocked_reason_lives_below_response_not_in_pinned_todos() {
     .to_string();
     let mut state = TestState {
         display_messages: vec![DisplayMessage {
+            source_message_id: None,
             role: "assistant".into(),
             content: "The launcher is repaired.".into(),
             tool_calls: Vec::new(),
@@ -113,6 +114,7 @@ fn blocked_reason_lives_below_response_not_in_pinned_todos() {
         ..Default::default()
     };
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "todos".into(),
         content: payload,
         tool_calls: Vec::new(),

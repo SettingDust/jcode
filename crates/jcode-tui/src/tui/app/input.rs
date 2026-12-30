@@ -4057,6 +4057,7 @@ impl App {
                     )));
                 }
                 self.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!("Activated skill: {} - {}", skill.name, skill.description),
                     tool_calls: vec![],
@@ -4087,6 +4088,7 @@ impl App {
                         ),
                     });
                 self.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "error".to_string(),
                     content: endorsed_hint
                         .unwrap_or_else(|| format!("Unknown skill: /{}", skill_name)),
@@ -4118,6 +4120,7 @@ impl App {
         }
 
         self.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: input.clone(),
             tool_calls: vec![],

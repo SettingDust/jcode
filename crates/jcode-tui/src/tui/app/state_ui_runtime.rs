@@ -196,6 +196,7 @@ impl App {
 
         if let Some(footer) = self.build_turn_footer(duration) {
             self.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "meta".to_string(),
                 content: footer,
                 tool_calls: vec![],

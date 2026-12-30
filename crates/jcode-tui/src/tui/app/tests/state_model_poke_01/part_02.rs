@@ -216,6 +216,7 @@ fn test_removed_pinned_diff_config_renders_inline_without_side_pane() {
     app.diff_mode = legacy.diff_mode;
     assert_eq!(app.diff_mode, crate::config::DiffDisplayMode::Inline);
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "wrote src/demo.rs".to_string(),
         tool_calls: vec![],
@@ -257,6 +258,7 @@ fn test_file_diff_uses_left_splitter_instead_of_rounded_box() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::File;
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "updated demo.rs".to_string(),
         tool_calls: vec![],

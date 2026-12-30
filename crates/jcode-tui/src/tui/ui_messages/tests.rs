@@ -67,6 +67,7 @@ fn render_tool_message_compacts_every_multi_file_diff_header() {
     let first = "/home/user/project/very_long_directory/nested/first.rs";
     let second = "/home/user/project/another_very_long_directory/nested/second.rs";
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".into(),
         content: "Updated 2 files".into(),
         tool_calls: Vec::new(),
@@ -2163,6 +2164,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
         crate::todo::TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE
     );
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -2247,6 +2249,7 @@ fn render_todo_quality_gate_retry_shows_only_changed_goal_fields() {
         crate::todo::TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE,
     );
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -2364,6 +2367,7 @@ fn render_todo_plan_update_card_shows_only_changed_intent_fields() {
         serde_json::to_string_pretty(&update).unwrap(),
     );
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -2469,6 +2473,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
             content.push_str(continuation);
         }
         let msg = DisplayMessage {
+            source_message_id: None,
             role: "tool".to_string(),
             content,
             tool_calls: Vec::new(),
@@ -2574,6 +2579,7 @@ fn batched_todo_keeps_receipt_without_duplicate_progress_card() {
         "--- [1] todo ---\n{todo_output}\n\n--- [2] ls ---\n./\n\n0 files, 0 directories\n\nCompleted: 2 succeeded, 0 failed"
     );
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -2642,6 +2648,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
         crate::todo::TODO_OWNERSHIP_CONTINUATION_MESSAGE
     );
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -2723,6 +2730,7 @@ fn render_system_message_uses_scheduled_task_card() {
 fn render_tool_message_uses_scheduled_card() {
     let _guard = system_glyph_env_lock();
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Scheduled task 'Follow up on the scheduler test' for in 1m (id: sched_abc123)\nWorking directory: /home/jeremy/jcode\nRelevant files: src/tui/ui_messages.rs\nTarget: resume session session_test".to_string(),
         tool_calls: Vec::new(),
@@ -2843,6 +2851,7 @@ fn transcript_assistant_message_omits_tool_summary_restored_from_history() {
     // History restore fills `tool_calls`, live turns do not. The transcript
     // must look the same either way, so no `tool:` line in the chat view.
     let restored = DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: "Formatting touched 2 extra files.".to_string(),
         tool_calls: vec!["bash".to_string(), "todo".to_string()],
@@ -3063,6 +3072,7 @@ fn render_swarm_message_shows_body_for_both_legacy_states() {
 #[test]
 fn render_tool_message_prefers_subagent_title_with_model() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "done".to_string(),
         tool_calls: Vec::new(),
@@ -3094,6 +3104,7 @@ fn render_tool_message_prefers_subagent_title_with_model() {
 fn render_tool_message_shows_intent_and_technical_preview_on_one_line() {
     crate::tui::ui::tools_ui::tests_tool_call_details_override::set(true);
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "ok".to_string(),
         tool_calls: Vec::new(),
@@ -3125,6 +3136,7 @@ fn render_tool_message_shows_intent_and_technical_preview_on_one_line() {
 #[test]
 fn render_tool_message_hides_technical_preview_by_default() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "ok".to_string(),
         tool_calls: Vec::new(),
@@ -3160,6 +3172,7 @@ fn render_tool_message_hides_technical_preview_by_default() {
 #[test]
 fn render_tool_message_keeps_error_summary_when_details_hidden() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Error: command not found: cargoo".to_string(),
         tool_calls: Vec::new(),
@@ -3202,6 +3215,7 @@ fn render_tool_message_keeps_error_summary_when_details_hidden() {
 #[test]
 fn render_tool_message_shows_token_badge() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "x".repeat(7_600),
         tool_calls: Vec::new(),
@@ -3247,6 +3261,7 @@ fn render_tool_message_failures_keep_normal_headers_and_muted_reasons() {
     ] {
         for intent in [None, Some("Inspect 文件 e\u{301}")] {
             let msg = DisplayMessage {
+                source_message_id: None,
                 role: "tool".to_string(),
                 content: "Error: permission denied 文件\nFull diagnostic retained".to_string(),
                 tool_calls: Vec::new(),
@@ -3333,6 +3348,7 @@ fn render_tool_message_failures_keep_normal_headers_and_muted_reasons() {
 #[test]
 fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "--- [1] read ---\nError: permission denied 文件\nFull diagnostic\n\n--- [2] bash ---\nok\n\nCompleted: 1 succeeded, 1 failed".to_string(),
         tool_calls: Vec::new(), duration_secs: None, title: None,
@@ -3448,6 +3464,7 @@ fn compact_shell_reason_keeps_the_cause_after_a_long_path() {
 #[test]
 fn render_tool_message_batch_level_failure_does_not_invent_successful_children() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Error: invalid tool_calls payload".to_string(),
         tool_calls: Vec::new(),

@@ -186,6 +186,10 @@ impl Panels {
                 data["timelineModel"] = json!(app.journal.report_model());
                 data["treeNumber"] = json!(app.tree_number);
                 data["treeReceipts"] = json!(true);
+                data["treeDetails"] = json!(true);
+                if app.tree.panel_detail["session"] == session {
+                    data["treeDetail"] = app.tree.panel_detail.clone();
+                }
                 for (key, receipt) in [
                     ("treeAck", &app.tree.receipt),
                     ("treeRejected", &self.tree_rejection),

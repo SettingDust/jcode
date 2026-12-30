@@ -9,6 +9,7 @@ pub(super) fn flush_stream(app: &mut App) {
         let flushed = app.collapse_reasoning_for_commit(flushed);
         if !flushed.trim().is_empty() {
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "assistant".to_string(),
                 content: flushed,
                 tool_calls: vec![],

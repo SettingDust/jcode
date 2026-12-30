@@ -311,6 +311,7 @@ fn test_wrapped_input_line_count_ignores_prompt_number() {
     };
     for _ in 0..9 {
         app.display_messages.push(DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "previous".to_string(),
             tool_calls: Vec::new(),

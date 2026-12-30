@@ -42,6 +42,7 @@ fn create_scroll_test_app(
     let content = App::build_scroll_test_content(diagrams, padding, None);
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "Scroll test".to_string(),
             tool_calls: vec![],
@@ -50,6 +51,7 @@ fn create_scroll_test_app(
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content,
             tool_calls: vec![],
@@ -76,6 +78,7 @@ fn create_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::TestBacke
     let mut app = create_test_app();
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "Show me some code".to_string(),
             tool_calls: vec![],
@@ -84,6 +87,7 @@ fn create_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::TestBacke
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: "```rust\nfn main() {\n    println!(\"hello\");\n}\n```".to_string(),
             tool_calls: vec![],
@@ -109,6 +113,7 @@ fn create_blockquote_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend
     let mut app = create_test_app();
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "Quote something".to_string(),
             tool_calls: vec![],
@@ -117,6 +122,7 @@ fn create_blockquote_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: "As they say:\n\n> the quick brown fox\n> jumps over the lazy dog\n\nDone."
                 .to_string(),
@@ -463,6 +469,7 @@ fn test_chat_native_scrollbar_hidden_when_content_fits() {
     let mut app = create_test_app();
     app.chat_native_scrollbar = true;
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: "short response".to_string(),
         tool_calls: vec![],

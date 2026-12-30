@@ -32,6 +32,7 @@ fn measure() -> (RoleAreas, RoleAdjacency) {
     // A few sizes, so layout-dependent widgets (wrapping, panes) contribute.
     for (width, height) in [(80u16, 24u16), (120, 40), (60, 20)] {
         let message = |role: &str, content: &str| DisplayMessage {
+            source_message_id: None,
             role: role.to_string(),
             content: content.to_string(),
             tool_calls: vec![],

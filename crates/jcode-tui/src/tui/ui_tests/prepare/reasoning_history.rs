@@ -115,6 +115,7 @@ fn test_prepare_messages_restored_history_matches_live_tool_rows() {
     // The prepared transcript must be identical so a reload never adds a
     // purple `tool: bash` summary above the real tool rows.
     let tool_row = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "ok".to_string(),
         tool_calls: Vec::new(),
@@ -129,6 +130,7 @@ fn test_prepare_messages_restored_history_matches_live_tool_rows() {
         }),
     };
     let assistant = |tool_calls: Vec<String>| DisplayMessage {
+        source_message_id: None,
         role: "assistant".to_string(),
         content: "Checking the repo.".to_string(),
         tool_calls,

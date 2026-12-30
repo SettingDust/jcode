@@ -367,6 +367,7 @@ pub(in super::super) async fn process_remote_followups(
             app.automatic_failover_targets.clear();
             app.automatic_failover_stopped = false;
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "user".to_string(),
                 content: interleave_msg.clone(),
                 tool_calls: vec![],

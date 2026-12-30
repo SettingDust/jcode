@@ -8,6 +8,19 @@ fn text(value: impl Into<String>) -> ContentBlock {
     }
 }
 
+#[test]
+fn rendered_duplicate_prompts_keep_distinct_source_message_ids() {
+    let mut session = Session::create_with_id("source-ids".into(), None, None);
+    session.add_message(Role::User, vec![text("repeat")]);
+    session.add_message(Role::User, vec![text("repeat")]);
+    let rows = render_messages(&session);
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].source_message_id, rows[1].source_message_id);
+    for (row, stored) in rows.iter().zip(&session.messages) {
+        assert_eq!(row.source_message_id.as_deref(), Some(stored.id.as_str()));
+    }
+}
+
 fn compacted_tool_session(turns: usize) -> Session {
     let mut session = Session::create_with_id("prompt-count-regression".into(), None, None);
     for turn in 0..turns {

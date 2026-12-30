@@ -250,6 +250,7 @@ fn batch_subcall_colors_duration_independently_from_tokens() {
 #[test]
 fn render_tool_message_colors_high_token_badge() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "x".repeat(48_000),
         tool_calls: Vec::new(),
@@ -277,6 +278,7 @@ fn render_tool_message_colors_high_token_badge() {
 #[test]
 fn render_tool_message_shows_inline_diff_for_pascal_case_multiedit() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Edited demo.txt\n\nApplied:\n  ✓ Edit 1: replaced 1 occurrence\n\nTotal: 1 applied, 0 failed\n"
             .to_string(),
@@ -310,6 +312,7 @@ fn render_tool_message_shows_inline_diff_for_pascal_case_multiedit() {
 #[test]
 fn render_tool_message_labels_single_file_apply_patch_diff() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "✓ src/example.rs: modified (1 hunks)".to_string(),
         tool_calls: Vec::new(),
@@ -345,6 +348,7 @@ fn render_tool_message_labels_single_file_apply_patch_diff() {
 #[test]
 fn render_tool_message_preserves_multi_file_apply_patch_boundaries() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "✓ a.txt: modified (1 hunks)\n1- old a\n1+ new a\n✓ b.txt: modified (1 hunks)\n1- old b\n1+ new b\n".to_string(),
         tool_calls: Vec::new(),
@@ -389,6 +393,7 @@ fn render_tool_message_preserves_multi_file_apply_patch_boundaries() {
 #[test]
 fn render_tool_message_shows_numbered_write_result_diff_after_input_compaction() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Created /tmp/head-to-head.html (2 lines):\n1+ <!doctype html>\n2+ <html lang=\"en\">\n..."
             .to_string(),
@@ -433,6 +438,7 @@ fn render_tool_message_never_draws_an_empty_edit_diff_frame() {
         ("apply_patch", "✓ demo.txt: modified (1 hunks)"),
     ] {
         let msg = DisplayMessage {
+            source_message_id: None,
             role: "tool".to_string(),
             content: content.to_string(),
             tool_calls: Vec::new(),
@@ -462,6 +468,7 @@ fn render_tool_message_never_draws_an_empty_edit_diff_frame() {
 #[test]
 fn render_tool_message_marks_failed_apply_patch_without_empty_diff() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content:
             "[apply_patch] ✗ /tmp/main.rs: Failed to find expected lines in /tmp/main.rs:\nfn missing() {}"
@@ -502,6 +509,7 @@ fn render_tool_message_inline_mode_truncates_large_diffs() {
         .map(|i| format!("new line {i} suffix_{i}_abcdefghijklmnopqrstuvwxyz0123456789\n"))
         .collect::<String>();
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Edited demo.txt".to_string(),
         tool_calls: Vec::new(),
@@ -566,6 +574,7 @@ fn render_tool_message_full_inline_mode_shows_full_diff() {
         .map(|i| format!("new line {i} suffix_{i}_abcdefghijklmnopqrstuvwxyz0123456789\n"))
         .collect::<String>();
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Edited demo.txt".to_string(),
         tool_calls: Vec::new(),
@@ -638,6 +647,7 @@ fn render_tool_message_memory_recall_centered_mode_left_aligns_with_padding() {
     let saved = crate::tui::markdown::center_code_blocks();
     crate::tui::markdown::set_center_code_blocks(true);
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: concat!(
             "- [fact] Centered mode should keep the recall card centered\n",
@@ -695,6 +705,7 @@ fn render_tool_message_memory_store_centered_mode_left_aligns_with_padding() {
     let saved = crate::tui::markdown::center_code_blocks();
     crate::tui::markdown::set_center_code_blocks(true);
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "Saved memory".to_string(),
         tool_calls: Vec::new(),
@@ -741,6 +752,7 @@ fn render_tool_message_memory_store_centered_mode_left_aligns_with_padding() {
 #[test]
 fn render_tool_message_shows_swarm_spawn_prompt_summary() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "spawned".to_string(),
         tool_calls: Vec::new(),
@@ -775,6 +787,7 @@ fn render_tool_message_shows_swarm_spawn_prompt_summary() {
 #[test]
 fn render_tool_message_batch_subcall_shows_swarm_dm_details() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "--- [1] swarm ---\nDone\n\nCompleted: 1 succeeded, 0 failed".to_string(),
         tool_calls: Vec::new(),
@@ -940,6 +953,7 @@ fn render_swarm_message_preserves_inline_image_placeholder_lines() {
 #[test]
 fn render_empty_todo_tool_result_collapses_to_compact_line() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "[todo] []".to_string(),
         tool_calls: Vec::new(),
@@ -971,6 +985,7 @@ fn render_empty_todo_tool_result_collapses_to_compact_line() {
 fn render_tool_message_edit_row_does_not_duplicate_diff_header_path() {
     for intent in [Some("Fix the network hint"), None] {
         let msg = DisplayMessage {
+            source_message_id: None,
             role: "tool".to_string(),
             content: "Edited".to_string(),
             tool_calls: Vec::new(),

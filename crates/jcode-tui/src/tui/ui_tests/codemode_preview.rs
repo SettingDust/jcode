@@ -15,6 +15,7 @@ fn codemode_source_hidden_on_success_and_failure() {
     let _guard = viewport_snapshot_test_lock();
     for content in ["result: 1", "error: TypeError: example"] {
         let msg = DisplayMessage {
+            source_message_id: None,
             role: "tool".into(),
             content: content.into(),
             tool_calls: vec![],

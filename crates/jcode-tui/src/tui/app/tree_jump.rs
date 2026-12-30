@@ -14,10 +14,48 @@ pub(super) struct Jump {
     loading: Option<(Value, usize, Instant)>,
 }
 
-// The transcript can contain status rows, hidden prompts and only the tail of
-// a session. Count equal prompts from the loaded end, never by raw row number.
+#[test]
+fn tree_jump_source_ids_win_over_preview_and_duplicate_tool_ids() {
+    use serde_json::json;
+    let mut first = DisplayMessage::user("edited".to_owned());
+    first.source_message_id = Some("a".into());
+    let mut second = DisplayMessage::user("same".to_owned());
+    second.source_message_id = Some("b".into());
+    let tool = |id: &str| {
+        let mut row = DisplayMessage::tool(
+            "result".to_owned(),
+            crate::message::ToolCall {
+                id: "reused".into(),
+                name: "read".into(),
+                input: json!({}),
+                intent: None,
+                thought_signature: None,
+            },
+        );
+        row.source_message_id = Some(id.into());
+        row
+    };
+    let messages = [first, second, tool("a"), tool("b")];
+    let mut entries = [json!({"id":"a","role":"user","text":"same"})];
+    assert_eq!(display_index(&entries, 0, &messages), Some(0));
+    assert_eq!(display_index(&entries, 0, &messages[1..]), None);
+    entries[0]["toolId"] = json!("reused");
+    assert_eq!(display_index(&entries, 0, &messages), Some(2));
+}
+
+// Count equal prompts from the loaded end only when the source ID is unavailable.
 fn display_index(entries: &[Value], pos: usize, messages: &[DisplayMessage]) -> Option<usize> {
     let entry = &entries[pos];
+    let id = entry["id"].as_str()?;
+    let tool_id = entry["toolId"].as_str();
+    if let Some(index) = messages.iter().position(|m| {
+        m.source_message_id.as_deref() == Some(id)
+            && m.tool_data.as_ref().map(|tool| tool.id.as_str()) == tool_id
+    }) {
+        return Some(index);
+    }
+    // Unidentified live rows and older peers still need occurrence matching. Never
+    // substitute an already identified row for a different source message.
     if let Some(tool) = entry["toolId"].as_str() {
         let later = entries[pos + 1..]
             .iter()
@@ -29,6 +67,7 @@ fn display_index(entries: &[Value], pos: usize, messages: &[DisplayMessage]) -> 
             .rev()
             .filter(|(_, m)| m.tool_data.as_ref().is_some_and(|t| t.id == tool))
             .nth(later)
+            .filter(|(_, m)| m.source_message_id.is_none())
             .map(|(i, _)| i);
     }
     let role = entry["role"].as_str()?;
@@ -48,14 +87,16 @@ fn display_index(entries: &[Value], pos: usize, messages: &[DisplayMessage]) -> 
             if m.effective_role() != role {
                 return false;
             }
-            let mut chars = m.content.trim().chars();
+            let safe = crate::message::redact_secrets(&m.content);
+            let mut chars = safe.trim().chars();
             let mut preview: String = chars.by_ref().take(180).collect();
             if chars.next().is_some() {
                 preview.push('…');
             }
-            crate::message::redact_secrets(&preview) == text
+            preview == text
         })
         .nth(later)
+        .filter(|(_, m)| m.source_message_id.is_none())
         .map(|(i, _)| i)
 }
 

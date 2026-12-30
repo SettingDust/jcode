@@ -989,6 +989,7 @@ impl App {
                 DisplayMessage::todos(content)
             } else {
                 DisplayMessage {
+                    source_message_id: None,
                     role: role.to_string(),
                     content: content.to_string(),
                     tool_calls: vec![],

@@ -129,6 +129,7 @@ fn receipt_history_delta_is_a_full_snapshot_not_a_new_charge() {
             let mut e = delta_history_event(
                 id,
                 vec![crate::protocol::HistoryMessage {
+                    source_message_id: None,
                     role: "assistant".into(),
                     content: "new".into(),
                     tool_calls: None,

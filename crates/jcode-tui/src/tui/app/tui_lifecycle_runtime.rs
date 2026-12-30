@@ -441,6 +441,7 @@ impl App {
                 ) {
                     Err(e) => {
                         self.push_display_message(DisplayMessage {
+                            source_message_id: None,
                             role: "system".to_string(),
                             content: format!("⚠ Failed to restore model '{}': {}", model, e),
                             tool_calls: vec![],
@@ -496,6 +497,7 @@ impl App {
             // Add success message with stats (only if there's actual content or a reload happened)
             if total_turns > 0 || has_reload_ctx {
                 self.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: message,
                     tool_calls: vec![],
@@ -560,6 +562,7 @@ impl App {
                     .unwrap_or_default();
 
                 self.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!(
                         "⚠ Reload failed. Session could not be restored. Previous version: {}, Target version: {}.{}\n\
@@ -757,6 +760,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/reload" {
         if !app.has_newer_binary() {
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "system".to_string(),
                 content: "No newer binary found. Nothing to reload.\nUse /rebuild to build a new version.".to_string(),
                 tool_calls: vec![],
@@ -767,6 +771,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
             return true;
         }
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Reloading with newer binary...".to_string(),
             tool_calls: vec![],
@@ -786,6 +791,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
 
     if trimmed == "/restart" {
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Restarting jcode (same binary, session preserved)...".to_string(),
             tool_calls: vec![],

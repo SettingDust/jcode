@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 /// A message in the conversation for TUI display.
 #[derive(Clone, Debug)]
 pub struct DisplayMessage {
+    pub source_message_id: Option<String>,
     pub role: String,
     pub content: String,
     pub tool_calls: Vec<String>,
@@ -20,6 +21,7 @@ impl DisplayMessage {
     /// Create an error message.
     pub fn error(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "error".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -32,6 +34,7 @@ impl DisplayMessage {
     /// Create a system message.
     pub fn system(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "system".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -44,6 +47,7 @@ impl DisplayMessage {
     /// Create a background task completion message (dedicated card display).
     pub fn background_task(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "background_task".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -57,6 +61,7 @@ impl DisplayMessage {
     /// is not part of provider/model context.
     pub fn usage(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "usage".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -70,6 +75,7 @@ impl DisplayMessage {
     /// transcript UI but is not part of provider/model context.
     pub fn overnight(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "overnight".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -85,6 +91,7 @@ impl DisplayMessage {
     /// part of provider/model context.
     pub fn todos(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "todos".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -97,6 +104,7 @@ impl DisplayMessage {
     /// Create a memory injection message (bordered box display).
     pub fn memory(title: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "memory".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -109,6 +117,7 @@ impl DisplayMessage {
     /// Create a swarm notification message (DM/channel/broadcast/shared context).
     pub fn swarm(title: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "swarm".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -121,6 +130,7 @@ impl DisplayMessage {
     /// Create a user message.
     pub fn user(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "user".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -133,6 +143,7 @@ impl DisplayMessage {
     /// Create an assistant message.
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -145,6 +156,7 @@ impl DisplayMessage {
     /// Create an assistant message with duration.
     pub fn assistant_with_duration(content: impl Into<String>, duration_secs: f32) -> Self {
         Self {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -157,6 +169,7 @@ impl DisplayMessage {
     /// Create a tool message.
     pub fn tool(content: impl Into<String>, tool_data: ToolCall) -> Self {
         Self {
+            source_message_id: None,
             role: "tool".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -169,6 +182,7 @@ impl DisplayMessage {
     /// Create a tool transcript message when the caller only has rendered text.
     pub fn tool_text(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "tool".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -181,6 +195,7 @@ impl DisplayMessage {
     /// Create a display-only metadata transcript message.
     pub fn meta(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "meta".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -196,6 +211,7 @@ impl DisplayMessage {
     /// of provider/model context.
     pub fn spacer(rows: usize) -> Self {
         Self {
+            source_message_id: None,
             role: "spacer".to_string(),
             content: rows.to_string(),
             tool_calls: Vec::new(),
@@ -210,6 +226,7 @@ impl DisplayMessage {
     /// toward a one-line summary and is excluded from provider/model context.
     pub fn reasoning(content: impl Into<String>) -> Self {
         Self {
+            source_message_id: None,
             role: "reasoning".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -229,6 +246,7 @@ impl DisplayMessage {
             })
             .flatten();
         let mut row = Self {
+            source_message_id: item.source_message_id,
             role: item.role,
             content: item.content,
             tool_calls: item.tool_calls,
@@ -247,6 +265,7 @@ impl DisplayMessage {
         title: impl Into<String>,
     ) -> Self {
         Self {
+            source_message_id: None,
             role: "tool".to_string(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -454,6 +473,7 @@ mod tests {
 
     fn message_with_input(input: Value) -> DisplayMessage {
         DisplayMessage {
+            source_message_id: None,
             role: "tool".to_string(),
             content: "content".to_string(),
             tool_calls: vec!["read".to_string()],
@@ -518,6 +538,7 @@ mod tests {
     #[test]
     fn tool_duration_restored_metadata_wins_and_missing_stays_unknown() {
         let mut row = RenderedMessage {
+            source_message_id: None,
             response_stats: None,
             tool_duration_ms: Some(1234),
             role: "tool".into(),
@@ -551,6 +572,7 @@ mod tests {
     #[test]
     fn rendered_messages_convert_to_display_messages() {
         let rendered = RenderedMessage {
+            source_message_id: Some("stored-answer".into()),
             response_stats: None,
             tool_duration_ms: None,
             role: "assistant".to_string(),
@@ -561,6 +583,7 @@ mod tests {
         };
 
         let display = DisplayMessage::from_rendered_message(rendered);
+        assert_eq!(display.source_message_id.as_deref(), Some("stored-answer"));
         assert_eq!(display.role, "assistant");
         assert_eq!(display.content, "done");
         assert_eq!(display.tool_calls, ["read"]);

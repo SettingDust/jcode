@@ -152,6 +152,7 @@ mod tests {
     }
     fn row(index: usize) -> RenderedMessage {
         RenderedMessage {
+            source_message_id: None,
             role: "assistant".into(),
             content: "answer".into(),
             stored_index: Some(index),

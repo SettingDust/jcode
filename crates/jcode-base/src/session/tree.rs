@@ -24,15 +24,137 @@ fn text(m: &StoredMessage) -> String {
 }
 
 fn excerpt(s: &str) -> String {
-    let mut chars = s.trim().chars();
+    let safe = crate::message::redact_secrets(s);
+    let mut chars = safe.trim().chars();
     let mut preview: String = chars.by_ref().take(180).collect();
     if chars.next().is_some() {
         preview.push('…')
     }
-    crate::message::redact_secrets(&preview)
+    preview
+}
+
+fn tree_event(
+    m: &StoredMessage,
+) -> Option<(
+    &'static str,
+    std::borrow::Cow<'_, str>,
+    Option<(&str, Option<bool>)>,
+)> {
+    for block in &m.content {
+        if let ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } = block
+        {
+            return Some((
+                "tool",
+                content.as_str().into(),
+                Some((tool_use_id, *is_error)),
+            ));
+        }
+    }
+    if m.id.starts_with("branch_summary_") {
+        return Some(("summary", text(m).into(), None));
+    }
+    if !is_visible_conversation_message(m) {
+        return None;
+    }
+    let mut body = text(m);
+    if body.trim().is_empty() {
+        if m.content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
+        {
+            return None;
+        }
+        body = "[附件]".to_owned();
+    }
+    Some((
+        if m.role == Role::Assistant {
+            "assistant"
+        } else {
+            "user"
+        },
+        body.into(),
+        None,
+    ))
 }
 
 impl Session {
+    /// Annotate a single path, without carrying an owner across a fork or live boundary.
+    pub fn annotate_tree_entries(entries: &mut [Value]) {
+        let mut owner: Option<usize> = None;
+        for i in 0..entries.len() {
+            let (prefix, tail) = entries.split_at_mut(i);
+            let row = &mut tail[0];
+            let kind = match row["role"].as_str() {
+                _ if row["toolId"].is_string() || row["kind"] == "tool" => "tool",
+                Some("user") => "user",
+                Some("assistant") => "assistant",
+                Some("summary") => "summary",
+                _ => "tool",
+            };
+            row["kind"] = json!(kind);
+            let current = row["current"] == true;
+            if matches!(kind, "user" | "assistant") {
+                owner = Some(i);
+                row["group"] =
+                    json!({"tools":0,"summaries":0,"failed":0,"containsCurrent":current});
+            } else if let Some(index) = owner {
+                let message = &mut prefix[index];
+                row["ownerId"] = message["id"].clone();
+                let group = &mut message["group"];
+                let field = if kind == "tool" { "tools" } else { "summaries" };
+                group[field] = json!(group[field].as_u64().unwrap() + 1);
+                if kind == "tool" && row["isError"] == true {
+                    group["failed"] = json!(group["failed"].as_u64().unwrap() + 1);
+                }
+                if current {
+                    group["containsCurrent"] = json!(true);
+                }
+            }
+        }
+    }
+
+    fn tree_detail(&self, command: &Value) -> Result<Value> {
+        let id = command["id"].as_str().context("缺少事件 ID")?;
+        let offset = command
+            .get("offset")
+            .map_or(Some(0), Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .context("无效的详情偏移量")?;
+        let raw = if id == "compaction" {
+            self.tree_compaction()
+                .context("摘要已失效")?
+                .summary_text
+                .as_str()
+                .into()
+        } else {
+            let m = self
+                .messages
+                .iter()
+                .chain(self.branches.iter().flat_map(|b| &b.messages))
+                .find(|m| m.id == id)
+                .context("消息已失效")?;
+            tree_event(m).context("事件已失效")?.1
+        };
+        let safe = crate::message::redact_secrets(&raw);
+        let mut chars = safe.chars().skip(offset);
+        let page: String = chars.by_ref().take(4096).collect();
+        let next = chars.next().map(|_| offset + 4096);
+        Ok(
+            json!({"detail":{"revision":command["revision"],"id":id,"text":page,"offset":offset,"next":next}}),
+        )
+    }
+
+    fn tree_compaction(&self) -> Option<&StoredCompactionState> {
+        self.compaction.as_deref().filter(|state| {
+            !state.summary_text.trim().is_empty()
+                && (1..=self.messages.len()).contains(&state.compacted_count)
+        })
+    }
+
     fn tree_revision(&self) -> String {
         let mut h = DefaultHasher::new();
         self.id.hash(&mut h);
@@ -51,19 +173,6 @@ impl Session {
     }
 
     fn tree_view(&self) -> Value {
-        let mut tools = HashMap::new();
-        let all = || {
-            self.messages
-                .iter()
-                .chain(self.branches.iter().flat_map(|b| b.messages.iter()))
-        };
-        for m in all() {
-            for b in &m.content {
-                if let ContentBlock::ToolUse { id, name, input, .. } = b {
-                    tools.insert(id.as_str(), (name.as_str(), crate::message::ToolCall::intent_from_input(input).map(|s| excerpt(&s))));
-                }
-            }
-        }
         let numbers: HashMap<_, _> = self
             .rewind_target_stored_indices()
             .into_iter()
@@ -72,51 +181,60 @@ impl Session {
             .collect();
         let project = |messages: &[StoredMessage], mut parent: Option<String>, active: bool| {
             let mut rows = Vec::new();
-            for (i, m) in messages.iter().enumerate() {
-                let mut tool = None;
-                let (role, body) = if let Some(result) = m.content.iter().find_map(|b| match b {
-                    ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                    } => {
-                        let info = tools.get(tool_use_id.as_str());
-                        tool = Some((tool_use_id, info.and_then(|(_, intent)| intent.as_deref()), is_error));
-                        Some((info.map_or("tool", |(name, _)| *name), excerpt(content)))
-                    },
-                    _ => None,
-                }) {
-                    result
-                } else if m.id.starts_with("branch_summary_") {
-                    ("summary", excerpt(&text(m)))
-                } else {
-                    if !is_visible_conversation_message(m) {
-                        continue;
-                    }
-                    let body = text(m);
-                    if body.trim().is_empty()
-                        && m.content
-                            .iter()
-                            .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
-                    {
-                        continue;
-                    }
-                    let role = if m.role == Role::Assistant {
-                        "assistant"
-                    } else {
-                        "user"
-                    };
-                    (
-                        role,
-                        if body.trim().is_empty() {
-                            "[附件]".to_owned()
-                        } else {
-                            excerpt(&body)
-                        },
-                    )
+            let mut tools = HashMap::new();
+            // Collect only prefixes leading to this fork, nearest ancestor first.
+            let mut prefixes = Vec::new();
+            let mut fork = parent.as_deref();
+            while let Some(id) = fork {
+                if let Some(i) = self.messages.iter().position(|m| m.id == id) {
+                    prefixes.push(&self.messages[..=i]);
+                    break;
+                }
+                let Some((branch, i)) = self
+                    .branches
+                    .iter()
+                    .find_map(|b| b.messages.iter().position(|m| m.id == id).map(|i| (b, i)))
+                else {
+                    break;
                 };
-                let mut row = json!({"id":m.id,"parent":parent,"role":role,"text":body,"current":false,"number":if active{numbers.get(&i)}else{None},"at":m.timestamp});
-                if let Some((id, intent, error)) = tool {
+                prefixes.push(&branch.messages[..=i]);
+                if prefixes.len() > self.branches.len() {
+                    break;
+                }
+                fork = branch.parent.as_deref();
+            }
+            for m in prefixes.into_iter().rev().flatten() {
+                for block in &m.content {
+                    if let ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } = block
+                    {
+                        tools.insert(id.as_str(), (name.as_str(), input));
+                    }
+                }
+            }
+            for (i, m) in messages.iter().enumerate() {
+                for block in &m.content {
+                    if let ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } = block
+                    {
+                        tools.insert(id.as_str(), (name.as_str(), input));
+                    }
+                }
+                let Some((role, body, tool)) = tree_event(m) else {
+                    continue;
+                };
+                let info = tool.and_then(|(id, _)| tools.get(id));
+                let role = info.map_or(role, |(name, _)| *name);
+                let mut row = json!({"id":m.id,"parent":parent,"role":role,"text":excerpt(&body),"current":false,"number":if active{numbers.get(&i)}else{None},"at":m.timestamp});
+                if body.trim().chars().nth(180).is_some() {
+                    row["truncated"] = json!(true);
+                }
+                if let Some((id, error)) = tool {
+                    let intent = info
+                        .and_then(|(_, input)| crate::message::ToolCall::intent_from_input(input))
+                        .map(|s| excerpt(&s));
                     row["toolId"] = json!(id);
                     row["intent"] = json!(intent);
                     row["isError"] = json!(error);
@@ -128,17 +246,17 @@ impl Session {
         };
         let mut entries = project(&self.messages, None, true);
         // A stored summary is a projection at a real boundary, never a provider message.
-        if let Some(state) = &self.compaction
-            && !state.summary_text.trim().is_empty()
-            && (1..=self.messages.len()).contains(&state.compacted_count)
-        {
+        if let Some(state) = self.tree_compaction() {
             let covered: HashSet<_> = self.messages[..state.compacted_count]
                 .iter()
                 .map(|m| m.id.as_str())
                 .collect();
             let at = entries.partition_point(|row| covered.contains(row["id"].as_str().unwrap()));
             let parent = at.checked_sub(1).map(|p| entries[p]["id"].clone());
-            let summary = json!({"id":"compaction", "role":"summary", "text":excerpt(&state.summary_text), "current":false,"parent":parent});
+            let mut summary = json!({"id":"compaction", "role":"summary", "text":excerpt(&state.summary_text), "current":false,"parent":parent});
+            if state.summary_text.trim().chars().nth(180).is_some() {
+                summary["truncated"] = json!(true);
+            }
             if let Some(next) = entries.get_mut(at) {
                 next["parent"] = json!("compaction");
             }
@@ -147,7 +265,16 @@ impl Session {
         if let Some(last) = entries.last_mut() {
             last["current"] = json!(true)
         }
-        let branches:Vec<_>=self.branches.iter().map(|b|json!({"id":b.id,"parent":b.parent,"entries":project(&b.messages,b.parent.clone(),false)})).collect();
+        Self::annotate_tree_entries(&mut entries);
+        let branches: Vec<_> = self
+            .branches
+            .iter()
+            .map(|b| {
+                let mut rows = project(&b.messages, b.parent.clone(), false);
+                Self::annotate_tree_entries(&mut rows);
+                json!({"id":b.id,"parent":b.parent,"entries":rows})
+            })
+            .collect();
         json!({"session":self.id,"entries":entries,"branches":branches,"revision":self.tree_revision()})
     }
 
@@ -262,7 +389,7 @@ impl Session {
                         .position(|m| m.id == id)
                         .context("消息已失效")?
                 };
-                let user = rows[n]["role"] == "user";
+                let user = rows[n]["kind"] == "user";
                 if user {
                     refill = Some(text(&self.messages[i]));
                 }
@@ -316,6 +443,9 @@ impl Session {
                 command["revision"] == self.tree_revision(),
                 "会话已更新，请刷新会话树后重试"
             );
+            if op == "detail" {
+                return self.tree_detail(command);
+            }
             ensure!(
                 !self.persist_state.transcript_stripped
                     && !self.externally_stored
@@ -338,7 +468,7 @@ fn branch_summary(rows: &[Value]) -> String {
     let mut dialogue = Vec::new();
     for row in rows {
         let role = row["role"].as_str().unwrap();
-        match role {
+        match row["kind"].as_str().unwrap_or(role) {
             "user" | "assistant" | "summary" => dialogue.push(format!(
                 "{}：{}",
                 if role == "user" { "用户" } else { "助手" },
@@ -373,6 +503,104 @@ mod tests {
     }
     fn assistant(s: &mut Session, t: &str) -> String {
         s.add_message(Role::Assistant, Message::assistant_text(t).content)
+    }
+
+    #[test]
+    fn session_tree_mixed_groups_and_orphans() {
+        let mut rows = vec![
+            json!({"role":"summary","id":"orphan"}),
+            json!({"role":"user","id":"u"}),
+            json!({"role":"read","id":"r"}),
+            json!({"role":"assistant","id":"a"}),
+            json!({"role":"summary","id":"s"}),
+            json!({"role":"user","toolId":"t","isError":true,"current":true}),
+        ];
+        Session::annotate_tree_entries(&mut rows);
+        assert!(rows[0].get("ownerId").is_none());
+        assert!(rows[1].get("ownerId").is_none());
+        assert_eq!(rows[2]["ownerId"], "u");
+        assert_eq!(rows[1]["group"]["containsCurrent"], false);
+        assert_eq!(rows[4]["ownerId"], "a");
+        assert_eq!(rows[5]["kind"], "tool");
+        assert_eq!(rows[5]["ownerId"], "a");
+        assert_eq!(
+            rows[3]["group"],
+            json!({"tools":1,"failed":1,"summaries":1,"containsCurrent":true})
+        );
+    }
+
+    #[test]
+    fn session_tree_branch_tool_identity_and_detail() -> Result<()> {
+        let mut s = Session::create_with_id("session_tools".into(), None, None);
+        let root = user(&mut s, "start");
+        let add = |s: &mut Session, name: &str| {
+            let hidden = s.add_message(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "shared".into(),
+                    name: name.into(),
+                    input: json!({"intent":name}),
+                    thought_signature: None,
+                }],
+            );
+            let result = s.add_message(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "shared".into(),
+                    content: format!("output {name}"),
+                    is_error: Some(true),
+                }],
+            );
+            (hidden, result)
+        };
+        let cut = s.messages.len();
+        let (hidden, archived) = add(&mut s, "read");
+        s.archive_tail(cut, Some(root));
+        add(&mut s, "write");
+        let view = s.tree_view();
+        assert_eq!(view["entries"][1]["role"], "write");
+        assert_eq!(view["entries"][1]["intent"], "write");
+        assert_eq!(view["entries"][0]["group"]["failed"], 1);
+        let branch = &view["branches"][0]["entries"][0];
+        assert_eq!(branch["role"], "read");
+        assert_eq!(branch["intent"], "read");
+        assert!(branch.get("ownerId").is_none());
+        let mut cmd = json!({"op":"detail","revision":view["revision"],"id":archived});
+        assert_eq!(s.session_tree(&cmd)?["detail"]["text"], "output read");
+        cmd["id"] = json!(hidden);
+        assert!(s.session_tree(&cmd).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn session_tree_detail_unicode_pages_and_revision() -> Result<()> {
+        let mut s = Session::create_with_id("session_pages".into(), None, None);
+        let boundary = format!("{} sk-{} 末尾", "界".repeat(170), "x".repeat(60));
+        let safe = crate::message::redact_secrets(&boundary);
+        assert_eq!(excerpt(&boundary), excerpt(&safe));
+        let raw = format!(
+            "{} sk-{} 末尾保留足够字符用于翻页",
+            "界".repeat(4088),
+            "x".repeat(60)
+        );
+        let id = user(&mut s, &raw);
+        let view = s.tree_view();
+        assert_eq!(view["entries"][0]["truncated"], true);
+        let mut cmd = json!({"op":"detail","revision":view["revision"],"id":id});
+        let first = s.session_tree(&cmd)?;
+        let page = &first["detail"];
+        assert_eq!(page["offset"], 0);
+        assert_eq!(page["next"], 4096);
+        cmd["offset"] = page["next"].clone();
+        let last = s.session_tree(&cmd)?;
+        assert!(last["detail"]["next"].is_null());
+        let combined =
+            page["text"].as_str().unwrap().to_owned() + last["detail"]["text"].as_str().unwrap();
+        assert_eq!(combined, crate::message::redact_secrets(&raw));
+        assert_eq!(view, s.tree_view());
+        cmd["revision"] = json!("stale");
+        assert!(s.session_tree(&cmd).is_err());
+        Ok(())
     }
 
     #[test]
@@ -427,6 +655,8 @@ mod tests {
             compacted_count: 2,
         }));
         assert_eq!(s.tree_view()["entries"][2]["role"], "summary");
+        let cmd = json!({"op":"detail","revision":s.tree_revision(),"id":"compaction"});
+        assert_eq!(s.session_tree(&cmd)?["detail"]["text"], "history");
         s.edit_tree("keep", "compaction")?;
         assert_eq!(s.messages.len(), 2);
         assert!(s.compaction.is_some());

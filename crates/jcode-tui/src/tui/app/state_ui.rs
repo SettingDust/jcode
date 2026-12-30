@@ -1721,6 +1721,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             content.push_str("\nmode: local/in-process");
         }
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content,
             tool_calls: vec![],
@@ -1742,6 +1743,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         match arg {
             "" | "stats" | "status" => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "usage".to_string(),
                     content: format_cache_stats(app),
                     tool_calls: vec![],
@@ -1857,6 +1859,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
         }
 
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: info,
             tool_calls: vec![],

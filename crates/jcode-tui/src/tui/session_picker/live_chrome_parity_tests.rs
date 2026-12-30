@@ -23,6 +23,7 @@ fn picker_history_uses_identical_live_message_rendering_and_wrapping() {
         ("spacer", "3"),
     ] {
         messages.push(DisplayMessage {
+            source_message_id: None,
             role: role.into(),
             content: content.into(),
             tool_calls: Vec::new(),
@@ -34,6 +35,7 @@ fn picker_history_uses_identical_live_message_rendering_and_wrapping() {
     messages.insert(
         1,
         DisplayMessage {
+            source_message_id: None,
             role: "tool".into(),
             content: "Build succeeded".into(),
             tool_calls: Vec::new(),

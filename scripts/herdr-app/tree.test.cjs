@@ -479,3 +479,67 @@ test('current user and assistant stay compact until explicitly clicked',async()=
     click('entry-e2');view.active=false;await refresh();compact();
   }
 });
+
+test('explicit kinds and owners preserve tool names and extend only the base group across live',async()=>{
+  const tree=historyOf(3);
+  Object.assign(tree.entries[0],{kind:'assistant',role:'bot',group:{tools:1,summaries:0,failed:false,containsCurrent:true}});
+  Object.assign(tree.entries[1],{kind:'user',group:{tools:0,summaries:0,failed:false,containsCurrent:false}});
+  Object.assign(tree.entries[2],{kind:'tool',role:'summary',ownerId:'e1'});
+  const {view,render,data,refresh,click,texts}=await harness(false,tree,{treeWatch:true});
+  assert.deepEqual(render(),['e1','e2']);
+  assert.equal(view.rows[0].toolCount,1);
+  click('tools-e1'); render(); assert.ok(texts.includes('summary'));
+  data.treeLive={session:'s',revision:'l',entries:[{id:'a',kind:'summary',role:'digest',text:'short'},
+    {id:'b',kind:'tool',role:'read',isError:true,current:true,text:'oops'}]};
+  await refresh();
+  const [first,last]=view.rows;
+  assert.equal(first.groupCurrent,false);
+  assert.equal(last.summaryCount,1); assert.equal(last.toolCount,1);
+  assert.ok(last.groupCurrent && last.toolFailed);
+  assert.equal(tree.entries[1].group.tools,0);
+});
+
+test('explicit history detail reads use event IDs and server character offsets, independent of receipts',async()=>{
+  const tree=historyOf(1);
+  tree.branches=[{id:'branch',parent:'e1',entries:[{id:'old',role:'read',truncated:true,text:'short'}]}];
+  const {view,data,refresh,click,flush,writes,render,texts}=await harness(false,tree,{treeWatch:true,treeDetails:true,treeReceipts:true});
+  click('open-branch','entry-old'); render(); assert.equal(writes.length,0);
+  click('full'); await flush();
+  const cmd=writes[0];
+  assert.deepEqual([cmd.op,cmd.id,cmd.offset,cmd.session,cmd.revision],['detail','old',0,'s','r']);
+  assert.ok(cmd.requestId);
+  data.treeDetail={...cmd,text:'文😀',next:2}; await refresh(); render();
+  assert.ok(texts.includes('文😀') && texts.includes('切换到末尾'));
+  click('detail-next'); await flush(); assert.equal(writes[1].offset,2);
+  data.treeDetail={...writes[1],text:'end',next:null}; await refresh(); render();
+  assert.ok(texts.includes('end') && !texts.includes('下一页'));
+  click('detail-prev'); await flush(); assert.equal(writes[2].offset,0);
+  click('entry-e1'); data.treeDetail={...writes[2],text:'stale',next:null}; await refresh(); render();
+  assert.equal(view.page,null); assert.ok(!texts.includes('stale'));
+});
+
+test('detail ignores stale replies and expires across revisions or sessions',async()=>{
+  const tree=historyOf(1); tree.entries[0].truncated=true;
+  const {view,data,refresh,click,flush,writes,render,texts,advance}=await harness(false,tree,{treeWatch:true});
+  click('entry-e1'); render(); assert.ok(!texts.includes('查看全文'));
+  data.treeDetails=true; await refresh(); click('full'); await flush();
+  for(const wrong of [{requestId:'old'},{offset:1},{revision:'wrong'},{id:'wrong'},{next:0}]) {
+    data.treeDetail={...writes[0],text:'stale',next:null,...wrong}; await refresh(); assert.ok(view.page.loading);
+  }
+  advance(31000); await refresh(); click('retry'); await flush();
+  assert.equal(writes.length,2);
+  tree.revision='new'; await refresh(); assert.equal(view.page,null);
+  click('full'); await flush(); tree.session='other'; data.treeDetail={...writes[2],text:'stale',next:null};
+  await refresh(); assert.equal(view.page,null);
+});
+
+test('live overlay allows reading truncated base events only and keeps actions disabled',async()=>{
+  const tree=historyOf(1); tree.entries[0].truncated=true;
+  const treeLive={session:'s',revision:'live',entries:[{id:'live',role:'assistant',current:true,text:'partial',truncated:true}]};
+  const {click,render,writes,texts,flush,refresh,data}=await harness(false,tree,{treeWatch:true,treeDetails:true,treeLive});
+  click('entry-live'); render(); assert.ok(!texts.includes('查看全文'));
+  click('entry-e1','full'); await flush(); assert.equal(writes[0].revision,'r');
+  data.treeDetail={...writes[0],text:'history',next:null}; treeLive.revision='live2';
+  await refresh(); render(); assert.ok(texts.includes('history') && !texts.includes('回溯并编辑'));
+  click('full'); render(); assert.ok(!texts.includes('history'));
+});

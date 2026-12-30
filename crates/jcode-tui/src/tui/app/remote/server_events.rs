@@ -683,6 +683,7 @@ fn handle_server_event_inner(
                 let content = app.collapse_reasoning_for_commit(content);
                 if !content.trim().is_empty() {
                     app.push_display_message(DisplayMessage {
+                        source_message_id: None,
                         role: "assistant".to_string(),
                         content,
                         tool_calls: Vec::new(),
@@ -836,6 +837,7 @@ fn handle_server_event_inner(
                     let content = app.collapse_reasoning_for_commit(content);
                     if !content.trim().is_empty() {
                         app.push_display_message(DisplayMessage {
+                            source_message_id: None,
                             role: "assistant".to_string(),
                             content,
                             tool_calls: vec![],
@@ -1548,6 +1550,7 @@ fn handle_server_event_inner(
                             } else {
                                 msg.role
                             },
+                            source_message_id: msg.source_message_id,
                             content: msg.content,
                             tool_calls: (!msg.tool_calls.is_empty()).then_some(msg.tool_calls),
                             tool_data: msg.tool_data,
@@ -2093,6 +2096,7 @@ fn handle_server_event_inner(
                         let restored_messages: Vec<DisplayMessage> = messages
                             .into_iter()
                             .map(|msg| DisplayMessage {
+                                source_message_id: msg.source_message_id,
                                 role: msg.role,
                                 content: msg.content,
                                 tool_calls: msg.tool_calls.unwrap_or_default(),
@@ -2321,6 +2325,7 @@ fn handle_server_event_inner(
             let mut restored_messages: Vec<_> = messages
                 .into_iter()
                 .map(|msg| DisplayMessage {
+                    source_message_id: msg.source_message_id,
                     role: msg.role,
                     content: msg.content,
                     tool_calls: msg.tool_calls.unwrap_or_default(),
@@ -3001,6 +3006,7 @@ fn handle_server_event_inner(
                 let is_user = role == "user";
                 let title = (role == "system").then(|| "Context notification".to_string());
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role,
                     content,
                     tool_calls: vec![],

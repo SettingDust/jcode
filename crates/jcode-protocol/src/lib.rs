@@ -210,6 +210,11 @@ impl HistoryFingerprinter {
 
     pub fn push(&mut self, message: HistoryMessageRef<'_>) {
         self.count += 1;
+        // Preserve the legacy fingerprint when no source ID is available.
+        if let Some(id) = message.source_message_id {
+            self.feed(b"source_message_id");
+            self.feed(id.as_bytes());
+        }
         self.feed(message.role.as_bytes());
         self.feed(message.content.as_bytes());
         for call in message.tool_calls {
@@ -258,6 +263,7 @@ impl HistoryFingerprinter {
 /// client can fingerprint its rendered transcript without converting it.
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryMessageRef<'a> {
+    pub source_message_id: Option<&'a str>,
     pub role: &'a str,
     pub content: &'a str,
     pub tool_calls: &'a [String],
@@ -267,6 +273,7 @@ pub struct HistoryMessageRef<'a> {
 impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
     fn from(message: &'a HistoryMessage) -> Self {
         Self {
+            source_message_id: message.source_message_id.as_deref(),
             role: &message.role,
             content: &message.content,
             tool_calls: message.tool_calls.as_deref().unwrap_or(&[]),
@@ -278,6 +285,8 @@ impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
 /// A message in conversation history (for sync)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<jcode_session_types::ResponseStats>,
     pub role: String,

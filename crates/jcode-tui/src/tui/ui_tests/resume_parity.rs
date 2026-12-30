@@ -42,6 +42,7 @@ fn resumed_long_session_matches_live_transcript_and_numbered_composer() {
         .flat_map(|n| {
             [
                 DisplayMessage {
+                    source_message_id: None,
                     role: "user".into(),
                     content: format!(
                         "Prompt {n} with Unicode 界 and a long request to verify wrapping"
@@ -52,6 +53,7 @@ fn resumed_long_session_matches_live_transcript_and_numbered_composer() {
                     tool_data: None,
                 },
                 DisplayMessage {
+                    source_message_id: None,
                     role: "assistant".into(),
                     content: format!(
                         "Answer {n}: **styled text** and `code`.\n\n- first item\n- second item"

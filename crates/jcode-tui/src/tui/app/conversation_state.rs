@@ -846,6 +846,7 @@ impl App {
                 tool_duration_ms: None,
             });
             self.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: match msg.role {
                     Role::User => "user".to_string(),
                     Role::Assistant => "assistant".to_string(),

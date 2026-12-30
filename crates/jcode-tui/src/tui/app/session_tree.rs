@@ -18,6 +18,12 @@ use std::{
 #[derive(Deserialize)]
 struct Entry {
     id: String,
+    kind: Option<String>,
+    #[serde(rename = "ownerId")]
+    owner_id: Option<String>,
+    group: Option<Group>,
+    #[serde(default)]
+    truncated: bool,
     role: String,
     text: String,
     intent: Option<String>,
@@ -38,8 +44,33 @@ struct Snapshot {
     entries: Vec<Entry>,
     branches: Vec<Branch>,
 }
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Group {
+    tools: usize,
+    summaries: usize,
+    failed: usize,
+    contains_current: bool,
+}
+
+fn normalize_legacy(entries: &mut [Entry]) {
+    if entries.iter().all(|e| e.kind.is_some()) {
+        return;
+    }
+    let mut metadata: Vec<_> = entries
+        .iter()
+        .map(|e| json!({"id":e.id,"role":e.role,"current":e.current,"isError":e.is_error}))
+        .collect();
+    crate::session::Session::annotate_tree_entries(&mut metadata);
+    for (e, mut meta) in entries.iter_mut().zip(metadata) {
+        e.kind = meta["kind"].as_str().map(str::to_owned);
+        e.owner_id = meta["ownerId"].as_str().map(str::to_owned);
+        e.group = serde_json::from_value(meta["group"].take()).ok();
+    }
+}
 #[derive(Default)]
 struct Tools {
+    failed: bool,
     summaries: usize,
     owner: Option<usize>,
     count: usize,
@@ -65,11 +96,18 @@ enum Mode {
 }
 const FILTERS: [&str; 4] = ["全部事件", "消息", "工具", "失败"];
 impl Entry {
+    fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or(&self.role)
+    }
     fn tool(&self) -> bool {
-        !matches!(self.role.as_str(), "user" | "assistant" | "summary")
+        self.kind() == "tool"
     }
     fn label(&self) -> &str {
-        match self.role.as_str() {
+        match if self.tool() {
+            self.role.as_str()
+        } else {
+            self.kind()
+        } {
             "user" => "用户",
             "assistant" => "助手",
             "summary" => "摘要",
@@ -144,6 +182,10 @@ pub(super) struct Tree {
     visible: Vec<usize>,
     selected: usize,
     detail_open: bool,
+    page: Value,
+    pub(super) panel_detail: Value,
+    scroll: usize,
+    max_scroll: std::cell::Cell<usize>,
     expanded: HashSet<String>,
     filter: usize,
     query: String,
@@ -159,7 +201,12 @@ pub(super) struct Tree {
     bookmark: Option<(String, String, Option<String>)>,
 }
 impl Tree {
-    fn load(&mut self, s: Snapshot, number: Option<usize>) {
+    fn load(&mut self, mut s: Snapshot, number: Option<usize>) {
+        self.page = Value::Null;
+        normalize_legacy(&mut s.entries);
+        for branch in &mut s.branches {
+            normalize_legacy(&mut branch.entries);
+        }
         self.rows.clear();
         self.revision = s.revision;
         self.mode = Mode::Browse;
@@ -184,7 +231,7 @@ impl Tree {
             })
             .collect();
         // Forks interrupt the display order but not the event sequence of their parent.
-        let mut owners = HashMap::<Option<String>, usize>::new();
+        let mut owners = HashMap::<String, usize>::new();
         let mut parent = None;
         let mut depth = 1;
         loop {
@@ -207,19 +254,14 @@ impl Tree {
                 }
             }
             let Some(mut row) = stack.pop() else { break };
-            match row.entry.role.as_str() {
-                "user" | "assistant" => {
-                    owners.insert(row.branch.clone(), self.rows.len());
-                }
-                _ => {
-                    if let Some(&owner) = owners.get(&row.branch) {
-                        row.tools.owner = Some(owner);
-                        let tools = &mut self.rows[owner].tools;
-                        tools.count += 1;
-                        tools.summaries += usize::from(row.entry.role == "summary");
-                        tools.current |= row.entry.current;
-                    }
-                }
+            if let Some(group) = row.entry.group.take() {
+                owners.insert(row.entry.id.clone(), self.rows.len());
+                row.tools.count = group.tools + group.summaries;
+                row.tools.summaries = group.summaries;
+                row.tools.failed = group.failed > 0;
+                row.tools.current = group.contains_current && !row.entry.current;
+            } else if let Some(id) = row.entry.owner_id.take() {
+                row.tools.owner = owners.get(&id).copied();
             }
             parent = Some(row.entry.id.clone());
             depth = row.depth + 1;
@@ -350,7 +392,7 @@ impl Tree {
         let r = &self.rows[index];
         if r.depth == 0 {
             // A sibling fork at the retained event is not part of the removed suffix.
-            let start = if r.entry.role == "user" {
+            let start = if r.entry.kind() == "user" {
                 index
             } else {
                 (index + 1..self.rows.len())
@@ -458,17 +500,35 @@ impl Tree {
             }
             return None;
         }
+        let request = |offset: u64| json!({"op":"detail","id":r.entry.id,"revision":self.revision,"offset":offset});
         let op = match (self.mode, key) {
-            (Mode::Browse, Key::Char('o')) if branch => {
+            (Mode::Browse, Key::Char('v')) | (Mode::Browse, Key::Char('o'))
+                if key == Key::Char('v') || branch || r.entry.kind() == "summary" =>
+            {
                 self.mode = Mode::Preview;
+                self.scroll = 0;
+                self.page = Value::Null;
+                return r.entry.truncated.then(|| request(0));
+            }
+            (Mode::Preview, Key::Up | Key::Char('k')) => {
+                self.scroll = self.scroll.saturating_sub(1);
                 return None;
+            }
+            (Mode::Preview, Key::Down | Key::Char('j')) => {
+                self.scroll = (self.scroll + 1).min(self.max_scroll.get());
+                return None;
+            }
+            (Mode::Preview, Key::Right | Key::PageDown) => {
+                return self.page["next"].as_u64().map(request);
+            }
+            (Mode::Preview, Key::Left | Key::PageUp) => {
+                return self.page["offset"]
+                    .as_u64()
+                    .filter(|&n| n > 0)
+                    .map(|n| request(n.saturating_sub(4096)));
             }
             (Mode::Preview, Key::Char('o')) => {
                 self.mode = Mode::Browse;
-                return None;
-            }
-            (Mode::Browse, Key::Char('o')) if r.entry.role == "summary" => {
-                self.mode = Mode::Preview;
                 return None;
             }
             (Mode::Browse, Key::Char('o')) => {
@@ -654,7 +714,7 @@ impl App {
             self.jump_to_tree_event(&command);
             return;
         }
-        if self.is_processing && command["op"] != "list" {
+        if self.is_processing && !matches!(command["op"].as_str(), Some("list" | "detail")) {
             self.tree_error("请等待当前回复结束".into());
             return;
         }
@@ -681,6 +741,7 @@ impl App {
                     self.clear_streaming_render_state();
                     for rendered in crate::session::render_messages(&self.session) {
                         self.push_display_message(super::DisplayMessage {
+                            source_message_id: rendered.source_message_id,
                             role: rendered.role,
                             content: rendered.content,
                             tool_calls: rendered.tool_calls,
@@ -711,6 +772,28 @@ impl App {
         self.tree.replacing = false;
         if self.tree.session != *self.remote_session_id.as_ref().unwrap_or(&self.session.id) {
             self.finish_tree_request(Some("会话已切换"));
+            return;
+        }
+        if data["detail"].is_object() {
+            let mut page = data["detail"].clone();
+            self.tree.notice.clear();
+            if self.tree.receipt["state"] == "accepted" {
+                page["session"] = json!(self.tree.session);
+                page["requestId"] = self.tree.receipt["requestId"].clone();
+                self.tree.panel_detail = page;
+            } else if self.tree.open
+                && self.tree.mode == Mode::Preview
+                && page["revision"] == self.tree.revision
+                && self
+                    .tree
+                    .visible
+                    .get(self.tree.selected)
+                    .is_some_and(|&i| page["id"] == self.tree.rows[i].entry.id)
+            {
+                self.tree.page = page;
+                self.tree.scroll = 0;
+            }
+            self.finish_tree_request(None);
             return;
         }
         if data["tree"].is_object() {
@@ -788,7 +871,7 @@ impl Tree {
                 .unwrap_or_else(|| {
                     t.rows
                         .iter()
-                        .find(|r| r.branch.is_none() && r.entry.role == "user")
+                        .find(|r| r.branch.is_none() && r.entry.kind() == "user")
                         .map(|r| plain(&r.entry.text))
                         .unwrap_or_default()
                 });
@@ -846,9 +929,9 @@ impl Tree {
             let branch = r.branch.is_some();
             let hint = if branch {
                 "↵ 分支操作    o 只读预览"
-            } else if r.entry.role == "summary" {
+            } else if r.entry.kind() == "summary" {
                 "↵ 从此处继续    o 只读预览"
-            } else if r.entry.role == "user" {
+            } else if r.entry.kind() == "user" {
                 "↵ 回溯并编辑    o 跳到聊天"
             } else {
                 "↵ 从此处继续    o 跳到聊天"
@@ -863,14 +946,14 @@ impl Tree {
                 let mut row = String::new();
                 let mut width = 0;
                 let body = if preview {
-                    r.entry.text.clone()
+                    t.page["text"].as_str().unwrap_or(&r.entry.text).to_owned()
                 } else {
                     plain(&r.entry.text)
                 };
                 for c in body.chars().filter(|&c| c != '\r') {
                     let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
                     if c == '\n' || width + cells > w.saturating_sub(8) as usize {
-                        if detail.len() + 1 == limit {
+                        if !preview && detail.len() + 1 == limit {
                             row.push('…');
                             break;
                         }
@@ -887,8 +970,13 @@ impl Tree {
                 if !row.is_empty() {
                     detail.push(Line::from(format!("  │ {row}")).style(card));
                 }
-                if !preview {
-                    if r.entry.role == "user" && !branch {
+                if preview {
+                    let max = detail.len().saturating_sub(limit);
+                    t.max_scroll.set(max);
+                    detail.drain(..t.scroll.min(max));
+                    detail.truncate(limit);
+                } else {
+                    if r.entry.kind() == "user" && !branch {
                         detail.push(Line::styled(
                             "  │ 回溯后，这条消息会回填到输入框。",
                             card.patch(dim),
@@ -898,7 +986,7 @@ impl Tree {
                         format!("  │ {}", "─".repeat(w.saturating_sub(6) as usize)),
                         card.patch(dim),
                     ));
-                    detail.push(Line::styled(format!("  │ {hint}"), active));
+                    detail.push(Line::styled(format!("  │ {hint}   v 全文"), active));
                 }
             }
             match t.mode {
@@ -957,7 +1045,19 @@ impl Tree {
         footer.push(Line::from(match t.mode {
             Mode::Browse if w < 67 => "↑↓选 空格正文 t工具 o跳转 ↵操作 g当前".into(),
             Mode::Browse => "↑↓选 空格正文 t工具 o跳转 ↵操作 ←→分支 /搜索 g当前 Esc".into(),
-            Mode::Preview => "只读预览    Esc 返回".into(),
+            Mode::Preview => format!(
+                "↑↓滚动 {}{} Esc 返回",
+                if t.page["offset"].as_u64().unwrap_or_default() > 0 {
+                    "←上页 "
+                } else {
+                    ""
+                },
+                if t.page["next"].is_number() {
+                    "→下页"
+                } else {
+                    ""
+                }
+            ),
             Mode::Search => format!("/ {}▏  Enter 定位  Esc 清除", t.query),
             Mode::Choices(_) => "↑↓ 选择  Enter 确认  Esc 返回 · 工作区文件保持原样".into(),
             Mode::Confirm(_) => "←→ 选择  Enter 确认  Esc 取消".into(),
@@ -1002,7 +1102,7 @@ impl Tree {
             } else if current {
                 "◉".into()
             } else {
-                match e.role.as_str() {
+                match e.kind() {
                     "user" => "●",
                     "assistant" => "○",
                     "summary" => "◇",
@@ -1038,7 +1138,7 @@ impl Tree {
             } else {
                 status.to_owned()
             };
-            let right = if failed {
+            let right = if failed || (t.grouped() && r.tools.failed) {
                 danger
             } else if current {
                 accent
@@ -1113,6 +1213,50 @@ impl Tree {
 #[cfg(test)]
 mod tree_key_tests {
     use super::*;
+
+    #[test]
+    fn tree_detail_reads_pages_without_replacing_snapshot_or_draft() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::tui::app::tests::create_test_app();
+        app.session.replace_messages(Vec::new());
+        app.session.add_message(
+            crate::message::Role::User,
+            vec![crate::message::ContentBlock::Text {
+                text: format!("{}末尾", "文".repeat(4096)),
+                cache_control: None,
+            }],
+        );
+        app.input = "draft".to_string();
+        app.tree.open = true;
+        app.send_tree_command(json!({"op":"list"}));
+        let before = app.tree_snapshot.clone().unwrap();
+        assert!(app.tree.page.is_null());
+        let cmd = app.tree.key(Key::Char('v')).unwrap();
+        app.send_tree_command(cmd);
+        assert_eq!(app.tree.page["next"], 4096);
+        let mut term = Terminal::new(TestBackend::new(42, 24)).unwrap();
+        term.draw(|frame| app.tree.paint(frame, None)).unwrap();
+        app.tree.key(Key::Down);
+        assert_eq!(app.tree.scroll, 1);
+        let next = app.tree.key(Key::Right).unwrap();
+        app.send_tree_command(next);
+        assert_eq!(app.tree.page["text"], "末尾");
+        assert_eq!(app.tree.key(Key::Left).unwrap()["offset"], 0);
+        let mut panel = json!({"op":"detail","id":before["entries"][0]["id"],"revision":before["revision"],"session":before["session"],"requestId":"read-test"});
+        app.send_tree_command(panel.clone());
+        assert_eq!(app.tree.panel_detail["requestId"], "read-test");
+        assert_eq!(app.tree.receipt["state"], "done");
+        assert_eq!(app.tree.page["text"], "末尾");
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            app.tree_snapshot.as_ref().unwrap()
+        ));
+        panel["revision"] = json!("stale");
+        panel["requestId"] = json!("expired");
+        app.send_tree_command(panel);
+        assert_eq!(app.tree.receipt["state"], "error");
+        assert_eq!(app.input, "draft");
+    }
 
     #[test]
     fn tree_refill_preserves_edits_and_stash_at_receipt() {

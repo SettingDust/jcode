@@ -13,6 +13,7 @@ fn create_math_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::Test
     let mut app = create_test_app();
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "show latex".to_string(),
             tool_calls: vec![],
@@ -21,6 +22,7 @@ fn create_math_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::Test
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: "Euler $e^{i\\pi_{3}} + 1 = 0$ done.\n\n$$\n\\frac{\\partial L}{\\partial \\theta_{88}} = \\theta^\\top x\n$$".to_string(),
             tool_calls: vec![],

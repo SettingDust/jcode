@@ -369,6 +369,7 @@ fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
 
     app.display_messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "kick off the work".to_string(),
             tool_calls: vec![],
@@ -377,6 +378,7 @@ fn pinned_todo_band_renders_below_sticky_prompt_with_separator() {
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".to_string(),
             content: App::build_scroll_test_content(0, 40, None),
             tool_calls: vec![],
@@ -690,6 +692,7 @@ fn replay_band_shows_stage_grid_and_recorded_swarm_agents() {
     app.pinned_todos_payload =
         Some(serde_json::json!({"todos": [a, b, c], "agents": agents}).to_string());
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "user".to_string(),
         content: "run the plan".to_string(),
         tool_calls: vec![],

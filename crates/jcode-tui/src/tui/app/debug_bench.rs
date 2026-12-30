@@ -74,6 +74,7 @@ impl App {
 
         self.display_messages = vec![
             DisplayMessage {
+                source_message_id: None,
                 role: "user".to_string(),
                 content: "Headless side-panel latency benchmark".to_string(),
                 tool_calls: vec![],
@@ -82,6 +83,7 @@ impl App {
                 tool_data: None,
             },
             DisplayMessage {
+                source_message_id: None,
                 role: "assistant".to_string(),
                 content: "Benchmarking side-panel input latency.".to_string(),
                 tool_calls: vec![],
@@ -315,6 +317,7 @@ impl App {
 
         self.display_messages = vec![
             DisplayMessage {
+                source_message_id: None,
                 role: "user".to_string(),
                 content: "Live Mermaid UI benchmark".to_string(),
                 tool_calls: vec![],
@@ -323,6 +326,7 @@ impl App {
                 tool_data: None,
             },
             DisplayMessage {
+                source_message_id: None,
                 role: "assistant".to_string(),
                 content: "Benchmarking deferred Mermaid render and image protocol reuse."
                     .to_string(),
@@ -741,6 +745,7 @@ impl App {
         let test_content = Self::build_scroll_test_content(diagrams, padding, diagram_override);
         self.display_messages = vec![
             DisplayMessage {
+                source_message_id: None,
                 role: "user".to_string(),
                 content: "Scroll test: render mermaid + text".to_string(),
                 tool_calls: vec![],
@@ -749,6 +754,7 @@ impl App {
                 tool_data: None,
             },
             DisplayMessage {
+                source_message_id: None,
                 role: "assistant".to_string(),
                 content: test_content,
                 tool_calls: vec![],

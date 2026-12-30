@@ -444,6 +444,7 @@ fn test_prepare_messages_shows_live_batch_progress_in_chat_history() {
     let _lock = viewport_snapshot_test_lock();
     let state = TestState {
         display_messages: vec![DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "build it".to_string(),
             tool_calls: vec![],
@@ -754,6 +755,7 @@ fn test_prepare_messages_centers_meta_footer_in_centered_mode() {
         display_messages: vec![
             DisplayMessage::assistant("Done."),
             DisplayMessage {
+                source_message_id: None,
                 role: "meta".to_string(),
                 content: "1.2s · ↑12 ↓34".to_string(),
                 tool_calls: vec![],
@@ -867,6 +869,7 @@ fn test_prepare_messages_tool_row_refreshes_after_message_version_bump() {
     };
 
     let placeholder = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "pending".to_string(),
         tool_calls: vec![],
@@ -875,6 +878,7 @@ fn test_prepare_messages_tool_row_refreshes_after_message_version_bump() {
         tool_data: Some(tool_call.clone()),
     };
     let final_message = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "x".repeat(7_600),
         tool_calls: vec![],
@@ -1026,6 +1030,7 @@ fn test_prepare_messages_centered_streaming_recenters_structured_markdown_like_f
 #[test]
 fn test_render_tool_message_batch_nested_subcall_params_still_render() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "--- [1] grep ---\nok\n\nCompleted: 1 succeeded, 0 failed".to_string(),
         tool_calls: vec![],
@@ -1063,6 +1068,7 @@ fn test_render_tool_message_batch_nested_subcall_params_still_render() {
 #[test]
 fn test_render_tool_message_batch_flat_grep_subcall_uses_pattern_and_path() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "--- [1] grep ---\nok\n\nCompleted: 1 succeeded, 0 failed".to_string(),
         tool_calls: vec![],
@@ -1100,6 +1106,7 @@ fn test_render_tool_message_batch_flat_grep_subcall_uses_pattern_and_path() {
 #[test]
 fn test_render_tool_message_batch_subcall_lines_alignment_unset() {
     let msg = DisplayMessage {
+        source_message_id: None,
         role: "tool".to_string(),
         content: "--- [1] read ---\nok\n\n--- [2] grep ---\nok\n\nCompleted: 2 succeeded, 0 failed"
             .to_string(),
@@ -1192,6 +1199,7 @@ fn with_compact_thinking_config(compact: bool, f: impl FnOnce()) {
 fn assert_thinking_tool_adjacency(embedded_assistant: bool, compact: bool) {
     clear_test_render_state_for_tests();
     let tool = |id: &str, title: &str| DisplayMessage {
+        source_message_id: None,
         role: "tool".into(),
         content: "ok".into(),
         tool_calls: vec![],

@@ -211,6 +211,7 @@ fn tree_history_replaces_loaded_chat_even_at_root() {
 
     app.tree.pending = Some(1);
     let kept = crate::protocol::HistoryMessage {
+        source_message_id: None,
         response_stats: None,
         role: "assistant".into(),
         content: "kept".into(),

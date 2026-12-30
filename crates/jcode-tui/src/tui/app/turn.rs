@@ -451,6 +451,7 @@ impl App {
 
                                     // Add tool call as its own display message
                                     self.push_display_message(DisplayMessage {
+                                        source_message_id: None,
                                         role: "tool".to_string(),
                                         content: tool.name.clone(),
                                         tool_calls: vec![],
@@ -801,6 +802,7 @@ impl App {
                                         thought_signature: None,
                                     };
                                     self.push_display_message(DisplayMessage {
+                                        source_message_id: None,
                                         role: "tool".to_string(),
                                         content: output,
                                         tool_calls: vec![],
@@ -839,6 +841,7 @@ impl App {
                                     revised_prompt.as_deref(),
                                 );
                                 self.push_display_message(DisplayMessage {
+                                    source_message_id: None,
                                     role: "tool".to_string(),
                                     content: summary,
                                     tool_calls: vec![],
@@ -1054,6 +1057,7 @@ impl App {
                 // No tool calls - display full text_content
                 if !text_content.is_empty() {
                     self.push_display_message(DisplayMessage {
+                        source_message_id: None,
                         role: "assistant".to_string(),
                         content: text_content.clone(),
                         tool_calls: vec![],
@@ -1071,6 +1075,7 @@ impl App {
                         self.collapse_reasoning_for_commit(self.streaming.streaming_text.clone());
                     if !content.trim().is_empty() {
                         self.push_display_message(DisplayMessage {
+                            source_message_id: None,
                             role: "assistant".to_string(),
                             content,
                             tool_calls: vec![],

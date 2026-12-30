@@ -704,6 +704,7 @@ fn test_light_theme_adapted_frame_has_readable_contrast() {
 
     let messages = vec![
         DisplayMessage {
+            source_message_id: None,
             role: "user".into(),
             content: "hello there".into(),
             tool_calls: vec![],
@@ -712,6 +713,7 @@ fn test_light_theme_adapted_frame_has_readable_contrast() {
             tool_data: None,
         },
         DisplayMessage {
+            source_message_id: None,
             role: "assistant".into(),
             content: "hi! *bold* and `code`".into(),
             tool_calls: vec![],
@@ -775,6 +777,7 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
     fn render() -> ratatui::buffer::Buffer {
         let messages = vec![
             DisplayMessage {
+                source_message_id: None,
                 role: "user".into(),
                 content: "hello there".into(),
                 tool_calls: vec![],
@@ -783,6 +786,7 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
                 tool_data: None,
             },
             DisplayMessage {
+                source_message_id: None,
                 role: "assistant".into(),
                 content: "hi! *bold* and `code`".into(),
                 tool_calls: vec![],

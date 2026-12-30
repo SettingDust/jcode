@@ -271,6 +271,7 @@ fn provider_native_web_search_history_keeps_tool_inputs_and_status() {
     let rows: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
         .map(|row| jcode_base::protocol::HistoryMessage {
+            source_message_id: row.source_message_id,
             role: row.role,
             content: row.content,
             tool_calls: None,

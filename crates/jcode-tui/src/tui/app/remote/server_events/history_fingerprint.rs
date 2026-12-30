@@ -101,6 +101,7 @@ pub(super) fn history_payload_fingerprint(messages: &[crate::protocol::HistoryMe
     let mut hasher = DefaultHasher::new();
     messages.len().hash(&mut hasher);
     for message in messages {
+        message.source_message_id.hash(&mut hasher);
         message.role.hash(&mut hasher);
         message.content.hash(&mut hasher);
         match &message.tool_calls {

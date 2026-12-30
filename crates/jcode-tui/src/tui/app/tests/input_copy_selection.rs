@@ -418,6 +418,7 @@ fn test_chat_drag_into_composer_clamps_to_chat_pane() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     app.display_messages = vec![DisplayMessage {
+        source_message_id: None,
         role: "user".to_string(),
         content: "transcript prompt line".to_string(),
         tool_calls: vec![],

@@ -55,6 +55,7 @@ pub(crate) fn display_messages_from_preview(
     preview
         .iter()
         .map(|msg| DisplayMessage {
+            source_message_id: None,
             role: msg.role.clone(),
             content: msg.content.clone(),
             tool_calls: msg.tool_calls.clone(),

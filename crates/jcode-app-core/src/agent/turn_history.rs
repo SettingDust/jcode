@@ -6,6 +6,7 @@ impl Agent {
         crate::session::render_messages(&self.session)
             .into_iter()
             .map(|msg| HistoryMessage {
+                source_message_id: msg.source_message_id,
                 response_stats: msg.response_stats,
                 role: msg.role,
                 content: msg.content,
@@ -32,6 +33,7 @@ impl Agent {
         let history = messages
             .into_iter()
             .map(|msg| HistoryMessage {
+                source_message_id: msg.source_message_id,
                 response_stats: msg.response_stats,
                 role: msg.role,
                 content: msg.content,
@@ -62,6 +64,7 @@ impl Agent {
         let history = messages
             .into_iter()
             .map(|msg| HistoryMessage {
+                source_message_id: msg.source_message_id,
                 response_stats: msg.response_stats,
                 role: msg.role,
                 content: msg.content,

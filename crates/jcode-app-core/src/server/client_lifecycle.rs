@@ -2330,7 +2330,7 @@ pub(super) async fn handle_client(
             Request::RuntimeCommand { id, command, args } if command == "tree" => {
                 let result = (|| -> anyhow::Result<serde_json::Value> {
                     let action: serde_json::Value = serde_json::from_str(args.first().ok_or_else(|| anyhow::anyhow!("Missing tree action"))?)?;
-                    if action["op"] != "list" {
+                    if !matches!(action["op"].as_str(), Some("list" | "detail")) {
                         anyhow::ensure!(!client_is_processing && !crate::turn_cancel_registry::has_active_turn(&client_session_id), "请等待当前回复结束后再修改会话树");
                     }
                     let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("会话正忙，请稍后重试"))?;

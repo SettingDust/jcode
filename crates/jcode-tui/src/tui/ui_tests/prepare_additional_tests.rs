@@ -33,6 +33,7 @@ fn test_prepare_messages_places_live_swarm_card_beneath_matching_spawn_tool_call
     let session_id = "spawned-session-123";
     let state = TestState {
         display_messages: vec![DisplayMessage {
+            source_message_id: None,
             role: "tool".to_string(),
             content: format!("Spawned new agent: {session_id}"),
             tool_calls: Vec::new(),

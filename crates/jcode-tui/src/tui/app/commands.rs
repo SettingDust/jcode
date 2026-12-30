@@ -1816,6 +1816,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         app.clear_streaming_render_state();
         for rendered in crate::session::render_messages(&app.session) {
             app.push_display_message(DisplayMessage {
+                source_message_id: rendered.source_message_id,
                 role: rendered.role,
                 content: rendered.content,
                 tool_calls: rendered.tool_calls,
@@ -3292,6 +3293,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                             std::time::Duration::ZERO,
                         ));
                         app.push_display_message(DisplayMessage {
+                            source_message_id: None,
                             role: "system".to_string(),
                             content: format!(
                                 "{}\n\n{}\n\
@@ -3308,6 +3310,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                     }
                     Err(reason) => {
                         app.push_display_message(DisplayMessage {
+                            source_message_id: None,
                             role: "system".to_string(),
                             content: format!(
                                 "{}\n\n⚠ Cannot compact: {}\n\
@@ -3324,6 +3327,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
             }
             Err(_) => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: "⚠ Cannot access compaction manager (lock held)".to_string(),
                     tool_calls: vec![],
@@ -3353,6 +3357,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/config" {
         use crate::config::config;
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: config().display_string(),
             tool_calls: vec![],
@@ -3368,6 +3373,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
         match Config::create_default_config_file() {
             Ok(path) => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!(
                         "Created default config file at:\n{}\n\nEdit this file to customize your keybindings and settings.",
@@ -3381,6 +3387,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
             }
             Err(e) => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!("Failed to create config file: {}", e),
                     tool_calls: vec![],
@@ -3400,6 +3407,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                 && let Err(e) = Config::create_default_config_file()
             {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!("Failed to create config file: {}", e),
                     tool_calls: vec![],

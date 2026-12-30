@@ -62,6 +62,7 @@ fn cold_preview_viewport_matches_full_wide_then_narrow_layout() {
             .messages_preview
             .iter()
             .map(|msg| DisplayMessage {
+                source_message_id: None,
                 role: msg.role.clone(),
                 content: msg.content.clone(),
                 tool_calls: msg.tool_calls.clone(),

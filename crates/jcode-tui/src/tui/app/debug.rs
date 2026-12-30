@@ -593,6 +593,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         use crate::tui::visual_debug;
         visual_debug::enable();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Visual debugging enabled. Frames are being captured.\n\
                      Use `/debug-visual dump` to write captured frames to file.\n\
@@ -611,6 +612,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         use crate::tui::visual_debug;
         visual_debug::disable();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Visual debugging disabled.".to_string(),
             tool_calls: vec![],
@@ -627,6 +629,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         match visual_debug::dump_to_file() {
             Ok(path) => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "system".to_string(),
                     content: format!(
                         "Visual debug dump written to:\n`{}`\n\n\
@@ -645,6 +648,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
             }
             Err(e) => {
                 app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "error".to_string(),
                     content: format!("Failed to write visual debug dump: {}", e),
                     tool_calls: vec![],
@@ -668,6 +672,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         use crate::tui::screenshot;
         screenshot::enable();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Screenshot mode enabled.\n\n\
                      Run the watcher in another terminal:\n\
@@ -690,6 +695,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         screenshot::disable();
         screenshot::clear_all_signals();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Screenshot mode disabled.".to_string(),
             tool_calls: vec![],
@@ -711,6 +717,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
                 }),
             );
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "system".to_string(),
                 content: format!("Screenshot signal sent: {}", state_name),
                 tool_calls: vec![],
@@ -726,6 +733,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         use crate::tui::test_harness;
         test_harness::start_recording();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "🎬 Recording started.\n\n\
                      All your keystrokes are now being recorded.\n\
@@ -765,6 +773,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         }
 
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: format!(
                 "🎬 Recording stopped.\n\n\
@@ -790,6 +799,7 @@ pub(super) fn handle_debug_command(app: &mut App, trimmed: &str) -> bool {
         use crate::tui::test_harness;
         test_harness::stop_recording();
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "🎬 Recording cancelled.".to_string(),
             tool_calls: vec![],

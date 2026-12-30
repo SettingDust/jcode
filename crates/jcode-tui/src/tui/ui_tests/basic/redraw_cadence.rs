@@ -17,6 +17,7 @@ fn static_chrome_state(notice: Option<&str>) -> TestState {
         // A started conversation, so the decorative idle donut (which legitimately
         // wants animation cadence) is not what we end up measuring.
         display_messages: vec![DisplayMessage {
+            source_message_id: None,
             role: "user".to_string(),
             content: "a real prompt".to_string(),
             tool_calls: vec![],
@@ -262,6 +263,7 @@ fn a_lower_configured_animation_rate_is_respected() {
 fn just_touched_notice_screen() -> TestState {
     TestState {
         display_messages: vec![DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content: "Here are a few things you can try: ...".to_string(),
             tool_calls: vec![],

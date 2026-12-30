@@ -652,6 +652,7 @@ async fn submit_remote_transcript_input(
             app.automatic_failover_targets.clear();
             app.automatic_failover_stopped = false;
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: "user".to_string(),
                 content: prepared.raw_input,
                 tool_calls: vec![],

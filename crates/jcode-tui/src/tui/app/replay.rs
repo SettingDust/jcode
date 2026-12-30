@@ -580,6 +580,7 @@ pub(super) fn apply_replay_event(
                 app.swarm_enabled = true;
             }
             app.push_display_message(DisplayMessage {
+                source_message_id: None,
                 role: role.clone(),
                 content: content.clone(),
                 tool_calls: vec![],
@@ -730,6 +731,7 @@ mod tests {
                 );
                 pane.app.diagram_mode = crate::config::DiagramDisplayMode::None;
                 pane.app.push_display_message(DisplayMessage {
+                    source_message_id: None,
                     role: "assistant".to_string(),
                     content: jcode_tui_mermaid::image_widget_placeholder_markdown(hash),
                     tool_calls: vec![],

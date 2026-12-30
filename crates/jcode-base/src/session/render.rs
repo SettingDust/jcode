@@ -475,6 +475,7 @@ fn render_history(
             ));
         }
         rendered.push(RenderedMessage {
+            source_message_id: None,
             response_stats: None,
             tool_duration_ms: None,
             role: "system".to_string(),
@@ -511,6 +512,7 @@ fn render_history(
     errors.sort_by_key(|(timestamp, _)| *timestamp);
     let mut errors = errors.into_iter().peekable();
     let render_error = |content: &String| RenderedMessage {
+        source_message_id: None,
         response_stats: None,
         tool_duration_ms: None,
         role: "error".to_string(),
@@ -538,6 +540,7 @@ fn render_history(
         // check happened, so replace the body with a one-liner.
         if let Some(summary) = auto_poke_user_message_display_summary(msg) {
             rendered.push(RenderedMessage {
+                source_message_id: Some(msg.id.clone()),
                 response_stats: None,
                 tool_duration_ms: None,
                 role: "system".to_string(),
@@ -618,6 +621,7 @@ fn render_history(
                         text.clear();
                         reasoning.clear();
                         rendered.push(RenderedMessage {
+                            source_message_id: Some(msg.id.clone()),
                             response_stats: None,
                             tool_duration_ms: None,
                             role: role.to_string(),
@@ -640,6 +644,7 @@ fn render_history(
                     current_tool = Some(rendered.len());
 
                     rendered.push(RenderedMessage {
+                        source_message_id: Some(msg.id.clone()),
                         response_stats: None,
                         tool_duration_ms: msg.tool_duration_ms,
                         role: "tool".to_string(),
@@ -708,6 +713,7 @@ fn render_history(
                         text.clear();
                         reasoning.clear();
                         rendered.push(RenderedMessage {
+                            source_message_id: Some(msg.id.clone()),
                             response_stats: None,
                             tool_duration_ms: None,
                             role: role.to_string(),
@@ -725,6 +731,7 @@ fn render_history(
                         thought_signature: None,
                     };
                     rendered.push(RenderedMessage {
+                        source_message_id: Some(msg.id.clone()),
                         response_stats: None,
                         tool_duration_ms: None,
                         role: "tool".to_string(),
@@ -752,6 +759,7 @@ fn render_history(
                 format!("{}{}", reasoning, text)
             };
             rendered.push(RenderedMessage {
+                source_message_id: Some(msg.id.clone()),
                 response_stats: None,
                 tool_duration_ms: None,
                 role: role.to_string(),

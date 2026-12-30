@@ -323,6 +323,7 @@ fn test_initial_history_bootstrap_skips_resubmit_when_prompt_already_in_history(
                 id: 1,
                 session_id: session_id.to_string(),
                 messages: vec![crate::protocol::HistoryMessage {
+                    source_message_id: None,
                     response_stats: None,
                     role: "user".to_string(),
                     content: "continue implementing the fix".to_string(),

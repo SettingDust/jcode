@@ -226,6 +226,7 @@ pub(crate) fn announce_serverless_connected(app: &mut App) {
         format!("Serverless unreachable, running locally ({secs:.1}s)")
     };
     app.push_display_message(DisplayMessage {
+        source_message_id: None,
         role: "system".to_string(),
         content,
         tool_calls: Vec::new(),
@@ -243,6 +244,7 @@ fn set_disconnect_status_message(app: &mut App, state: &mut RemoteRunState, cont
         let _ = app.replace_display_message_content(idx, content);
     } else {
         app.push_display_message(DisplayMessage {
+            source_message_id: None,
             role: "system".to_string(),
             content,
             tool_calls: Vec::new(),
