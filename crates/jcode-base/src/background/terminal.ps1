@@ -1,5 +1,11 @@
 # Core owns this process. Only a pending task ID can start a command here.
-param([string]$JcRoot)
+param([string]$JcRoot, [switch]$JcInvoke)
+# A dot-sourced script file catches `exit N` at its file boundary while
+# sharing the shell scope. Keep the submitted command entirely in memory.
+if ($JcInvoke) {
+    . ([scriptblock]::Create($jcBody + "`n" + '$jcOk = $?')) | Out-Default
+    return
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 while ($null -ne ($jcId = [Console]::ReadLine())) {
@@ -14,10 +20,10 @@ while ($null -ne ($jcId = [Console]::ReadLine())) {
     $jcCode = 1
     try {
         $global:LASTEXITCODE = 0
-        # Dot-sourcing resets $? on return. Capture it inside the submitted script.
-        $jcOk = $false
-        . ([scriptblock]::Create($jcBody + "`n" + '$jcOk = $?')) | Out-Default
-        $jcCode = if ($jcOk) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+        # An explicit exit skips the status capture, including `exit 0`.
+        $jcOk = $null
+        . $PSCommandPath $JcRoot -JcInvoke
+        $jcCode = if ($null -eq $jcOk) { $LASTEXITCODE } elseif ($jcOk) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }
     } catch {
         [Console]::WriteLine($_.ToString())
     }

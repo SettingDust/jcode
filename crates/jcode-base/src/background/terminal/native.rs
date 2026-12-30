@@ -202,7 +202,7 @@ mod tests {
         let task = Uuid::new_v4().simple().to_string();
         crate::storage::write_text_secret(
             &path.join(format!("{task}.pending")),
-            "Write-Output 'first-line-ok'",
+            "Write-Output 'first-line-ok'; exit 0",
         )?;
         crate::storage::write_text_secret(&path.join(format!("{token}.send")), &task)?;
         let host = std::thread::spawn({
@@ -213,7 +213,9 @@ mod tests {
         let start = std::time::Instant::now();
         let screen = path.join(format!("{token}.screen"));
         while !host.is_finished() && start.elapsed() < Duration::from_secs(12) {
-            if std::fs::read_to_string(&screen).is_ok_and(|s| s.contains(&format!("JC_END_{task}")))
+            if path.join(format!("{task}.done")).exists()
+                && std::fs::read_to_string(&screen)
+                    .is_ok_and(|s| s.contains(&format!("JC_END_{task}")))
             {
                 break;
             }
@@ -221,6 +223,8 @@ mod tests {
         }
         std::fs::write(path.join(format!("{token}.kill")), [])?;
         host.join().expect("host panicked")?;
+        let receipt = std::fs::read_to_string(path.join(format!("{task}.done")))?;
+        assert_eq!(receipt.lines().next(), Some("0"));
         assert_eq!(
             super::super::excerpt(&std::fs::read_to_string(screen)?, &task, true)
                 .unwrap()

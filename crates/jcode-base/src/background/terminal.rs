@@ -569,7 +569,7 @@ mod tests {
         let m = manager();
         let sid = Uuid::new_v4().to_string();
         let cmd =
-            "$x=41; mkdir sub | Out-Null; cd sub; Start-Sleep -Milliseconds 700; cmd /c exit 7";
+            "$x=41; mkdir sub | Out-Null; cd sub; Start-Sleep -Milliseconds 700; cmd /c exit 101; exit $LASTEXITCODE";
         let (first, created) = m
             .start_terminal(&sid, "a", dir.path(), cmd, "test".into(), |_| Ok(()))
             .await?;
@@ -617,13 +617,13 @@ mod tests {
             }
         };
         let result = wait(first.task.clone()).await;
-        assert_eq!(result.exit_code, Some(7), "{result:?}");
+        assert_eq!(result.exit_code, Some(101), "{result:?}");
         let (next, created) = m
             .start_terminal(
                 &sid,
                 "b",
                 dir.path(),
-                "$n=Read-Host 'number'; Write-Output \"中文=$($x+[int]$n)\"",
+                "$n=Read-Host 'number'; Write-Output \"中文=$($x+[int]$n)\"; exit 0",
                 "test".into(),
                 |cwd| {
                     ensure!(cwd.ends_with("sub"), "lost cwd");
