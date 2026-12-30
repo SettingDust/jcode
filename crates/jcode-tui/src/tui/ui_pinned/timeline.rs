@@ -195,6 +195,7 @@ fn task_label(symbol: &str) -> &str {
         "\u{eba4}" => "完成",
         "\u{ea87}" => "失败",
         "\u{ea6c}" => "注意",
+        "⊘" => "受阻",
         "\u{f4e3}" => "等待",
         "\u{eabc}" => "待办",
         "\u{ea76}" => "取消",
@@ -994,7 +995,7 @@ pub(super) fn draw(
         {
             if content.contains("Space 筛选") {
                 if tasks {
-                    "Tab 返回 ↑↓ 选择 Enter 筛选 Z 折叠/展开"
+                    "↑↓ 选择 Enter 筛选 Tab/Esc 返回"
                 } else {
                     "Tab 切区 ↑↓ 选择 Space 筛选 Enter 折叠/展开"
                 }
@@ -1265,6 +1266,33 @@ mod layout_tests {
         assert!(lines[anchor + 2].to_string().contains("Q 引用"));
         assert_eq!(lines[anchor].style.bg, lines[anchor + 2].style.bg);
         assert!(lines[anchor..].iter().all(|line| line.style.bg.is_none()));
+    }
+    #[test]
+    fn todo_panel_keys_at_42_columns() {
+        for (i, content) in crate::tui::App::todo_panel_samples()
+            .into_iter()
+            .enumerate()
+        {
+            let (lines, anchor) = rows(&content, 42);
+            assert!(lines.iter().all(|l| l.width() <= 42));
+            let text = lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("需要确认"));
+            assert!(text.contains(if (2..=4).contains(&i) {
+                "Z 展开"
+            } else {
+                "Z 折叠"
+            }));
+            assert!(text.contains("03 任务c长标题"));
+            assert_eq!(text.contains("04 任务d"), matches!(i, 1 | 3));
+            assert_eq!(text.contains("02 任务b"), !matches!(i, 2 | 4));
+            if matches!(i, 1 | 3) {
+                assert!(lines[anchor].to_string().contains("03 任务c"));
+            }
+        }
     }
     #[test]
     fn compact_summary_at_42_columns() {

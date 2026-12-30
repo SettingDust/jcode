@@ -1,6 +1,6 @@
 //! Both clients browse the same public node IDs. Read state stays local.
 use super::App;
-use crate::timeline_feed::{Feed, Node};
+use crate::timeline_feed::{Feed, Node, needs_confirmation};
 use std::collections::HashMap;
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -68,6 +68,7 @@ pub(super) struct Browser {
     brief: String,
     review_id: Option<String>,
     before_filter: Option<Reading>,
+    task_scroll: Option<(usize, bool)>,
     source_scroll: Option<(usize, bool)>,
     expanded_tracks: bool,
     folded_goals: std::collections::HashSet<String>,
@@ -85,6 +86,37 @@ pub(super) struct Browser {
 mod tests {
     use super::*;
     impl App {
+        pub(crate) fn todo_panel_samples() -> Vec<String> {
+            let mut b = sample();
+            b.feed.objectives[0].tasks = [
+                ("a", "pending"),
+                ("b", "in_progress"),
+                ("c", "needs_review"),
+                ("d", "needs_user"),
+            ]
+            .into_iter()
+            .map(|(id, status)| crate::timeline_feed::Task {
+                id: id.into(),
+                title: format!("任务{id}{}", "长标题".repeat(12)),
+                status: status.into(),
+                ..Default::default()
+            })
+            .collect();
+            let mut samples = vec![b.render()];
+            for key in [
+                KeyCode::Char('p'),
+                KeyCode::Char('z'),
+                KeyCode::Tab,
+                KeyCode::Esc,
+                KeyCode::Char('z'),
+            ] {
+                assert!(b.task_panel_key(key));
+                assert_eq!(b.task, None);
+                assert_eq!(b.task_index, 2);
+                samples.push(b.render());
+            }
+            samples
+        }
         pub(crate) fn timeline_level_samples(feed: Feed) -> [String; 3] {
             let mut browser = Browser::default();
             browser.refresh(feed);
@@ -242,6 +274,50 @@ mod tests {
         assert!(b.render().contains("部署检查"));
         assert_eq!(view.matches("复测通过").count(), 1);
         assert_eq!(b.nodes().last().unwrap().detail, "复测通过");
+    }
+    #[test]
+    fn todo_focus_survives_reorder_and_falls_back_without_evidence() {
+        let mut b = sample();
+        b.feed.objectives[0].tasks = [
+            ("x", "cancelled"),
+            ("a", "completed"),
+            ("b", "blocked"),
+            ("c", "waiting"),
+        ]
+        .into_iter()
+        .map(|(id, status)| crate::timeline_feed::Task {
+            id: id.into(),
+            title: id.into(),
+            status: status.into(),
+            ..Default::default()
+        })
+        .collect();
+        assert!(!b.render().contains("需要确认"));
+        b.filter_task(Some("c".into()));
+        assert!(b.task_panel_key(KeyCode::Tab));
+        assert_eq!(b.task_index, 2);
+        b.task_index = 0;
+        let mut next = b.feed.clone();
+        next.objectives[0].tasks.swap(1, 2);
+        b.refresh(next);
+        assert_eq!(b.task_index, 1);
+        assert!(b.task_panel_key(KeyCode::Home));
+        assert_eq!(b.task_index, 2);
+        let mut next = b.feed.clone();
+        next.objectives[0]
+            .tasks
+            .retain(|t| t.id == "a" || t.id == "x");
+        b.refresh(next);
+        assert!(b.task.is_none() && b.focus_tasks && b.task_index == 0);
+        assert!(b.task_panel_key(KeyCode::Char('p')));
+        assert!(b.render().contains("P 全部任务"));
+        assert!(!b.render().contains(icon("completed")));
+        let mut next = b.feed.clone();
+        next.objectives[0].tasks.clear();
+        next.objectives[0].status = "needs_review".into();
+        b.refresh(next);
+        assert!(!b.task_panel_key(KeyCode::Tab));
+        assert!(b.render().contains("待确认") && !b.render().contains("P 全部任务"));
     }
     #[test]
     fn todo_summary_keeps_plan_numbers_and_filtered_task() {
@@ -752,9 +828,6 @@ mod tests {
 fn running(status: &str) -> bool {
     matches!(status, "in_progress" | "waiting")
 }
-fn intervention(status: &str) -> bool {
-    matches!(status, "needs_user" | "needs_review" | "blocked")
-}
 fn clock(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -765,7 +838,8 @@ fn icon(s: &str) -> &'static str {
         "completed" => "\u{eba4}",
         "in_progress" => "\u{f192}",
         "waiting" => "\u{f4e3}",
-        "blocked" | "needs_user" | "needs_review" => "\u{ea6c}",
+        "blocked" => "⊘",
+        status if needs_confirmation(status) => "\u{ea6c}",
         "failed" => "\u{ea87}",
         "pending" => "\u{eabc}",
         "cancelled" => "\u{ea76}",
@@ -951,18 +1025,16 @@ impl Browser {
         if !tasks.iter().any(|t| Some(&t.id) == self.task.as_ref()) {
             self.task = None;
         }
-        let target = if self.focus_tasks {
-            focused.as_ref()
-        } else {
-            self.task.as_ref()
-        };
-        self.task_index = tasks
-            .iter()
-            .position(|t| Some(&t.id) == target)
-            .or_else(|| tasks.iter().position(|t| intervention(&t.status)))
-            .or_else(|| tasks.iter().position(|t| t.status == "in_progress"))
-            .unwrap_or(0);
         self.focus_tasks &= !tasks.is_empty();
+        self.expanded_tracks &= !tasks.is_empty();
+        self.task_index = self.task_position(if self.focus_tasks {
+            focused.as_deref()
+        } else {
+            None
+        });
+        if !self.focus_tasks {
+            self.task_scroll = None;
+        }
         let pos = id.and_then(|id| self.nodes().position(|n| n.id == id));
         self.open = keep_open && pos.is_some();
         self.cursor = pos.unwrap_or(0);
@@ -1081,6 +1153,48 @@ impl Browser {
     pub(super) fn selected(&self) -> Option<&Node> {
         self.nodes().nth(self.cursor)
     }
+    fn task_position(&self, preview: Option<&str>) -> usize {
+        let Some(goal) = self.feed.objective() else {
+            return 0;
+        };
+        let position = |id: &str| {
+            goal.tasks
+                .iter()
+                .filter(|t| t.status != "cancelled")
+                .position(|t| t.id == id)
+        };
+        preview
+            .and_then(position)
+            .or_else(|| self.task.as_deref().and_then(position))
+            .or_else(|| self.feed.todo_summary(goal).into_iter().find_map(position))
+            .unwrap_or(0)
+    }
+    fn task_panel_key(&mut self, key: KeyCode) -> bool {
+        if !self
+            .feed
+            .objective()
+            .is_some_and(|goal| goal.tasks.iter().any(|t| t.status != "cancelled"))
+        {
+            return false;
+        }
+        match key {
+            KeyCode::Char('p' | 'P') | KeyCode::Tab => {
+                self.focus_tasks = !self.focus_tasks;
+                if self.focus_tasks {
+                    self.task_index = self.task_position(None);
+                }
+            }
+            KeyCode::Home if self.focus_tasks => self.task_index = self.task_position(None),
+            KeyCode::Char('z' | 'Z') => {
+                self.focus_tasks = false;
+                self.toggle_fold();
+            }
+            KeyCode::Esc if self.focus_tasks => self.focus_tasks = false,
+            _ => return false,
+        }
+        self.expanded_tracks = self.focus_tasks;
+        true
+    }
     fn toggle_fold(&mut self) {
         self.folded = !self.folded;
         if self.folded {
@@ -1090,6 +1204,7 @@ impl Browser {
         }
     }
     fn filter_task(&mut self, id: Option<String>) {
+        self.task_scroll = None;
         if self.task.is_none() && id.is_some() {
             self.before_filter = Some(Reading {
                 id: self.selected().map(|n| n.id.clone()),
@@ -1158,7 +1273,7 @@ impl Browser {
         let follow = self.follow_up_id();
         if let Some((o, t)) = self
             .other_tasks()
-            .find(|(o, t)| intervention(&t.status) || o.status == "needs_review")
+            .find(|(_, t)| needs_confirmation(&t.status))
         {
             let _ = writeln!(
                 s,
@@ -1170,7 +1285,7 @@ impl Browser {
             .feed
             .objectives
             .iter()
-            .find(|o| o.id != self.feed.current && intervention(&o.status))
+            .find(|o| o.id != self.feed.current && needs_confirmation(&o.status))
         {
             let _ = writeln!(s, "! 其他目标待介入 · {}\tL 主对话", line(&o.title));
         } else if let Some((o, _)) = self
@@ -1209,7 +1324,7 @@ impl Browser {
             let follow = self.follow_up_id();
             tasks
                 .iter()
-                .position(|(o, t)| intervention(&t.status) || o.status == "needs_review")
+                .position(|(_, t)| needs_confirmation(&t.status))
                 .or_else(|| {
                     tasks
                         .iter()
@@ -1296,29 +1411,27 @@ impl Browser {
             "completed" => "已完成",
             "cancelled" => "已取消",
             "blocked" => "受阻",
-            "needs_review" => "待确认",
+            status if needs_confirmation(status) => "待确认",
             _ => "进行中",
         };
         let _ = writeln!(s, "◆ {state}");
-        if goal.status == "needs_review" {
+        if needs_confirmation(&goal.status) {
             s.push_str("! 待确认 · L 前往主对话反馈\n");
         }
         self.other_hint(&mut s);
         let selected = self.selected();
         if !tasks.is_empty() {
             let done = tasks.iter().filter(|t| t.status == "completed").count();
-            let needs_review = tasks.iter().any(|t| intervention(&t.status));
-            let heading = if needs_review || intervention(&goal.status) {
+            let heading = if goal.todo_attention() {
                 "需要确认"
             } else {
                 "任务摘要"
             };
-            let shortcut = if self.focus_tasks && self.folded {
-                "P 收起  Z 展开"
-            } else if self.focus_tasks {
-                "P 收起  Z 折叠"
-            } else {
-                "P 全部任务"
+            let shortcut = match (self.focus_tasks, self.folded) {
+                (true, true) => "P 返回  Z 展开",
+                (true, false) => "P 返回  Z 折叠",
+                (false, true) => "P 全部任务  Z 展开",
+                (false, false) => "P 全部任务  Z 折叠",
             };
             let _ = writeln!(s, "◆ {heading}  {done}/{}\t{shortcut}", tasks.len());
             if self.focus_tasks {
@@ -1390,16 +1503,13 @@ impl Browser {
             for (i, t) in tasks
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| intervention(&t.status))
+                .filter(|(_, t)| needs_confirmation(&t.status) || t.status == "blocked")
             {
-                if !shown.contains(&i) {
-                    let _ = writeln!(s, "· {} {:02} {}", icon(&t.status), i + 1, line(&t.title));
-                }
-                if !t.reason.is_empty() {
+                if (self.focus_tasks || self.expanded_tracks) && !t.reason.is_empty() {
                     let _ = writeln!(s, "! {:02} {}", i + 1, line(&t.reason));
                 }
             }
-            if goal.status != "needs_review" && needs_review {
+            if !needs_confirmation(&goal.status) && goal.todo_attention() {
                 s.push_str("! L 前往主对话\n");
             }
         }
@@ -1691,6 +1801,20 @@ impl App {
             self.diff_pane_auto_scroll = true;
             return true;
         }
+        let was_selecting = b.focus_tasks;
+        if b.task_panel_key(key) {
+            if b.focus_tasks {
+                if !was_selecting {
+                    b.task_scroll = Some((self.diff_pane_scroll, self.diff_pane_auto_scroll));
+                }
+                self.diff_pane_auto_scroll = true;
+            } else if let Some((scroll, auto)) = b.task_scroll.take() {
+                self.diff_pane_scroll = scroll;
+                self.diff_pane_auto_scroll = auto;
+            }
+            self.refresh_todos_view_now();
+            return true;
+        }
         let Some(obj) = b.feed.objective() else {
             return false;
         };
@@ -1700,31 +1824,6 @@ impl App {
             .filter(|t| t.status != "cancelled")
             .collect::<Vec<_>>();
         match key {
-            KeyCode::Char('p') if !tasks.is_empty() => {
-                b.expanded_tracks = !b.expanded_tracks;
-                b.folded = false;
-                b.focus_tasks = b.expanded_tracks;
-            }
-            KeyCode::Tab if !tasks.is_empty() => {
-                b.focus_tasks = !b.focus_tasks;
-                if b.focus_tasks {
-                    let selected = b.selected();
-                    if let Some(i) = tasks
-                        .iter()
-                        .position(|t| Some(&t.id) == b.task.as_ref())
-                        .or_else(|| {
-                            tasks.iter().position(|t| {
-                                selected.is_some_and(|n| {
-                                    n.objective_id == obj.id && n.task_ids.contains(&t.id)
-                                })
-                            })
-                        })
-                    {
-                        b.task_index = i;
-                    }
-                }
-                b.expanded_tracks = b.focus_tasks;
-            }
             KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
                 let down = matches!(key, KeyCode::Down | KeyCode::Char('j'));
                 let len = if b.focus_tasks {
@@ -1756,25 +1855,12 @@ impl App {
                 let id = tasks.get(b.task_index).map(|t| t.id.clone());
                 b.filter_task(id.filter(|id| Some(id) != b.task.as_ref()));
             }
-            KeyCode::Char('z') if b.focus_tasks => b.toggle_fold(),
             KeyCode::Enter => b.open = !b.open,
-            KeyCode::Home if b.focus_tasks => {
-                b.task_index = tasks
-                    .iter()
-                    .position(|t| Some(&t.id) == b.task.as_ref())
-                    .or_else(|| tasks.iter().position(|t| intervention(&t.status)))
-                    .or_else(|| tasks.iter().position(|t| t.status == "in_progress"))
-                    .unwrap_or(0);
-            }
             KeyCode::Home | KeyCode::End => {
                 b.expanded_tracks = false;
                 b.focus_tasks = false;
                 b.cursor = 0;
                 b.open = false;
-            }
-            KeyCode::Esc if b.focus_tasks => {
-                b.expanded_tracks = false;
-                b.focus_tasks = false;
             }
             KeyCode::Esc if b.open => b.open = false,
             KeyCode::Char('v' | 'V') | KeyCode::Left | KeyCode::Right if !b.focus_tasks => {
@@ -1802,13 +1888,7 @@ impl App {
                 b.cursor = 0;
             }
 
-            KeyCode::Char('l')
-                if tasks.iter().any(|t| intervention(&t.status))
-                    || obj.status == "needs_review"
-                    || b.feed.objectives.iter().any(|o| {
-                        intervention(&o.status) || o.tasks.iter().any(|t| intervention(&t.status))
-                    }) =>
-            {
+            KeyCode::Char('l') if b.feed.objectives.iter().any(|o| o.todo_attention()) => {
                 self.diff_pane_focus = false;
                 return true;
             }

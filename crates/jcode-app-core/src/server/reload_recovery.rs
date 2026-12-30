@@ -220,6 +220,20 @@ pub(super) fn peek_for_session(session_id: &str) -> Result<Option<ReloadRecovery
     crate::storage::read_json(&path).map(Some)
 }
 
+/// Only the draining process may defer a turn to its recorded successor.
+/// A stale intent (including one from another window) cannot suppress a result.
+pub(super) fn worker_checkpoint(session_id: &str) -> bool {
+    let Some(state) = super::recent_reload_state(Duration::from_secs(30)) else {
+        return false;
+    };
+    state.pid == std::process::id()
+        && state.phase == super::ReloadPhase::Starting
+        && matches!(peek_for_session(session_id), Ok(Some(record))
+            if record.session_id == session_id && record.reload_id == state.request_id
+                && record.status == ReloadRecoveryStatus::Pending
+                && record.role != ReloadRecoveryRole::Initiator)
+}
+
 pub(super) fn has_pending_for_session(session_id: &str) -> bool {
     match peek_for_session(session_id) {
         Ok(record) => record.is_some_and(|record| record.status == ReloadRecoveryStatus::Pending),

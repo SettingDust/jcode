@@ -233,7 +233,7 @@ impl Provider for CompleteImmediatelyProvider {
 }
 
 #[derive(Clone, Default)]
-struct FanoutStreamProvider;
+struct FanoutStreamProvider(Arc<tokio::sync::Notify>);
 
 #[async_trait]
 impl Provider for FanoutStreamProvider {
@@ -244,20 +244,24 @@ impl Provider for FanoutStreamProvider {
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        Ok(Box::pin(stream::unfold(0_u8, |step| async move {
-            match step {
-                0 => Some((Ok(StreamEvent::TextDelta("before attach".to_string())), 1)),
-                1 => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Some((Ok(StreamEvent::TextDelta("after attach".to_string())), 2))
+        let gate = self.0.clone();
+        Ok(Box::pin(stream::unfold(0_u8, move |step| {
+            let gate = gate.clone();
+            async move {
+                match step {
+                    0 => Some((Ok(StreamEvent::TextDelta("before attach".to_string())), 1)),
+                    1 => {
+                        gate.notified().await;
+                        Some((Ok(StreamEvent::TextDelta("after attach".to_string())), 2))
+                    }
+                    2 => Some((
+                        Ok(StreamEvent::MessageEnd {
+                            stop_reason: Some("end_turn".to_string()),
+                        }),
+                        3,
+                    )),
+                    _ => None,
                 }
-                2 => Some((
-                    Ok(StreamEvent::MessageEnd {
-                        stop_reason: Some("end_turn".to_string()),
-                    }),
-                    3,
-                )),
-                _ => None,
             }
         })))
     }
@@ -267,7 +271,7 @@ impl Provider for FanoutStreamProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self)
+        Arc::new(self.clone())
     }
 }
 
@@ -421,11 +425,21 @@ mod reload_starting;
 
 #[tokio::test]
 async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attachments() {
+    exercise_client_turn(false).await;
+}
+
+#[tokio::test]
+async fn reload_worker_checkpoint_does_not_publish_partial_completion() {
+    exercise_client_turn(true).await;
+}
+
+async fn exercise_client_turn(interrupt: bool) {
     let _guard = crate::storage::lock_test_env();
-    let _runtime = IsolatedRuntimeDir::new();
+    let _runtime = IsolatedReloadRecoveryEnv::new();
     let session_id = "session_live_attachment_fanout";
 
-    let provider: Arc<dyn Provider> = Arc::new(FanoutStreamProvider);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let provider: Arc<dyn Provider> = Arc::new(FanoutStreamProvider(gate.clone()));
     let registry = Registry::new(Arc::clone(&provider)).await;
     let mut session = crate::session::Session::create_with_id(session_id.to_string(), None, None);
     session.model = Some("fanout-stream".to_string());
@@ -433,6 +447,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
         provider, registry, session, None,
     )));
 
+    let signal = agent.lock().await.graceful_shutdown_signal();
     let (origin_tx, mut origin_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let (attached_tx, mut attached_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let swarm_members = Arc::new(RwLock::new(HashMap::from([(
@@ -448,7 +463,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
             detail: None,
             task_label: None,
             friendly_name: None,
-            report_back_to_session_id: None,
+            report_back_to_session_id: interrupt.then(|| "owner".to_owned()),
             latest_completion_report: None,
             role: "agent".to_string(),
             joined_at: Instant::now(),
@@ -515,6 +530,65 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
         }
     }
 
+    if interrupt {
+        use crate::server::reload_recovery as recovery;
+        recovery::persist_intent(
+            "drain",
+            session_id,
+            recovery::ReloadRecoveryRole::InterruptedPeer,
+            crate::tool::selfdev::ReloadRecoveryDirective {
+                reconnect_notice: None,
+                continuation_message: "resume interrupted worker".into(),
+            },
+            "test",
+        )
+        .unwrap();
+        crate::server::write_reload_state(
+            "stale",
+            "test",
+            crate::server::ReloadPhase::Starting,
+            None,
+        );
+        assert!(!recovery::worker_checkpoint(session_id));
+        crate::server::write_reload_state(
+            "drain",
+            "test",
+            crate::server::ReloadPhase::Starting,
+            None,
+        );
+        signal.fire();
+        gate.notify_one();
+        let (_, result, report, _, _pin) =
+            tokio::time::timeout(Duration::from_secs(5), processing_done_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(matches!(
+            report,
+            client_processing::TurnReport::ReloadCheckpoint
+        ));
+        record_processing_completion(
+            Some(session_id),
+            result,
+            report,
+            &SwarmStatusRefs {
+                members: &swarm_members,
+                swarms_by_id: &swarms_by_id,
+                event_history: &event_history,
+                event_counter: &event_counter,
+                event_tx: &swarm_event_tx,
+            },
+        )
+        .await;
+        processing_task.take().unwrap().await.unwrap();
+        let members = swarm_members.read().await;
+        let worker = &members[session_id];
+        assert_eq!(worker.status, "pending");
+        assert!(worker.latest_completion_report.is_none());
+        assert!(recovery::has_pending_for_session(session_id));
+        return;
+    }
+
     crate::server::register_session_event_sender(
         &swarm_members,
         session_id,
@@ -522,6 +596,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
         attached_tx,
     )
     .await;
+    gate.notify_one();
 
     for rx in [&mut origin_rx, &mut attached_rx] {
         let mut saw_post_attach_delta = false;
@@ -530,7 +605,7 @@ async fn client_initiated_turn_fans_out_stream_and_terminal_events_to_live_attac
         while !saw_post_attach_delta || !saw_message_end || !saw_done {
             let event = tokio::time::timeout(Duration::from_secs(2), recv_turn_payload(rx))
                 .await
-                .expect("attachment should receive streamed event promptly")
+                .unwrap_or_else(|_| panic!("stream timeout: delta={saw_post_attach_delta}, end={saw_message_end}, done={saw_done}"))
                 .expect("attachment event channel should remain open");
             saw_post_attach_delta |= matches!(
                 event,
@@ -797,12 +872,20 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
             // Delayed duplicates, including errors, must not clear the new
             // turn's handle or session and must not emit duplicate terminals.
             let stale_owner = tokio::spawn(async {}).id();
-            done_tx.send((2, Ok(()), None, stale_owner, None)).unwrap();
+            done_tx
+                .send((
+                    2,
+                    Ok(()),
+                    client_processing::TurnReport::Finished(None),
+                    stale_owner,
+                    None,
+                ))
+                .unwrap();
             done_tx
                 .send((
                     2,
                     Err(anyhow::anyhow!("late error")),
-                    None,
+                    client_processing::TurnReport::Finished(None),
                     stale_owner,
                     None,
                 ))
@@ -883,7 +966,13 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
                 Ok(())
             };
             done_tx
-                .send((7, result, None, tokio::task::id(), None))
+                .send((
+                    7,
+                    result,
+                    client_processing::TurnReport::Finished(None),
+                    tokio::task::id(),
+                    None,
+                ))
                 .unwrap();
             // Deterministically simulate preemption between the two sends.
             release_rx.await.unwrap();

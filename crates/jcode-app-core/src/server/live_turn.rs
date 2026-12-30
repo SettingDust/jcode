@@ -274,6 +274,14 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
             .await
         })
         .await;
+        let checkpoint = turn_lease.was_interrupted(&agent.graceful_shutdown_signal())
+            && super::reload_recovery::worker_checkpoint(&session_id)
+            && swarm
+                .members
+                .read()
+                .await
+                .get(&session_id)
+                .is_some_and(|m| m.report_back_to_session_id.is_some());
         let completion_report = agent.recent_assistant_output_tail_after(start_message_index);
         // Keep the reservation until after the terminal status is published.
         // Releasing it earlier lets a follow-up wake reserve the agent and
@@ -286,6 +294,21 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
             let _ = event_tx.send(ServerEvent::SoftInterruptQueue { pending });
         }
         match result {
+            _ if checkpoint => {
+                update_member_status_with_report(
+                    &session_id,
+                    "pending",
+                    Some("server reload in progress".into()),
+                    None,
+                    &swarm.members,
+                    &swarm.swarms_by_id,
+                    Some(&swarm.event_history),
+                    Some(&swarm.event_counter),
+                    Some(&swarm.event_tx),
+                )
+                .await;
+                let _ = event_tx.send(ServerEvent::Done { id: 0 });
+            }
             Ok(()) => {
                 update_member_status_with_report(
                     &session_id,
@@ -660,7 +683,10 @@ mod durable_error_tests {
             .unwrap();
         assert_eq!(history[failure].content, error_message);
         assert_eq!(
-            history[..failure].iter().filter(|row| row.content == input).count(),
+            history[..failure]
+                .iter()
+                .filter(|row| row.content == input)
+                .count(),
             1
         );
         assert_eq!(

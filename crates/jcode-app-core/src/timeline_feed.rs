@@ -31,6 +31,17 @@ pub struct Objective {
     pub status: String,
     pub tasks: Vec<Task>,
 }
+
+pub fn needs_confirmation(status: &str) -> bool {
+    matches!(status, "needs_user" | "needs_review")
+}
+
+impl Objective {
+    pub fn todo_attention(&self) -> bool {
+        needs_confirmation(&self.status) || self.tasks.iter().any(|t| needs_confirmation(&t.status))
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -148,6 +159,63 @@ pub struct Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todo_summary_contract() {
+        use serde_json::{Value, json};
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../scripts/herdr-app/todo-contract.scenarios.json"
+        ))
+        .unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let goal = Objective {
+                id: case["goal"].as_str().unwrap().into(),
+                status: case["goalStatus"].as_str().unwrap_or_default().into(),
+                tasks: case["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| Task {
+                        id: t["id"].as_str().unwrap().into(),
+                        status: t["status"].as_str().unwrap().into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let feed = Feed {
+                nodes: case["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| Node {
+                        objective_id: n["goal"].as_str().unwrap().into(),
+                        kind: n["kind"].as_str().unwrap().into(),
+                        status: n["status"].as_str().unwrap().into(),
+                        task_ids: serde_json::from_value(n["taskIds"].clone()).unwrap(),
+                        at: n["at"].as_i64().unwrap(),
+                        seq: n["seq"].as_u64().unwrap(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            assert_eq!(
+                json!(feed.todo_summary(&goal)),
+                case["expected"]["summary"],
+                "{}",
+                case["name"]
+            );
+            assert_eq!(
+                json!(goal.todo_attention()),
+                case["expected"]["attention"],
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
     fn build_task(id: &str) -> Result<TodoItem> {
         Ok(serde_json::from_value(serde_json::json!({
             "id":id,"content":"Build","priority":"high","status":"in_progress",
@@ -977,20 +1045,16 @@ impl Feed {
 
     /// Ordered IDs for the compact plan. Work results alone cannot date task completion.
     pub fn todo_summary<'a>(&self, goal: &'a Objective) -> Vec<&'a str> {
+        let review = goal.tasks.iter().find(|t| needs_confirmation(&t.status));
         let current = goal
             .tasks
             .iter()
-            .filter_map(|task| {
-                let rank = match task.status.as_str() {
-                    "in_progress" => 0,
-                    "needs_user" | "needs_review" => 1,
-                    "blocked" | "waiting" => 2,
-                    _ => return None,
-                };
-                Some((rank, task))
-            })
-            .min_by_key(|(rank, _)| *rank)
-            .map(|(_, t)| t);
+            .find(|t| t.status == "in_progress")
+            .or_else(|| {
+                goal.tasks
+                    .iter()
+                    .find(|t| matches!(t.status.as_str(), "blocked" | "waiting"))
+            });
         let done: std::collections::HashMap<_, _> = goal
             .tasks
             .iter()
@@ -1015,9 +1079,17 @@ impl Feed {
             .map(|(_, t)| t);
         let next = goal.tasks.iter().find(|t| t.status == "pending");
         let mut ids = Vec::with_capacity(3);
-        for task in [current, latest, next].into_iter().flatten() {
+        let ordered = if review.is_some() {
+            [review, current, next, latest]
+        } else {
+            [current, latest, next, None]
+        };
+        for task in ordered.into_iter().flatten() {
             if !task.id.is_empty() && !ids.contains(&task.id.as_str()) {
                 ids.push(task.id.as_str());
+            }
+            if ids.len() == 3 {
+                break;
             }
         }
         ids

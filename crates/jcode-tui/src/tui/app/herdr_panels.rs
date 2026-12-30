@@ -416,6 +416,7 @@ fn attach_timeline(
     timeline["projection"] = json!(feed.projection());
     if let Some(goal) = feed.objective() {
         timeline["todoSummary"] = json!(feed.todo_summary(goal));
+        timeline["todoAttention"] = json!(goal.todo_attention());
     }
     let mut sources = serde_json::Map::new();
     for key in reports.iter().flat_map(|r| &r.node_ids) {

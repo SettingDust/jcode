@@ -1,11 +1,16 @@
 use super::*;
 use crate::server::session_manager::FailureCategory;
 
+pub(super) enum TurnReport {
+    Finished(Option<String>),
+    ReloadCheckpoint,
+}
+
 // A client request ID is not a turn identity: clients can reuse it after cancel.
 pub(super) type ProcessingCompletion = (
     u64,
     Result<()>,
-    Option<String>,
+    TurnReport,
     tokio::task::Id,
     Option<crate::agent::TurnPublicationPin>,
 );
@@ -69,9 +74,28 @@ pub(super) async fn reconcile_processing_completions(
 pub(super) async fn record_processing_completion(
     done_session: Option<&str>,
     result: Result<()>,
-    completion_report: Option<String>,
+    report: TurnReport,
     swarm: &SwarmStatusRefs<'_>,
 ) {
+    // Acknowledge the checkpoint without resolving awaits, reporting partial
+    // output to the owner or closing the viewer needed to reconnect.
+    let TurnReport::Finished(completion_report) = report else {
+        if let Some(id) = done_session {
+            update_member_status_with_report(
+                id,
+                "pending",
+                Some("server reload in progress".into()),
+                None,
+                swarm.members,
+                swarm.swarms_by_id,
+                Some(swarm.event_history),
+                Some(swarm.event_counter),
+                Some(swarm.event_tx),
+            )
+            .await;
+        }
+        return;
+    };
     match result {
         Ok(()) => {
             if let Some(session_id) = done_session {
@@ -571,7 +595,16 @@ pub(super) async fn start_processing_message(
                 .unwrap_or_else(|| session.display_name());
             let messages = session.messages.get(start_message_index..).unwrap_or(&[]);
             (
-                agent.recent_assistant_output_tail_after(start_message_index),
+                if owned_worker
+                    && turn_lease.was_interrupted(&agent.graceful_shutdown_signal())
+                    && super::super::reload_recovery::worker_checkpoint(&push_session_id)
+                {
+                    TurnReport::ReloadCheckpoint
+                } else {
+                    TurnReport::Finished(
+                        agent.recent_assistant_output_tail_after(start_message_index),
+                    )
+                },
                 agent
                     .final_assistant_text_after(start_message_index)
                     .unwrap_or_default(),

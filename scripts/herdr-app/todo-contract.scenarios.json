@@ -1,0 +1,498 @@
+[
+  {
+    "name": "并行确认保留下一项",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "d",
+        "status": "completed"
+      },
+      {
+        "id": "p",
+        "status": "pending"
+      },
+      {
+        "id": "i",
+        "status": "in_progress"
+      },
+      {
+        "id": "a",
+        "status": "needs_user"
+      }
+    ],
+    "nodes": [
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 1,
+        "seq": 1
+      }
+    ],
+    "expected": {
+      "summary": [
+        "a",
+        "i",
+        "p"
+      ],
+      "attention": true,
+      "focus": "a"
+    }
+  },
+  {
+    "name": "多项按计划顺序",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "b",
+        "status": "blocked"
+      },
+      {
+        "id": "r",
+        "status": "needs_review"
+      },
+      {
+        "id": "a",
+        "status": "needs_user"
+      },
+      {
+        "id": "j",
+        "status": "in_progress"
+      },
+      {
+        "id": "i",
+        "status": "in_progress"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "r",
+        "j"
+      ],
+      "attention": true,
+      "focus": "r"
+    }
+  },
+  {
+    "name": "无确认时保留当前、最近完成、下一项",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "p",
+        "status": "pending"
+      },
+      {
+        "id": "d",
+        "status": "completed"
+      },
+      {
+        "id": "i",
+        "status": "in_progress"
+      }
+    ],
+    "nodes": [
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 1,
+        "seq": 1
+      }
+    ],
+    "expected": {
+      "summary": [
+        "i",
+        "d",
+        "p"
+      ],
+      "attention": false,
+      "focus": "i"
+    }
+  },
+  {
+    "name": "无当前时补完成",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "d",
+        "status": "completed"
+      },
+      {
+        "id": "p",
+        "status": "pending"
+      },
+      {
+        "id": "r",
+        "status": "needs_review"
+      },
+      {
+        "id": "a",
+        "status": "needs_user"
+      }
+    ],
+    "nodes": [
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 1,
+        "seq": 1
+      }
+    ],
+    "expected": {
+      "summary": [
+        "r",
+        "p",
+        "d"
+      ],
+      "attention": true,
+      "focus": "r"
+    }
+  },
+  {
+    "name": "受阻",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "b",
+        "status": "blocked"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "b"
+      ],
+      "attention": false,
+      "focus": "b"
+    }
+  },
+  {
+    "name": "等待与下一项",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "p",
+        "status": "pending"
+      },
+      {
+        "id": "w",
+        "status": "waiting"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "w",
+        "p"
+      ],
+      "attention": false,
+      "focus": "w"
+    }
+  },
+  {
+    "name": "确认与受阻",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "b",
+        "status": "blocked"
+      },
+      {
+        "id": "a",
+        "status": "needs_user"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "a",
+        "b"
+      ],
+      "attention": true,
+      "focus": "a"
+    }
+  },
+  {
+    "name": "仅目标需确认",
+    "goal": "g",
+    "goalStatus": "needs_review",
+    "tasks": [
+      {
+        "id": "b",
+        "status": "blocked"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "b"
+      ],
+      "attention": true,
+      "focus": "b"
+    }
+  },
+  {
+    "name": "无任务",
+    "goal": "g",
+    "tasks": [],
+    "nodes": [],
+    "expected": {
+      "summary": [],
+      "attention": false,
+      "focus": null
+    }
+  },
+  {
+    "name": "全部取消",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "x",
+        "status": "cancelled"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [],
+      "attention": false,
+      "focus": null
+    }
+  },
+  {
+    "name": "仅目标提示",
+    "goal": "g",
+    "goalStatus": "needs_user",
+    "tasks": [],
+    "nodes": [],
+    "expected": {
+      "summary": [],
+      "attention": true,
+      "focus": null
+    }
+  },
+  {
+    "name": "缺证据",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "x",
+        "status": "cancelled"
+      },
+      {
+        "id": "d",
+        "status": "completed"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [],
+      "attention": false,
+      "focus": "d"
+    }
+  },
+  {
+    "name": "同时间按序号",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "d",
+        "status": "completed"
+      },
+      {
+        "id": "e",
+        "status": "completed"
+      }
+    ],
+    "nodes": [
+      {
+        "goal": "g",
+        "kind": "delegation",
+        "status": "completed",
+        "taskIds": [
+          "e"
+        ],
+        "at": 2,
+        "seq": 3
+      },
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 2,
+        "seq": 2
+      },
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 1,
+        "seq": 9
+      }
+    ],
+    "expected": {
+      "summary": [
+        "e"
+      ],
+      "attention": false,
+      "focus": "e"
+    }
+  },
+  {
+    "name": "排除不合格记录",
+    "goal": "g",
+    "tasks": [
+      {
+        "id": "i",
+        "status": "in_progress"
+      },
+      {
+        "id": "d",
+        "status": "completed"
+      },
+      {
+        "id": "e",
+        "status": "completed"
+      }
+    ],
+    "nodes": [
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d"
+        ],
+        "at": 1,
+        "seq": 1
+      },
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "i"
+        ],
+        "at": 2,
+        "seq": 1
+      },
+      {
+        "goal": "g",
+        "kind": "result",
+        "status": "completed",
+        "taskIds": [
+          "e"
+        ],
+        "at": 3,
+        "seq": 1
+      },
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "d",
+          "e"
+        ],
+        "at": 4,
+        "seq": 1
+      },
+      {
+        "goal": "other",
+        "kind": "task",
+        "status": "completed",
+        "taskIds": [
+          "e"
+        ],
+        "at": 5,
+        "seq": 1
+      },
+      {
+        "goal": "g",
+        "kind": "task",
+        "status": "in_progress",
+        "taskIds": [
+          "e"
+        ],
+        "at": 6,
+        "seq": 1
+      }
+    ],
+    "expected": {
+      "summary": [
+        "i",
+        "d"
+      ],
+      "attention": false,
+      "focus": "i"
+    }
+  },
+  {
+    "name": "保留有效选择",
+    "goal": "g",
+    "selected": "p",
+    "tasks": [
+      {
+        "id": "p",
+        "status": "pending"
+      },
+      {
+        "id": "i",
+        "status": "in_progress"
+      },
+      {
+        "id": "a",
+        "status": "needs_user"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "a",
+        "i",
+        "p"
+      ],
+      "attention": true,
+      "focus": "p"
+    }
+  },
+  {
+    "name": "选择已取消",
+    "goal": "g",
+    "selected": "x",
+    "tasks": [
+      {
+        "id": "x",
+        "status": "cancelled"
+      },
+      {
+        "id": "p",
+        "status": "pending"
+      }
+    ],
+    "nodes": [],
+    "expected": {
+      "summary": [
+        "p"
+      ],
+      "attention": false,
+      "focus": "p"
+    }
+  }
+]

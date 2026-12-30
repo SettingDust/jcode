@@ -360,12 +360,15 @@ export function timeline(panel, data, t, cx,close) {
   };
   const clear=()=>{s.taskPicker=false;s.brief=null;s.task=null;if(s.returnTo)Object.assign(s,s.returnTo);else resetHistory();s.returnTo=null;};
   const now=()=>{s.taskPicker=false;s.brief=s.returnTo=null;resetHistory();};
+  const corePlan=projected&&!historical&&Array.isArray(feed.todoSummary)
+    ?feed.todoSummary.map(id=>tasks.find(task=>task.id===id)).filter(Boolean):null;
   const picker=()=>{
     s.goalsOpen=false;s.taskPicker=!s.taskPicker;
     if(s.taskPicker){
       s.tasks=ScrollHandle.new();
-      s.previewTask=chosen?.id||tasks.find(x=>waitingForUser(x)||isRunning(x))?.id||
-        feed.nodes.findLast(n=>local(n)&&relevant(n)&&n.task_ids.some(id=>number(id)))?.task_ids.find(id=>number(id))||tasks[0]?.id;
+      s.previewTask=chosen?.id??(corePlan?corePlan[0]?.id??tasks[0]?.id:
+        tasks.find(x=>waitingForUser(x)||isRunning(x))?.id||
+        feed.nodes.findLast(n=>local(n)&&relevant(n)&&n.task_ids.some(id=>number(id)))?.task_ids.find(id=>number(id))||tasks[0]?.id);
       s.tasks.scroll_to_item(Math.max(0,tasks.findIndex(x=>x.id===s.previewTask)));
     }
   };
@@ -416,11 +419,11 @@ export function timeline(panel, data, t, cx,close) {
     return root.child(sheet.child(body));
   };
   // Keep the plan independent of the filtered or paginated event list.
-  const summary=projected&&!historical&&!s.taskPicker&&!s.node&&feed.todoSummary;
+  const summary=!s.taskPicker&&!s.node&&corePlan;
   if((!projected||summary?.length)&&tasks.length&&!s.periodOpen){
     let plan;
     if(projected){
-      plan=summary.map(id=>tasks.find(task=>task.id===id)).filter(Boolean);
+      plan=summary.slice();
       if(chosen&&!plan.includes(chosen))plan.splice(2,1,chosen);
     }else{
       const linked=new Set(feed.nodes.filter(local).flatMap(n=>n.task_ids));
@@ -431,7 +434,8 @@ export function timeline(panel, data, t, cx,close) {
       if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
       plan=s.allTasks?tasks:tasks.filter(task=>compact.has(task));
     }
-    const confirm=tasks.some(waitingForUser)||waitingForUser(goal);
+    const confirm=projected&&typeof feed.todoAttention==='boolean'?feed.todoAttention:
+      tasks.some(waitingForUser)||waitingForUser(goal);
     const fold=()=>s.folded=!s.folded;
     const heading=confirm?'需要确认':'任务摘要';
     const bar=projected?row().h(24).child(click(label(heading+(s.folded?'  ⌄':'  ⌃'),

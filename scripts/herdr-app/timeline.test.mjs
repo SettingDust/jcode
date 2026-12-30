@@ -85,6 +85,34 @@ test('projected Todo uses Core order, keeps plan numbers and restores reading',a
   await click('clear');assert.deepEqual(titles(),['任务3','任务1','任务2']);
   feed.todoSummary=[];render();assert.deepEqual(titles(),[]);
 });
+test('Core puts review ahead of parallel work without taking over a preview or filter',async()=>{
+  const {feed,state,texts,render,click}=fixture();
+  feed.objectives[0].tasks=['in_progress','needs_review','pending'].map((status,i)=>({id:'abc'[i],title:'任务'+i,status}));
+  Object.assign(feed,{projection:[],todoSummary:['b','a','c'],todoAttention:true});
+  render();
+  assert.deepEqual(texts.filter(x=>/^任务\d$/.test(x)),['任务1','任务0','任务2']);
+  const anchor=state.events;
+  await click('all-tasks');
+  assert.equal(state.previewTask,'b');assert.equal(state.tasks.index,1);assert.equal(state.task,null);
+  await click('taskc');feed.todoSummary=['a','c'];render();
+  assert.equal(state.previewTask,'c');assert.equal(state.task,null);
+  await click('apply-filter');await click('all-tasks');
+  assert.equal(state.previewTask,'c');assert.equal(state.task,'c');
+  await click('cancel-filter');await click('clear');assert.equal(state.events,anchor);
+});
+test('blocked work follows Core attention and empty summaries differ from legacy snapshots',async()=>{
+  const {feed,state,texts,render,click}=fixture();
+  feed.objectives[0].tasks=['cancelled','pending','blocked'].map((status,i)=>({id:'abc'[i],title:'任务'+i,status}));
+  Object.assign(feed,{projection:[],todoSummary:['c','b'],todoAttention:false});
+  render();assert.ok(texts.includes('任务摘要  ⌃')&&texts.includes('!'));
+  await click('all-tasks');assert.equal(state.previewTask,'c');await click('cancel-filter');
+  feed.todoAttention=true;render();assert.ok(texts.includes('需要确认  ⌃'));
+  await click('fold');assert.ok(texts.includes('需要确认  ⌄'));
+  feed.objectives[0].tasks[2].status='in_progress';feed.todoSummary=[];render();
+  await click('all-tasks');assert.equal(state.previewTask,'b');await click('cancel-filter');
+  delete feed.todoSummary;delete feed.todoAttention;render();
+  await click('all-tasks');assert.equal(state.previewTask,'c');
+});
 test('compact summary retains only the last completion and signals confirmation when folded',async()=>{
   const {feed,texts,tooltips,render,click,hasButton,callsForTasks,hovered}=fixture();
   feed.projection=[];
