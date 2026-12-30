@@ -520,7 +520,7 @@ export default class Tree extends View {
       gap(index);
       cursor = index+1;
       const row = visible[index];
-      const height = offsets[index+1]-offsets[index], center=height/2;
+      const rowHeight = offsets[index+1]-offsets[index];
       const {entry:e,branch:b,path} = row;
       const first = !this.filter && b && b.entries[0] === e;
       const expanded = b && (this.filter || this.open.has(b.id));
@@ -528,27 +528,31 @@ export default class Tree extends View {
       const containsCurrent = row.groupCurrent && folded(e.id);
       const selected = this.detailId === e.id && (!b || expanded);
       const depth = Math.min(path.length,5);
-      const box = v_flex().relative().flex_none().pl(depth*16+20);
+      const wholeRow = !selected && !(first && !expanded);
+      const pad = wholeRow ? 3 : 0;
+      const height = rowHeight-2*pad, center = height/2;
+      const box = v_flex().relative().flex_none().pl(depth*16+20)
+        .when(wholeRow,el=>el.mt(pad).mb(pad).rounded(6));
       // Continue the parent rail beside each local history branch.
       for (let level=0;level<depth;level++) {
         if (!level || ends.get(path[level-1]) > index)
-          box.child(div().absolute().left(level*16+7.5).top(0).bottom(0).w(1).bg(t.border));
+          box.child(div().absolute().left(level*16+7.5).top(-pad).bottom(-pad).w(1).bg(t.border));
       }
       const last = b ? ends.get(b) : visible.length-1;
       const start = first || !index;
-      if (!start || last !== index) {
-        const rail = div().absolute().left(depth*16+7.5).w(1).bg(t.border).top(start ? center : 0);
-        box.child(last === index ? rail.h(center) : rail.bottom(0));
-      }
-      if (first) box.child(icon('bend',t.muted).absolute().left(depth*16-8).top(0));
+      // Leave the node transparent over the row fill. Extend rails through the margins.
+      const small = !first && !isCurrent && !selected && !row.fork;
+      const radius = small ? 5 : 8;
+      const rail = () => div().absolute().left(depth*16+7.5).w(1).bg(t.border);
+      if (!start) box.child(rail().top(-pad).h(center+pad-radius));
+      if (last !== index) box.child(rail().top(center+radius).bottom(-pad));
+      if (first) box.child(icon('bend',t.muted).absolute().left(depth*16-8).top(-pad));
       const mark = first ? click(div().size(16).child(icon(expanded?'down':'right',t.muted)),`fold-${b.id}`,()=>{
         this.stage=null;
         if (expanded) this.open.delete(b.id); else this.open.add(b.id);
       }) : icon(isCurrent?'current':selected?'selected':row.fork?'fork':kind(e)==='assistant'?'ring':'dot',isCurrent || selected ? accent : isTool(e) ? t.muted : t.foreground);
-      const small = !first && !isCurrent && !selected && !row.fork;
-      if (small) box.child(div().absolute().left(depth*16).top(center-5).w(16).h(10).bg(t.surface));
       const inset = small ? (isTool(e) ? 3 : -2) : 0;
-      box.child(mark.size(16-inset*2).absolute().left(depth*16+inset).top(center-8+inset).when(!small,el=>el.bg(t.surface)));
+      box.child(mark.size(16-inset*2).absolute().left(depth*16+inset).top(center-8+inset));
       if (first && !expanded) {
         box.child(click(bar().h(height).bg(t.selected).rounded(5).px(4)
           .child(text(label(e),t.muted).flex_1().min_w(0).truncate())
@@ -590,12 +594,15 @@ export default class Tree extends View {
         }
         if (isCurrent) line.child(text('当前',accent).text_size(11).bg(tint('18')).rounded(4).px(4));
         const card = v_flex().rounded(7).when(selected,el=>el.border_1().border_color(tint('88')).pb(4));
-        card.child(click(line.when(selected,el=>el.bg(tint('20')).px(8)),`entry-${e.id}`,()=>{
+        const toggleDetail = ()=>{
           if (selected) {
             this.page=this.detailId=this.stage=this.jump=this.reveal=this.requested=null;
             this.follow=!!(isCurrent || containsCurrent) && !this.filter && !this.searching;
           } else this.select(row);
-        }));
+        };
+        if (wholeRow) click(box,`entry-${e.id}`,toggleDetail);
+        else click(line.bg(tint('20')).px(8),`entry-${e.id}`,toggleDetail);
+        card.child(line);
         if (selected) {
           const detail = v_flex().px(8);
           // Herdr consumes an element when it is attached to its parent.
@@ -692,11 +699,12 @@ export default class Tree extends View {
       const motion = this.motion;
       const fresh = (isCurrent || containsCurrent) && this.arrival?.fresh;
       if (motion && (motion.dy || fresh)) {
-        box.id('tree-motion-'+motion.id+'-'+e.id);
-        if (motion.dy) box.top(motion.start ? motion.dy : 0).transition('top',{duration:190,easing:'ease-out'});
-        if (fresh) box.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
-      }
-      list.child(box);
+        const animated = v_flex().relative().flex_none().child(box);
+        animated.id('tree-motion-'+motion.id+'-'+e.id);
+        if (motion.dy) animated.top(motion.start ? motion.dy : 0).transition('top',{duration:190,easing:'ease-out'});
+        if (fresh) animated.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
+        list.child(animated);
+      } else list.child(box);
       if (jump === e.id) this.reveal = child;
       child++;
     }

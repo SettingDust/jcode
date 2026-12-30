@@ -18,19 +18,25 @@ async function harness(explicit=false, initial, extra={}) {
   let y=0, notified=false, wheel;
   const after=[], transitions=[];
   const attached = new WeakSet();
+  const entries = new Map();
   function el() {
     let id;
+    const props = new Map();
     const node = new Proxy({}, {get:(_,key)=>(...args)=>{
       assert.ok(!attached.has(node), 'cannot modify an attached element');
       if(key==='child' && args[0] && typeof args[0]==='object') {
         assert.ok(!attached.has(args[0]), 'elements are single-use');
         attached.add(args[0]);
       }
+      props.set(key,args[0]);
       if(key==='when' && args[0]) args[1](node);
       if(key==='child' && typeof args[0]==='string') texts.push(args[0]);
       if(key==='id') {
         id=args[0];
-        if(id.startsWith('tree-entry-')) rows.push(id.slice('tree-entry-'.length));
+        if(id.startsWith('tree-entry-')) {
+          rows.push(id.slice('tree-entry-'.length));
+          entries.set(id,props);
+        }
       }
       if(key==='on_scroll_wheel') wheel=args[0];
       if(key==='transition') transitions.push(args[0]);
@@ -70,8 +76,27 @@ async function harness(explicit=false, initial, extra={}) {
     for(const {ms,fn} of timers) if(ms<500) fn(cx);
     assert.ok(notified,'scroll should request a redraw');
   }
-  return {icons,wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
+  return {entries,icons,wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
 }
+
+test('the rounded hover target includes the rail, while tool counts toggle independently',async()=>{
+  const {entries,click,render,view}=await harness(false,historyOf(3));
+  assert.deepEqual(render(),['e1']);
+  const row=entries.get('tree-entry-e1');
+  assert.equal(row.get('pl'),20);
+  assert.equal(row.get('rounded'),6);
+  assert.equal(row.get('mt')+row.get('mb'),6);
+  assert.equal(typeof row.get('hover'),'function');
+  click('tools-e1');
+  assert.deepEqual(render(),['e1','e2','e3']);
+  assert.ok(!view.detailId);
+  click('entry-e1');
+  assert.equal(view.detailId,'e1');
+  render();
+  assert.ok(!entries.get('tree-entry-e1').has('pl'));
+  click('entry-e1');
+  assert.ok(!view.detailId);
+});
 
 function historyOf(size){
   const entries=Array.from({length:size},(_,i)=>({number:i+1,id:`e${i+1}`,text:`note${i+1}`,
