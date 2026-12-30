@@ -162,7 +162,7 @@ export function prepareTimeline(s,feed,cx){
     }
   }
   if(feed)s.lastRevision=feed.revision;
-  if(!s.events||s.activeGoal!==id)activateGoal(s,id,!!feed?.projection);
+  if(!s.events||s.activeGoal!==id)activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);
   if(feed&&!s.periodOpen&&s.frozen==null)s.readingFeed={...feed,nodes:feed.nodes.slice(),reports:feed.reports?.slice(),sources:feed.sources&&{...feed.sources},projection:feed.projection?.slice()};
 }
 function deliveryParts(value){
@@ -289,7 +289,7 @@ export function timeline(panel, data, t, cx,close) {
     else submit(id,'open','',cx);
   };
   const resetHistory=()=>{s.events=ScrollHandle.new();s.frozen=null;s.limit=30;s.hovered=null;};
-  const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection);};
+  const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);};
   const submit=(node,action,text,cx)=>{
     const id=panel.id;
     if(checking() || id!==current()?.address || !session || s.busy || (action==='ask'&&!text.trim()))return;
@@ -416,16 +416,25 @@ export function timeline(panel, data, t, cx,close) {
     return root.child(sheet.child(body));
   };
   // Keep the plan independent of the filtered or paginated event list.
-  if(!projected&&tasks.length&&!s.periodOpen){
-    const linked=new Set(feed.nodes.filter(n=>local(n)&&(!projected||relevant(n))).flatMap(n=>n.task_ids));
-    const visible=tasks.filter(task=>!isDone(task)||linked.has(task.id)||task===chosen);
-    const pinned=visible.filter(task=>waitingForUser(task)||isRunning(task));
-    const rest=visible.filter(task=>!isDone(task));
-    const compact=new Set(pinned.length?pinned.slice(0,3):[...rest,...visible.filter(isDone).reverse()].slice(0,3));
-    if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
-    const plan=s.allTasks?tasks:tasks.filter(task=>compact.has(task));
-    root.child(row().h(34).child(button('fold','Todo',()=>s.folded=!s.folded).px(0).text_color(t.foreground).font_semibold().text_size(13))
-      .child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',()=>{s.allTasks=!s.allTasks;s.folded=false;s.tasks=ScrollHandle.new();})));
+  const summary=projected&&!historical&&!s.taskPicker&&!s.node&&feed.todoSummary;
+  if((!projected||summary?.length)&&tasks.length&&!s.periodOpen){
+    let plan;
+    if(projected){
+      plan=summary.map(id=>tasks.find(task=>task.id===id)).filter(Boolean);
+      if(chosen&&!plan.includes(chosen))plan.splice(2,1,chosen);
+    }else{
+      const linked=new Set(feed.nodes.filter(local).flatMap(n=>n.task_ids));
+      const visible=tasks.filter(task=>!isDone(task)||linked.has(task.id)||task===chosen);
+      const pinned=visible.filter(task=>waitingForUser(task)||isRunning(task));
+      const rest=visible.filter(task=>!isDone(task));
+      const compact=new Set(pinned.length?pinned.slice(0,3):[...rest,...visible.filter(isDone).reverse()].slice(0,3));
+      if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
+      plan=s.allTasks?tasks:tasks.filter(task=>compact.has(task));
+    }
+    const caption=projected?(s.folded?'Todo  ⌄':'Todo  ⌃'):'Todo';
+    const bar=row().h(34).child(button('fold',caption,()=>s.folded=!s.folded).px(0).text_color(t.foreground).font_semibold().text_size(13));
+    if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',()=>{s.allTasks=!s.allTasks;s.folded=false;s.tasks=ScrollHandle.new();}));
+    root.child(bar);
     if(!s.folded&&plan.length){
       const list=v_flex().id('timeline-tasks').flex_none().h(30*Math.min(plan.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
       for(const task of plan){
@@ -434,7 +443,7 @@ export function timeline(panel, data, t, cx,close) {
           .child(one(task.title).tooltip(taskHint(task))).child(small(task.caption||(isDone(task)?'完成':isRunning(task)?'进行中':names[task.status]||''),attention(task)?t.ansi3:muted));
         list.child(taskRow(item,task,task===chosen,()=>{back();if(task===chosen)clear();else focus(task.id);}));
       }
-      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(plan.length===2?26:16));
+      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(projected?6:plan.length===2?26:16));
     }
     root.child(line());
   }

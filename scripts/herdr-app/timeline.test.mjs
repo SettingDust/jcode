@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
-function fixture(theme={}){
+function fixture(theme={},clock=Date){
   const styles=new Map();
   const hovered=new Set(),tooltips=[],tips=new Map(), timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
@@ -30,7 +30,7 @@ function fixture(theme={}){
   const callsForTasks=[],truncated=new Set();
   let rendering=false;
   const {timeline,prepareTimeline}=runInNewContext(source+'\n;({timeline,prepareTimeline})',{
-    div:element,svg:element,h_flex:element,v_flex:element,
+    Date:clock,div:element,svg:element,h_flex:element,v_flex:element,
     checking:()=>false,current:()=>({address:terminal}),home:()=>'/tmp',
     ScrollHandle:{new:()=>{assert.ok(!rendering);return {scroll_to_item(i){this.index=i;},offset(){return {y:this.y||0};}};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
     writeTextFile:async(path,body)=>calls.push(JSON.parse(body))
@@ -62,6 +62,27 @@ test('long deliveries keep only linked completed tasks and preserve their origin
     assert.equal(callsForTasks.filter(([name])=>name==='h').at(-1)[1],180);
     await click('all-tasks');assert.ok(!texts.includes('工作1'));
   }
+});
+
+test('projected Todo uses Core order, keeps plan numbers and restores reading',async()=>{
+  const {feed,render,texts,click,state}=fixture();
+  feed.objectives[0].tasks=['completed','pending','in_progress','completed'].map((status,i)=>({
+    id:'abcd'[i],title:'任务'+(i+1),status
+  }));
+  feed.projection=[{id:'linked',level:'overview',labels:['01']}];
+  feed.todoSummary=['c','a','b'];
+  const titles=()=>texts.filter(x=>/^任务[1-4]$/.test(x));
+  render();assert.deepEqual(titles(),['任务3','任务1','任务2']);
+  assert.equal(texts[texts.indexOf('任务3')-1],'03');
+  const scroll=state.events;
+  await click('fold');assert.deepEqual(titles(),[]);await click('fold');
+  await click('all-tasks');assert.deepEqual(titles(),['任务1','任务2','任务3','任务4']);
+  await click('cancel-filter');await click('taska');assert.equal(state.task,'a');
+  await click('clear');assert.equal(state.events,scroll);
+  await click('all-tasks');await click('taskd');await click('apply-filter');
+  assert.deepEqual(titles(),['任务3','任务1','任务4']);
+  await click('clear');assert.deepEqual(titles(),['任务3','任务1','任务2']);
+  feed.todoSummary=[];render();assert.deepEqual(titles(),[]);
 });
 test('filter preserves plan, reset, history and report period',async()=>{
   const {click,texts}=fixture();
@@ -112,8 +133,11 @@ test('source preview expands and restores parent after child and discussion',asy
 });
 
 test('unfinished period keeps reading time and fallback only reads saved reports',async()=>{
-  const {feed,click,texts,state,calls}=fixture();
-  const start=Math.floor(Date.now()/14400000)*14400;
+  // A saved 15-minute report inside a still-open four-hour window.
+  const start=14400;
+  const {feed,click,texts,state,calls}=fixture({},class extends Date {
+    static now(){return (start+1800)*1000;}
+  });
   feed.reports=[{id:'short',minutes:15,start,end:start+900,text:'已存摘要'}];
   await click('reports');await click('period240');
   assert.ok(texts.includes('当前时段尚未结束'));assert.equal(state.anchor,start+450);

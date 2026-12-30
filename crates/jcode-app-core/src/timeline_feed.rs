@@ -975,6 +975,54 @@ impl Feed {
         }
     }
 
+    /// Ordered IDs for the compact plan. Work results alone cannot date task completion.
+    pub fn todo_summary<'a>(&self, goal: &'a Objective) -> Vec<&'a str> {
+        let current = goal
+            .tasks
+            .iter()
+            .filter_map(|task| {
+                let rank = match task.status.as_str() {
+                    "in_progress" => 0,
+                    "needs_user" | "needs_review" => 1,
+                    "blocked" | "waiting" => 2,
+                    _ => return None,
+                };
+                Some((rank, task))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, t)| t);
+        let done: std::collections::HashMap<_, _> = goal
+            .tasks
+            .iter()
+            .filter(|t| t.status == "completed")
+            .map(|t| (t.id.as_str(), t))
+            .collect();
+        let latest = self
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.objective_id == goal.id
+                    && n.status == "completed"
+                    && matches!(n.kind.as_str(), "task" | "delegation")
+            })
+            .filter_map(|n| {
+                let [id] = n.task_ids.as_slice() else {
+                    return None;
+                };
+                Some(((n.at, n.seq), *done.get(id.as_str())?))
+            })
+            .max_by_key(|(stamp, _)| *stamp)
+            .map(|(_, t)| t);
+        let next = goal.tasks.iter().find(|t| t.status == "pending");
+        let mut ids = Vec::with_capacity(3);
+        for task in [current, latest, next].into_iter().flatten() {
+            if !task.id.is_empty() && !ids.contains(&task.id.as_str()) {
+                ids.push(task.id.as_str());
+            }
+        }
+        ids
+    }
+
     pub fn objective(&self) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.id == self.current)
     }

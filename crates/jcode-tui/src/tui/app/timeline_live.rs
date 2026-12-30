@@ -112,7 +112,8 @@ mod tests {
             f.objectives[0].tasks = (1..=11)
                 .map(|i| crate::timeline_feed::Task {
                     id: i.to_string(),
-                    status: "completed".into(),
+                    title: format!("核对第 {i} 项时间线记录"),
+                    status: if i == 11 { "pending" } else { "completed" }.into(),
                     ..Default::default()
                 })
                 .collect();
@@ -164,6 +165,7 @@ mod tests {
             f.nodes[3].delivery=Some(serde_json::from_value(serde_json::json!({"scope":"本地","committed":true,"verified":true,"deployment":"not_deployed"})).unwrap());
             b.refresh(f);
             let overview = b.render();
+            assert!(overview.contains("核对第 11 项时间线记录"));
             assert!(overview.contains("验证通过\t尚未部署"));
             b.away = Some((3, stamp(21, 59)));
             assert!(b.review_at(stamp(22, 25)));
@@ -242,6 +244,54 @@ mod tests {
         assert_eq!(b.nodes().last().unwrap().detail, "复测通过");
     }
     #[test]
+    fn todo_summary_keeps_plan_numbers_and_filtered_task() {
+        let mut b = sample();
+        b.feed.objectives[0].tasks = [
+            ("a", "completed"),
+            ("b", "pending"),
+            ("c", "in_progress"),
+            ("d", "completed"),
+        ]
+        .into_iter()
+        .map(|(id, status)| crate::timeline_feed::Task {
+            id: id.into(),
+            title: format!("任务{id}"),
+            status: status.into(),
+            ..Default::default()
+        })
+        .collect();
+        for (id, at) in [("a", 20), ("d", 10)] {
+            b.feed.nodes.push(Node {
+                id: id.into(),
+                objective_id: "o".into(),
+                kind: "task".into(),
+                status: "completed".into(),
+                task_ids: vec![id.into()],
+                at,
+                ..Default::default()
+            });
+        }
+        let rows = |b: &Browser| {
+            b.render()
+                .lines()
+                .filter_map(|row| {
+                    let (title, _) = row.split_once('\t')?;
+                    title.contains(" 任务").then(|| title.to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&b), ["· 03 任务c", "· 01 任务a", "· 02 任务b"]);
+        b.expanded_tracks = true;
+        assert_eq!(
+            rows(&b),
+            ["· 01 任务a", "· 02 任务b", "· 03 任务c", "· 04 任务d"]
+        );
+        b.filter_task(Some("d".into()));
+        assert_eq!(rows(&b), ["· 03 任务c", "· 01 任务a", "▸ 04 任务d"]);
+        b.folded = true;
+        assert_eq!(rows(&b), ["▸ 04 任务d"]);
+    }
+    #[test]
     fn completed_plan_retains_fold_and_task_identity() {
         let mut b = sample();
         for i in 0..15 {
@@ -254,12 +304,14 @@ mod tests {
             });
         }
         b.feed.nodes[1].task_ids = vec!["14".into()];
+        b.feed.nodes[1].kind = "task".into();
+        b.feed.nodes[1].status = "completed".into();
         b.feed.nodes[1].at = 1;
         let s = b.render();
         assert!(
             s.contains("Todo  15/15")
                 && s.contains("P 全部任务")
-                && !s.contains("任务14")
+                && s.contains("任务14")
                 && s.contains("时间线")
         );
         assert!(!s.contains("任务13"));
@@ -430,10 +482,14 @@ mod tests {
             });
         }
         let text = b.render();
-        assert!(text.contains("需要你") && text.contains("Squirrel") && text.contains("另有 3 项"));
+        assert!(text.contains("需要你") && text.contains("Squirrel") && text.contains("另有 4 项"));
+        assert_eq!(text.matches("任务0").count(), 1);
         assert!(!text.contains("任务5") && !text.contains("session_"));
         b.expanded_tracks = true;
-        assert!(b.render().contains("任务5"));
+        let expanded = b.render();
+        assert!(expanded.contains("任务5"));
+        assert_eq!(expanded.matches("任务0").count(), 1);
+        assert_eq!(expanded.matches("L 前往主对话").count(), 1);
     }
     #[test]
     fn detail_shows_prior_conclusions_without_extra_rows() {
@@ -665,7 +721,7 @@ mod tests {
     }
 }
 fn running(status: &str) -> bool {
-    matches!(status, "in_progress" | "waiting") || intervention(status)
+    matches!(status, "in_progress" | "waiting")
 }
 fn intervention(status: &str) -> bool {
     matches!(status, "needs_user" | "needs_review" | "blocked")
@@ -1231,22 +1287,25 @@ impl Browser {
             } else {
                 tasks.iter().position(|t| Some(&t.id) == self.task.as_ref())
             };
-            let mut shown: Vec<_> = tasks
-                .iter()
-                .enumerate()
-                .filter(|(i, t)| {
-                    self.focus_tasks
-                        || self.expanded_tracks
-                        || Some(*i) == active
-                        || t.status != "completed"
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if !self.focus_tasks && !self.expanded_tracks {
-                shown.sort_by_key(|&i| (Some(i) != active, !running(&tasks[i].status)));
-                shown.truncate(if self.folded { 1 } else { 3 });
-                shown.sort_unstable();
-            }
+            let shown: Vec<usize> = if self.focus_tasks || self.expanded_tracks {
+                (0..tasks.len()).collect()
+            } else {
+                let limit = if self.folded { 1 } else { 3 };
+                let mut indices: Vec<_> = self
+                    .feed
+                    .todo_summary(goal)
+                    .into_iter()
+                    .filter_map(|id| tasks.iter().position(|t| t.id == id))
+                    .take(limit)
+                    .collect();
+                if let Some(i) = active
+                    && !indices.contains(&i)
+                {
+                    indices.truncate(limit - 1);
+                    indices.push(i);
+                }
+                indices
+            };
             for &i in &shown {
                 let Some(t) = tasks.get(i) else { continue };
                 let status = match t.status.as_str() {
@@ -1285,13 +1344,15 @@ impl Browser {
                 .enumerate()
                 .filter(|(_, t)| intervention(&t.status))
             {
-                let _ = writeln!(
-                    s,
-                    "! 需要你 · {:02} {}\n! {}\n! L 前往主对话",
-                    i + 1,
-                    line(&t.title),
-                    line(&t.reason)
-                );
+                if !shown.contains(&i) {
+                    let _ = writeln!(s, "! 需要你 · {:02} {}", i + 1, line(&t.title));
+                }
+                if !t.reason.is_empty() {
+                    let _ = writeln!(s, "! {:02} {}", i + 1, line(&t.reason));
+                }
+            }
+            if goal.status != "needs_review" && tasks.iter().any(|t| intervention(&t.status)) {
+                s.push_str("! L 前往主对话\n");
             }
         }
         if self.focus_tasks

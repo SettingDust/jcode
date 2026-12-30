@@ -395,6 +395,9 @@ fn attach_timeline(
     timeline["label"] = value["timelineLabel"].take();
     timeline["reports"] = json!(reports);
     timeline["projection"] = json!(feed.projection());
+    if let Some(goal) = feed.objective() {
+        timeline["todoSummary"] = json!(feed.todo_summary(goal));
+    }
     let mut sources = serde_json::Map::new();
     for key in reports.iter().flat_map(|r| &r.node_ids) {
         if key.contains('@')
@@ -591,6 +594,60 @@ mod tests {
         assert_eq!(rows[0]["id"], "n1");
         assert_eq!(data["timeline"]["reports"][0]["id"], "r");
     }
+    #[test]
+    fn timeline_summary_uses_current_plan_and_public_completion_order() {
+        use crate::timeline_feed::{Feed, Node, Objective, Task};
+        let tasks = [
+            ("a", "completed"),
+            ("b", "pending"),
+            ("c", "in_progress"),
+            ("d", "completed"),
+            ("e", "cancelled"),
+        ]
+        .into_iter()
+        .map(|(id, status)| Task {
+            id: id.into(),
+            status: status.into(),
+            ..Default::default()
+        })
+        .collect();
+        let nodes = [
+            ("g", "a", "task", 20),
+            ("g", "d", "delegation", 10),
+            ("old", "d", "task", 30),
+            ("g", "d", "result", 40),
+            ("g", "e", "task", 50),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (goal, task, kind, at))| Node {
+            id: format!("n{i}"),
+            objective_id: goal.into(),
+            task_ids: vec![task.into()],
+            kind: kind.into(),
+            status: "completed".into(),
+            at,
+            ..Default::default()
+        })
+        .collect();
+        let mut feed = Feed {
+            current: "g".into(),
+            objectives: vec![Objective {
+                id: "g".into(),
+                tasks,
+                ..Default::default()
+            }],
+            nodes,
+            ..Default::default()
+        };
+        let mut data = json!({});
+        attach_timeline(&mut data, &feed, &[]);
+        assert_eq!(data["timeline"]["todoSummary"], json!(["c", "a", "b"]));
+        feed.nodes.clear();
+        attach_timeline(&mut data, &feed, &[]);
+        assert_eq!(data["timeline"]["todoSummary"], json!(["c", "b"]));
+    }
+
     #[test]
     fn timeline_live_and_panel_share_ids_across_long_history() {
         use crate::timeline_feed::{Feed, Node, Objective};

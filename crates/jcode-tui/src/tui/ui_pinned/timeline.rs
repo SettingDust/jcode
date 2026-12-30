@@ -1284,7 +1284,12 @@ mod layout_tests {
             tasks: ["a", "b"]
                 .map(|key| Task {
                     id: key.into(),
-                    title: name.into(),
+                    title: if id == "current" {
+                        format!("{name}{key}的长任务标题在窄栏内仍需保留状态及原编号")
+                    } else {
+                        name.into()
+                    },
+                    status: if key == "b" { "in_progress" } else { "pending" }.into(),
                     ..Default::default()
                 })
                 .to_vec(),
@@ -1324,6 +1329,13 @@ mod layout_tests {
             let (lines, _) = rows(&content, 42);
             assert!(lines.iter().all(|line| line.width() <= 42));
             let rendered: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            let plan: Vec<_> = rendered
+                .iter()
+                .filter(|s| s.contains("测试b") || s.contains("测试a"))
+                .collect();
+            assert_eq!(plan.len(), 2, "{rendered:?}");
+            assert!(plan[0].contains("测试b") && plan[0].contains("02"));
+            assert!(plan[1].contains("测试a") && plan[1].contains("01"));
             assert!(
                 rendered
                     .iter()
