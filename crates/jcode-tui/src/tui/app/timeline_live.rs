@@ -45,6 +45,14 @@ struct Entry {
 use crate::tui::TimelineView;
 use crossterm::event::KeyCode;
 use std::fmt::Write;
+struct Reading {
+    id: Option<String>,
+    level: Level,
+    filter: usize,
+    open: bool,
+    frozen: Option<Vec<(Node, Option<Entry>)>>,
+    revision: u64,
+}
 #[derive(Default)]
 pub(super) struct Browser {
     pub feed: Feed,
@@ -59,7 +67,8 @@ pub(super) struct Browser {
     seen_live: bool,
     brief: String,
     review_id: Option<String>,
-    before_filter: Option<String>,
+    before_filter: Option<Reading>,
+    source_scroll: Option<(usize, bool)>,
     expanded_tracks: bool,
     folded_goals: std::collections::HashSet<String>,
     frozen: Option<Vec<(Node, Option<Entry>)>>,
@@ -349,6 +358,26 @@ mod tests {
             b.nodes().map(|n| n.title.as_str()).collect::<Vec<_>>(),
             ["verification", "other", "result", "decision"]
         );
+    }
+    #[test]
+    fn task_preview_keeps_frozen_reading() {
+        let mut b = sample();
+        b.feed.objectives[0].tasks.push(crate::timeline_feed::Task {
+            id: "a".into(),
+            ..Default::default()
+        });
+        b.feed.nodes[0].task_ids = vec!["a".into()];
+        b.level = Level::Standard;
+        b.open = true;
+        b.freeze();
+        let id = b.selected().unwrap().id.clone();
+        b.focus_tasks = true;
+        assert!(b.render().contains("关联工作预览"));
+        assert!(b.task.is_none());
+        b.filter_task(Some("a".into()));
+        b.filter_task(None);
+        assert!(b.level == Level::Standard && b.open && b.frozen.is_some());
+        assert_eq!(b.selected().unwrap().id, id);
     }
     #[test]
     fn clearing_filter_restores_node_after_insert() {
@@ -700,16 +729,31 @@ impl Browser {
             self.brief = format!("{text}\n◆ 新增 {count} 条");
             return true;
         };
+        let _ = write!(text, "\n◆ {count} 项工作有变化");
+        if let Some(v) = n
+            .history
+            .iter()
+            .filter(|v| v.at <= start)
+            .max_by_key(|v| v.at)
+        {
+            let _ = write!(text, "\n─ 离开时 / {}\n│ {}", clock(v.at), line(&v.title));
+        }
+        let _ = write!(text, "\n◆ 现在 / {}", clock(n.at));
         if let Some(delivery) = &entry.delivery {
             let _ = write!(text, "\n◇ {}", delivery_row(delivery));
-        } else {
-            let _ = write!(
-                text,
-                "\n› {}",
-                line(entry.headline.as_deref().unwrap_or(&n.title))
-            );
         }
-        let _ = write!(text, "\n◆ Enter 查看变化 · {count} 项");
+        let headline = entry.headline.as_deref().unwrap_or(&n.title);
+        let _ = write!(text, "\n› {}", line(headline));
+        let summary = entry.summary.as_deref().unwrap_or(&n.detail);
+        let summary = if summary.is_empty() {
+            n.metric.as_str()
+        } else {
+            summary
+        };
+        if !summary.is_empty() && summary != headline {
+            let _ = write!(text, "\n│ {}", line(summary));
+        }
+        let _ = write!(text, "\n◆ Enter 定位   Esc 关闭");
         if elapsed >= 60 {
             let _ = write!(text, "\t{} 分钟", elapsed / 60);
         }
@@ -718,12 +762,14 @@ impl Browser {
         true
     }
     fn release_at_latest(&mut self) {
-        if !self.open && self.cursor == 0 {
+        if !self.open && !self.focus_tasks && self.cursor == 0 {
             self.frozen = None;
         }
     }
     fn freeze(&mut self) {
-        if self.frozen.is_none() && (self.open || self.cursor > 0) && !self.focus_tasks {
+        if self.frozen.is_none()
+            && (self.open || self.cursor > 0 || self.source || self.quote.is_some())
+        {
             let rows: Vec<_> = self
                 .entries()
                 .map(|(n, entry)| (n.clone(), entry.cloned()))
@@ -739,6 +785,9 @@ impl Browser {
             self.away = None;
             self.brief.clear();
             self.review_id = None;
+            self.before_filter = None;
+            self.source = false;
+            self.source_scroll = None;
             self.frozen = None;
             self.open = false;
             self.cursor = 0;
@@ -768,6 +817,7 @@ impl Browser {
                 frozen: self.frozen.take(),
                 frozen_revision: self.frozen_revision,
                 source: self.source,
+                source_scroll: self.source_scroll,
                 quote: self.quote.take(),
                 draft: std::mem::take(&mut self.draft),
                 supplement: std::mem::take(&mut self.supplement),
@@ -921,18 +971,32 @@ impl Browser {
     }
     fn filter_task(&mut self, id: Option<String>) {
         if self.task.is_none() && id.is_some() {
-            self.before_filter = self.selected().map(|n| n.id.clone());
+            self.before_filter = Some(Reading {
+                id: self.selected().map(|n| n.id.clone()),
+                level: self.level,
+                filter: self.filter,
+                open: self.open,
+                frozen: self.frozen.take(),
+                revision: self.frozen_revision,
+            });
         }
         self.frozen = None;
         self.task = id;
+        self.filter = 0;
+        self.level = Level::Detail;
         self.expanded_tracks = false;
         self.focus_tasks = false;
         self.open = false;
         self.cursor = 0;
         if self.task.is_none()
-            && let Some(id) = self.before_filter.take()
+            && let Some(saved) = self.before_filter.take()
         {
-            let pos = self.nodes().position(|n| n.id == id);
+            self.level = saved.level;
+            self.filter = saved.filter;
+            self.frozen = saved.frozen;
+            self.frozen_revision = saved.revision;
+            let pos = self.nodes().position(|n| Some(&n.id) == saved.id.as_ref());
+            self.open = saved.open && pos.is_some();
             self.cursor = pos.unwrap_or(0);
         }
     }
@@ -1084,7 +1148,7 @@ impl Browser {
         if let Some(n) = &self.quote {
             let _ = writeln!(
                 s,
-                "◆ 引用到主输入栏\t{}\n› {}\n│ {}\n─ Del 移除引用\n◆ 原有草稿\n│ {}\n◆ 补充内容\t可选\n│ {}\n× 加入草稿后可编辑，不会自动发送。\n× 取消后保留补充内容。",
+                "◆ 引用到主输入栏\t{}\n› {}\n│ {}\n─ Del 移除引用\n◆ 原有草稿\n│ {}\n◆ 补充内容\t可选\n│ {}\n× 加入草稿后可编辑，不会自动发送。\n× 追加后 F8 移除引用。",
                 clock(n.at),
                 line(&n.title),
                 line(&n.detail),
@@ -1124,6 +1188,9 @@ impl Browser {
         if !tasks.is_empty() {
             let done = tasks.iter().filter(|t| t.status == "completed").count();
             let _ = writeln!(s, "◆ Todo  {done}/{}\tP 全部任务", tasks.len());
+            if self.focus_tasks {
+                s.push_str("◆ 按任务筛选\tEsc 返回\n");
+            }
             let active = if self.focus_tasks {
                 Some(self.task_index)
             } else {
@@ -1133,11 +1200,14 @@ impl Browser {
                 .iter()
                 .enumerate()
                 .filter(|(i, t)| {
-                    self.expanded_tracks || Some(*i) == active || t.status != "completed"
+                    self.focus_tasks
+                        || self.expanded_tracks
+                        || Some(*i) == active
+                        || t.status != "completed"
                 })
                 .map(|(i, _)| i)
                 .collect();
-            if !self.expanded_tracks {
+            if !self.focus_tasks && !self.expanded_tracks {
                 shown.sort_by_key(|&i| (Some(i) != active, !running(&tasks[i].status)));
                 shown.truncate(if self.folded { 1 } else { 3 });
                 shown.sort_unstable();
@@ -1189,13 +1259,42 @@ impl Browser {
                 );
             }
         }
-
+        if self.focus_tasks
+            && let Some(t) = tasks.get(self.task_index)
+        {
+            s.push_str("◆ 关联工作预览\n");
+            let linked = self
+                .feed
+                .nodes
+                .iter()
+                .filter(|n| n.objective_id == goal.id && n.task_ids.contains(&t.id))
+                .max_by_key(|n| (n.kind != "task", n.at, n.seq));
+            if let Some(n) = linked {
+                let _ = writeln!(s, "› {}  {}", clock(n.at), line(&n.title));
+                for text in [&n.detail, &n.metric, &n.verification]
+                    .into_iter()
+                    .filter(|v| !v.is_empty())
+                    .take(2)
+                {
+                    let _ = writeln!(s, "│ {}", line(text));
+                }
+            } else {
+                s.push_str("│ 暂无对应进展\n");
+            }
+            s.push_str(if self.task.as_ref() == Some(&t.id) {
+                "◆ Enter 清除筛选"
+            } else {
+                "◆ Enter 只看此任务"
+            });
+            s.push_str("\nSpace 筛选  Enter 筛选  Tab 返回\nR 摘要  Q 引用\n");
+            return s;
+        }
         if self.source
             && let Some(n) = selected
         {
             let _ = writeln!(
                 s,
-                "◆ 工作来源\n─ 公开进展原文\t{}\n› {}\n│ {}",
+                "◆ 工作来源\tEsc 返回成果\n─ 公开进展原文\t{}\n› {}\n│ {}",
                 clock(n.at),
                 line(&n.title),
                 line(&n.description())
@@ -1261,7 +1360,13 @@ impl Browser {
             .take(15)
             .collect();
         for (i, (n, entry)) in visible {
+            if i == 1 && self.task.is_none() && self.brief.is_empty() {
+                s.push_str("─ 较早的工作\n");
+            }
             let labels = entry.map_or("", |e| e.labels.as_str());
+            if !self.brief.is_empty() && self.review_id.as_ref() == Some(&n.id) {
+                continue;
+            }
             let title = entry.and_then(|e| e.headline.as_ref()).unwrap_or(&n.title);
             let detail = entry.and_then(|e| e.summary.as_ref()).unwrap_or(&n.detail);
             let active = !self.focus_tasks && self.cursor == i && self.brief.is_empty();
@@ -1308,7 +1413,7 @@ impl Browser {
                 }
             }
             if expanded {
-                let _ = writeln!(s, "↵ 收起    S 来源\tQ 引用");
+                let _ = writeln!(s, "↵ Esc 收起    S 来源\tQ 引用");
             }
         }
         let _ = writeln!(s, "R 摘要  Q 引用");
@@ -1388,6 +1493,11 @@ impl App {
         if b.source {
             if matches!(key, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('s')) {
                 b.source = false;
+                if let Some((pos, auto)) = b.source_scroll.take() {
+                    self.diff_pane_scroll = pos;
+                    self.diff_pane_auto_scroll = auto;
+                }
+                b.release_at_latest();
                 self.refresh_todos_view_now();
             }
             return true;
@@ -1398,7 +1508,10 @@ impl App {
             && b.selected().is_some()
         {
             b.source = true;
-            b.open = true;
+            b.source_scroll = Some((self.diff_pane_scroll, self.diff_pane_auto_scroll));
+            self.diff_pane_scroll = 0;
+            self.diff_pane_auto_scroll = true;
+            b.freeze();
             self.refresh_todos_view_now();
             return true;
         }
@@ -1464,7 +1577,7 @@ impl App {
                         b.task_index = i;
                     }
                 }
-                b.open = false;
+                b.expanded_tracks = b.focus_tasks;
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
                 let down = matches!(key, KeyCode::Down | KeyCode::Char('j'));
@@ -1484,7 +1597,9 @@ impl App {
                 } else {
                     pos.saturating_sub(1)
                 };
-                b.open = false
+                if !b.focus_tasks {
+                    b.open = false;
+                }
             }
             KeyCode::Char(' ') if b.focus_tasks => {
                 let id = tasks.get(b.task_index).map(|t| t.id.clone());
@@ -1497,19 +1612,16 @@ impl App {
             }
             KeyCode::Char('z') if b.focus_tasks => b.toggle_fold(),
             KeyCode::Enter => b.open = !b.open,
-            KeyCode::Home if !tasks.is_empty() => {
-                b.focus_tasks = true;
-
-                b.cursor = 0;
+            KeyCode::Home if b.focus_tasks => {
                 b.task_index = tasks
                     .iter()
                     .position(|t| Some(&t.id) == b.task.as_ref())
                     .or_else(|| tasks.iter().position(|t| intervention(&t.status)))
                     .or_else(|| tasks.iter().position(|t| t.status == "in_progress"))
                     .unwrap_or(0);
-                b.open = false;
             }
-            KeyCode::End => {
+            KeyCode::Home | KeyCode::End => {
+                b.expanded_tracks = false;
                 b.focus_tasks = false;
                 b.cursor = 0;
                 b.open = false;

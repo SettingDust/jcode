@@ -287,6 +287,11 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         {
             result.push(Line::default());
         }
+        if row.starts_with("◆ Todo  ")
+            && (content.contains("时间线\t") || focus_tasks || content.contains("◆ 工作来源"))
+        {
+            continue;
+        }
         if row.starts_with("R 摘要 ") {
             continue;
         }
@@ -308,7 +313,11 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             anchor = Some(result.len());
         }
         if let Some(level) = row.strip_prefix("时间线\t") {
-            let mut tabs = Line::from("时间线    ");
+            let mut tabs = Line::from(if width >= 36 {
+                "时间线        V  "
+            } else {
+                "时间线  "
+            });
             for name in ["概览", "标准", "详细"] {
                 let style = if name == level {
                     Style::default()
@@ -341,7 +350,8 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             continue;
         }
         if row.starts_with(['▶', '▷', '▸', '·', '▹', '▪', '↵'])
-            && (content.contains("时间线\t")
+            && (focus_tasks
+                || content.contains("时间线\t")
                 || content.contains("◆ 工作来源")
                 || content.starts_with("◆ 时段报告"))
         {
@@ -658,9 +668,18 @@ pub(super) fn draw(
         .next()
         .and_then(|s| s.strip_prefix("◆ 已完成\t"))
         .filter(|_| view == TimelineView::Live);
+    let tasks = content
+        .lines()
+        .find_map(|r| r.strip_prefix("◆ Todo  ")?.split_once('\t'))
+        .map(|(n, _)| format!("P 任务 {n}"));
     let title_line = columns(
-        Line::from(format!(" {session}")),
+        Line::from(if tasks.is_some() {
+            format!(" {session}  /  目标")
+        } else {
+            format!(" {session}")
+        }),
         match view {
+            TimelineView::Live if tasks.is_some() => tasks.as_deref().unwrap_or_default(),
             TimelineView::Live
                 if content.contains("时间线\t")
                     || content.contains("◆ 工作来源")
@@ -733,6 +752,7 @@ pub(super) fn draw(
             ));
         }
         if let Some(p) = percent
+            && !content.contains("◆ 按任务筛选")
             && !content.contains("时间线\t")
             && !content.starts_with("◆ 时段报告")
             && !content.contains("◆ 工作来源")
@@ -782,7 +802,7 @@ pub(super) fn draw(
         body.height -= 1;
         let footer;
         let hint = if content.contains("◆ 引用到主输入栏") {
-            "Esc 返回                  ↵ 加入"
+            "Enter 追加   Esc 取消   F8 移除引用"
         } else if content.contains("◆ 工作来源") {
             "Esc 返回                  Q 引用"
         } else if content.contains("Esc 返回来源") {
@@ -795,13 +815,23 @@ pub(super) fn draw(
             "↑↓ 选择  Enter 展开  R 周期  Esc 返回"
         } else if let Some(period) = content.lines().find(|row| row.starts_with("R 摘要 ")) {
             let keys = if content.contains("Space 筛选") {
-                "Tab 焦点  ↵ 筛选"
+                "Enter 选择  Esc 返回"
+            } else if content.contains("◆ Enter 定位") {
+                "Enter 定位  Esc 关闭"
+            } else if content.contains("! 回看 · ") {
+                "Home 最新"
+            } else if content.contains("↵ Esc 收起") {
+                "Esc 收起  S 来源"
             } else if content.contains("Esc 清除") {
-                "Tab 焦点  Esc 清除"
+                "Esc 清除筛选"
             } else {
-                "Tab 焦点  ←→ 粒度  ↵ 展开"
+                "Enter 展开"
             };
-            footer = format!("{keys}  {period}");
+            footer = if content.contains("Space 筛选") || content.contains("◆ 离开期间") {
+                format!("{keys}     R 摘要")
+            } else {
+                format!("{keys}    {period}")
+            };
             &footer
         } else if duration.is_some() {
             body.height -= 1;
