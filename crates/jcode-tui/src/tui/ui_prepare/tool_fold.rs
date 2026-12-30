@@ -45,7 +45,11 @@ fn is_spawn(tc: &crate::message::ToolCall) -> bool {
 }
 
 fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
-    let Some(tc) = msg.tool_data.as_ref().filter(|_| msg.effective_role() == "tool") else {
+    let Some(tc) = msg
+        .tool_data
+        .as_ref()
+        .filter(|_| msg.effective_role() == "tool")
+    else {
         return (Pin::None, None);
     };
     if matches!(tools_ui::canonical_tool_name(&tc.name), "schedule" | "todo") {
@@ -59,7 +63,11 @@ fn classify(msg: &DisplayMessage) -> (Pin, Option<(&str, Calls)>) {
     } else if let Some((_, calls)) = &calls
         && calls.names.iter().any(|name| always_visible(name))
     {
-        if calls.total == 1 { Pin::Open } else { Pin::Children }
+        if calls.total == 1 {
+            Pin::Open
+        } else {
+            Pin::Children
+        }
     } else {
         Pin::None
     };
@@ -142,12 +150,20 @@ pub(crate) fn closes_paused_group(
     if next.effective_role() != "tool" {
         return false;
     }
-    let Some(last) = last_tool(history) else { return false };
-    if !candidate(&history[last]) { return false; }
+    let Some(last) = last_tool(history) else {
+        return false;
+    };
+    if !candidate(&history[last]) {
+        return false;
+    }
     let start = run_start(history, last);
     let run = &history[start..start + run_len(&history[start..])];
-    start <= owner && owner < start + run.len() && !single_tool(run)
-        && (start + run.len() < history.len() || run.last().is_some_and(ends_run) || !candidate(next))
+    start <= owner
+        && owner < start + run.len()
+        && !single_tool(run)
+        && (start + run.len() < history.len()
+            || run.last().is_some_and(ends_run)
+            || !candidate(next))
 }
 
 fn single_tool(run: &[DisplayMessage]) -> bool {
@@ -165,9 +181,103 @@ pub(crate) fn key(msg: &DisplayMessage, i: usize, group: bool) -> Option<(String
     Some(fold_key(msg, i, group))
 }
 
+/// Reveal a tool result and its enclosing group without toggling either closed.
+pub(crate) fn expand_for_jump(
+    messages: &[DisplayMessage],
+    index: usize,
+    expanded: &mut std::collections::HashSet<(String, bool)>,
+) -> bool {
+    let Some(msg) = messages.get(index) else {
+        return false;
+    };
+    if msg.effective_role() != "tool" || msg.tool_data.is_none() {
+        return false;
+    }
+    let Some(result) = key(msg, index, false) else {
+        return false;
+    };
+    let mut changed = expanded.insert(result);
+    if candidate(msg) {
+        let mut start = run_start(messages, index);
+        // A footer following a pinned tool belongs to that tool, outside this run.
+        if messages::is_kv_cache_footer(&messages[start]) && start < index {
+            start += 1;
+        }
+        let count = run_len(&messages[start..]);
+        if !single_tool(&messages[start..start + count]) {
+            let active = active_group(start, count, last_tool(messages));
+            let group = group_toggle(&messages[start], start, active);
+            changed |= if active {
+                expanded.remove(&group)
+            } else {
+                expanded.insert(group)
+            };
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn tool() -> DisplayMessage {
+        DisplayMessage::tool(
+            "output".to_owned(),
+            crate::message::ToolCall {
+                id: "same".into(),
+                name: "read".into(),
+                input: serde_json::json!({"file_path": "test.rs"}),
+                intent: None,
+                thought_signature: None,
+            },
+        )
+    }
+
+    #[test]
+    fn jump_opens_only_the_selected_occurrence_and_completed_group() {
+        let messages = [tool(), tool(), DisplayMessage::system("break"), tool()];
+        let mut open = HashSet::new();
+        assert!(expand_for_jump(&messages, 1, &mut open));
+        assert_eq!(
+            open,
+            HashSet::from([("0:same".into(), true), ("1:same".into(), false)])
+        );
+        assert!(!expand_for_jump(&messages, 1, &mut open));
+    }
+
+    #[test]
+    fn jump_reopens_active_group_even_when_result_is_open() {
+        let messages = [tool(), tool()];
+        let result = fold_key(&messages[0], 0, false);
+        let mut open = HashSet::from([result.clone(), group_toggle(&messages[0], 0, true)]);
+        assert!(expand_for_jump(&messages, 0, &mut open));
+        assert_eq!(open, HashSet::from([result]));
+        assert!(!expand_for_jump(&messages, 0, &mut open));
+    }
+
+    #[test]
+    fn jump_skips_invalid_targets_and_single_tool_group() {
+        let messages = [
+            tool(),
+            DisplayMessage::system("KV cache miss: test"),
+            DisplayMessage::system("break"),
+            tool(),
+        ];
+        let mut open = HashSet::new();
+        assert!(!expand_for_jump(&messages, usize::MAX, &mut open));
+        assert!(!expand_for_jump(&messages, 2, &mut open));
+        assert!(expand_for_jump(&messages, 0, &mut open));
+        assert_eq!(open, HashSet::from([fold_key(&messages[0], 0, false)]));
+    }
+}
+
 // Status rows and replies do not displace the most recent tool.
 pub(crate) fn last_tool(messages: &[DisplayMessage]) -> Option<usize> {
-    messages.iter().rposition(|msg| msg.effective_role() == "tool")
+    messages
+        .iter()
+        .rposition(|msg| msg.effective_role() == "tool")
 }
 
 pub(crate) fn active_group(start: usize, count: usize, last: Option<usize>) -> bool {
@@ -221,7 +331,10 @@ fn row(acc: &mut BodyAcc, width: u16, text: String) {
 }
 
 fn header_width(width: u16, tc: &crate::message::ToolCall) -> u16 {
-    if width >= 20 && (tools_ui::is_edit_tool_name(&tc.name) || tools_ui::canonical_tool_name(&tc.name) == "batch") {
+    if width >= 20
+        && (tools_ui::is_edit_tool_name(&tc.name)
+            || tools_ui::canonical_tool_name(&tc.name) == "batch")
+    {
         width - 6
     } else {
         width
@@ -368,7 +481,9 @@ fn nested_calls<'a>(
         {
             params.insert("intent".into(), intent.into());
         }
-        calls.names.push(tools_ui::canonical_tool_name(child.name).to_owned());
+        calls
+            .names
+            .push(tools_ui::canonical_tool_name(child.name).to_owned());
         calls.previews.push(Some(Preview {
             input,
             output: child.output?.to_owned(),
@@ -498,7 +613,11 @@ pub(super) fn render(
                 "{prefix}{} {}{more}  {}",
                 icon(&tc.name),
                 tc.name,
-                if is_spawn(tc) { tc.intent.clone().unwrap_or_else(|| "spawn".into()) } else { tools_ui::get_tool_activity_detail(tc) }
+                if is_spawn(tc) {
+                    tc.intent.clone().unwrap_or_else(|| "spawn".into())
+                } else {
+                    tools_ui::get_tool_activity_detail(tc)
+                }
             )
         } else if thought {
             " Thinking".into()
@@ -527,7 +646,9 @@ pub(super) fn render(
     }
     if msg.effective_role() != "tool" {
         let mut trace = msg.clone();
-        trace.content = msg.content.lines()
+        trace.content = msg
+            .content
+            .lines()
             .filter(|l| msg.effective_role() != "assistant" || marked(l))
             .map(|line| {
                 // reasoning_line_markup escapes Markdown before wrapping it.
@@ -535,15 +656,20 @@ pub(super) fn render(
                 let mut text = String::with_capacity(line.len());
                 let mut rest = line;
                 while let Some((before, tail)) = rest.split_once(marker) {
-                    let Some((bold, after)) = tail.split_once(marker) else { break };
+                    let Some((bold, after)) = tail.split_once(marker) else {
+                        break;
+                    };
                     text.push_str(before);
                     text.push_str(bold);
                     rest = after;
                 }
                 text.push_str(rest);
                 text
-            }).collect::<Vec<_>>().join("\n");
-        for mut line in render_reasoning_message(&trace, ctx.width.saturating_sub(4), ctx.diff_mode) {
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for mut line in render_reasoning_message(&trace, ctx.width.saturating_sub(4), ctx.diff_mode)
+        {
             line.spans.insert(0, Span::raw("  "));
             acc.push_auto(line);
         }
@@ -556,8 +682,12 @@ pub(super) fn render(
     // Simple acknowledgements participate in the run without a detail toggle.
     let status = tools_ui::ToolStatus::new(Some(tc), &msg.content);
     let brief = tools_ui::canonical_tool_name(&tc.name) == "swarm"
-        && matches!(tc.input["action"].as_str(), Some("message" | "stop" | "resume" | "retry"))
-        && !status.failed() && msg.content.lines().nth(1).is_none();
+        && matches!(
+            tc.input["action"].as_str(),
+            Some("message" | "stop" | "resume" | "retry")
+        )
+        && !status.failed()
+        && msg.content.lines().nth(1).is_none();
     let keep_open = pin == Pin::Open || brief;
     let details = keep_open || open.contains(&fold_key(msg, i, false));
     let arrow = if keep_open {
@@ -580,9 +710,17 @@ pub(super) fn render(
     if !single {
         tool_row(
             acc,
-            if details && !batch { header_width(ctx.width, tc) } else { ctx.width },
+            if details && !batch {
+                header_width(ctx.width, tc)
+            } else {
+                ctx.width
+            },
             tc,
-            if keep_open { indent.to_owned() } else { format!("{indent}{arrow} ") },
+            if keep_open {
+                indent.to_owned()
+            } else {
+                format!("{indent}{arrow} ")
+            },
             status.failed(),
             messages::folded_usage(
                 calls
@@ -597,10 +735,22 @@ pub(super) fn render(
     }
     if details && is_spawn(tc) && !status.failed() {
         push_spawned_member(ctx, acc, msg, indent.len() + 4);
-        let tasks = tc.input["tasks"].as_array().into_iter().flatten().filter_map(|v| v.as_str());
-        for text in tc.input["prompt"].as_str().into_iter().chain(tasks).chain([msg.content.as_str()]) {
+        let tasks = tc.input["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str());
+        for text in tc.input["prompt"]
+            .as_str()
+            .into_iter()
+            .chain(tasks)
+            .chain([msg.content.as_str()])
+        {
             for line in text.lines() {
-                acc.push_auto(Line::from(format!("{indent}    │ {}", line.replace(char::is_control, " "))));
+                acc.push_auto(Line::from(format!(
+                    "{indent}    │ {}",
+                    line.replace(char::is_control, " ")
+                )));
             }
         }
         return true;
@@ -647,7 +797,11 @@ pub(super) fn render(
                     _ => "",
                 };
                 let prefix = if single {
-                    if keep_open { format!("{parent} · ") } else { format!("{indent}{arrow} {parent} · ") }
+                    if keep_open {
+                        format!("{parent} · ")
+                    } else {
+                        format!("{indent}{arrow} {parent} · ")
+                    }
                 } else if pinned {
                     "    ".into()
                 } else {
@@ -687,7 +841,11 @@ pub(super) fn render(
                     };
                     tool_row(
                         acc,
-                        if single && expanded { header_width(ctx.width, &sub) } else { ctx.width },
+                        if single && expanded {
+                            header_width(ctx.width, &sub)
+                        } else {
+                            ctx.width
+                        },
                         &sub,
                         format!("{prefix}{background}"),
                         failed,

@@ -225,7 +225,33 @@ pub(super) fn draw_messages(
         None
     };
     let user_scroll = app.scroll_offset().min(max_scroll);
-    let scroll = if let Some(anchored) = resize_anchor_scroll {
+    // Fold expansion can change every later row. Resolve against this frame,
+    // including the body offset, rather than against the previous screen.
+    let jump = app.tree_jump_target();
+    let jump_rows = jump.and_then(|(index, _)| {
+        let body = prepared
+            .sections
+            .iter()
+            .find(|s| s.kind == PreparedSectionKind::Body)?;
+        let bounds = &body.prepared.message_boundaries;
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |i| bounds.get(i).map_or(0, |b| b.wrapped_len));
+        let end = bounds.get(index)?.wrapped_len;
+        (end > start).then_some(body.line_start + start..body.line_start + end)
+    });
+    let jump_scroll = if matches!(jump, Some((_, true))) {
+        let row = jump_rows.as_ref().map(|rows| {
+            rows.start
+                .saturating_sub(viewport_height / 4)
+                .min(max_scroll)
+        });
+        app.record_tree_jump(row);
+        row
+    } else {
+        None
+    };
+    let scroll = if let Some(anchored) = jump_scroll.or(resize_anchor_scroll) {
         super::set_tail_catchup_active(false);
         anchored
     } else if let Some(anchored) = anchored_scroll {
@@ -281,13 +307,11 @@ pub(super) fn draw_messages(
         width: text_render_area.width,
         height: pinned_todo_band_rows,
     }));
-    set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
-        Rect {
-            x: text_render_area.x,
-            y: todo_y.saturating_add(line as u16),
-            width: text_render_area.width,
-            height: 1,
-        }
+    set_pinned_todo_more_area(pinned_todo_more_line.map(|line| Rect {
+        x: text_render_area.x,
+        y: todo_y.saturating_add(line as u16),
+        width: text_render_area.width,
+        height: 1,
     }));
     let content_area = Rect {
         x: text_render_area.x,
@@ -894,6 +918,17 @@ pub(super) fn draw_messages(
         }
     }
 
+    if let Some(rows) = jump_rows {
+        for row in rows.start.max(scroll)..rows.end.min(visible_end) {
+            if let Some(line) = visible_lines.get_mut(row - scroll) {
+                for span in &mut line.spans {
+                    span.style = span
+                        .style
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                }
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(visible_lines), content_area);
 
     let centered = app.centered_mode();
@@ -919,7 +954,11 @@ pub(super) fn draw_messages(
             // Framed attachments share the same two-cell gutter as their label.
             let framed_image = is_fit && prepared.wrapped_copy_offset(abs_idx) == Some(2);
             let content_area = if framed_image {
-                Rect { x: content_area.x + 2, width: content_area.width.saturating_sub(6), ..content_area }
+                Rect {
+                    x: content_area.x + 2,
+                    width: content_area.width.saturating_sub(6),
+                    ..content_area
+                }
             } else {
                 content_area
             };
@@ -984,7 +1023,11 @@ pub(super) fn draw_messages(
                 }
                 // Prewarming includes the image widget’s two border cells. Reuse
                 // the same pixel dimensions when the enclosing frame replaces them.
-                let fit_cols = if framed_image { fit_cols.saturating_sub(2).max(1) } else { fit_cols };
+                let fit_cols = if framed_image {
+                    fit_cols.saturating_sub(2).max(1)
+                } else {
+                    fit_cols
+                };
                 let marker_visible = abs_idx >= scroll && abs_idx < visible_end;
 
                 if marker_visible {

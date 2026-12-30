@@ -729,6 +729,12 @@ impl crate::tui::TuiState for App {
         self.terminal_clear_collapsed()
     }
 
+    fn tree_jump_target(&self) -> Option<(usize, bool)> {
+        self.active_tree_jump()
+    }
+    fn record_tree_jump(&self, scroll: Option<usize>) {
+        self.tree.jump.resolved.set(Some(scroll));
+    }
     fn pending_resize_anchor(&self) -> Option<jcode_tui_messages::ContentPos> {
         self.pending_resize_anchor.map(|pending| pending.target)
     }

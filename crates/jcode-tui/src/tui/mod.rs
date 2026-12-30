@@ -857,6 +857,9 @@ pub trait TuiState {
     fn terminal_clear_collapsed(&self) -> bool {
         false
     }
+    /// Display index and whether the next draw should center this event.
+    fn tree_jump_target(&self) -> Option<(usize, bool)> { None }
+    fn record_tree_jump(&self, _scroll: Option<usize>) {}
     /// Content-coordinate reading position captured before a resize rewrapped
     /// the transcript. The renderer resolves it against the frame it is drawing
     /// so the anchored message stays under the reader.

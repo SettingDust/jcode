@@ -1,6 +1,108 @@
 use super::*;
 
 #[test]
+fn tree_jump_positions_duplicate_without_rewinding_or_consuming_draft() {
+    let _lock = scroll_render_test_lock();
+    crate::perf::pin_full_profile_for_tests();
+    let mut app = create_test_app();
+    app.session.replace_messages(Vec::new());
+    app.clear_display_messages();
+    for i in 0..60 {
+        let text = if i == 12 || i == 47 {
+            "REPEATED".to_string()
+        } else {
+            format!("label{i:02}")
+        };
+        app.session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: text.clone(),
+                cache_control: None,
+            }],
+        );
+        app.push_display_message(DisplayMessage::user(text));
+    }
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 26)).unwrap();
+    render_and_snap(&app, &mut terminal);
+    app.input = "/tree 13".into();
+    app.submit_input();
+    app.input = "untouched".into();
+    app.cursor_pos = 3;
+    app.handle_key(KeyCode::Char('o'), KeyModifiers::empty())
+        .unwrap();
+    assert_eq!(app.active_tree_jump(), Some((12, true)));
+    render_and_snap(&app, &mut terminal);
+    assert!(app.reconcile_tree_jump());
+    let chat = anchored_chat_area(&terminal);
+    assert!(
+        chat.contains("REPEATED") && chat.contains("label13"),
+        "{chat}"
+    );
+    assert!(!chat.contains("label48"));
+    assert_eq!((app.input.as_str(), app.cursor_pos), ("untouched", 3));
+    assert_eq!(app.session.rewind_target_count(), 60);
+    assert!(app.auto_scroll_paused);
+    app.jump_to_bottom();
+    assert!(app.active_tree_jump().is_none());
+}
+
+#[test]
+fn tree_jump_opens_tool_body_in_completed_group() {
+    let _lock = scroll_render_test_lock();
+    crate::perf::pin_full_profile_for_tests();
+    let mut app = create_test_app();
+    app.clear_display_messages();
+    for i in 0..4 {
+        if i == 3 {
+            app.push_display_message(DisplayMessage::assistant("next"));
+        }
+        app.push_display_message(DisplayMessage::tool(
+            format!("receipt{i}\nsecond{i}\nthird{i}"),
+            crate::message::ToolCall {
+                id: format!("call{i}"),
+                name: "read".into(),
+                input: serde_json::json!({"file_path":"test.rs"}),
+                intent: None,
+                thought_signature: None,
+            },
+        ));
+    }
+    for i in 0..40 {
+        app.push_display_message(DisplayMessage::assistant(format!("filler{i}")));
+    }
+    app.tree_snapshot = Some(std::sync::Arc::new(
+        serde_json::json!({"session":app.session.id,"revision":"rev","entries":[{"id":"e","role":"read","toolId":"call1"}]}),
+    ));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 36)).unwrap();
+    render_and_snap(&app, &mut terminal);
+    app.send_tree_command(serde_json::json!({"op":"jump","id":"e","revision":"rev"}));
+    assert_eq!(app.active_tree_jump(), Some((1, true)));
+    render_and_snap(&app, &mut terminal);
+    let chat = anchored_chat_area(&terminal);
+    assert!(chat.contains("receipt1"), "{chat}");
+}
+
+#[test]
+fn tree_jump_remote_is_local_and_rejects_wrong_revision_or_branch() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("sess".into());
+    app.clear_display_messages();
+    app.push_display_message(DisplayMessage::assistant("answer"));
+    app.tree_snapshot = Some(std::sync::Arc::new(
+        serde_json::json!({"session":"sess","revision":"v1","entries":[{"id":"msg","role":"assistant","text":"answer"}],"branches":[{"id":"old"}]}),
+    ));
+    for (revision, id) in [("stale", "msg"), ("v1", "old"), ("v1", "msg")] {
+        app.send_tree_command(serde_json::json!({"op":"jump","revision":revision,"id":id}));
+        assert!(app.tree.queued.is_none());
+        assert_eq!(
+            app.active_tree_jump().is_some(),
+            revision == "v1" && id == "msg"
+        );
+    }
+}
+
+#[test]
 fn tree_and_rewind_locate_before_refilling_the_selected_prompt() {
     for command in ["/tree 2", "/rewind 2"] {
         let mut app = create_test_app();
@@ -69,7 +171,11 @@ fn tree_history_replaces_loaded_chat_even_at_root() {
     app.tree.replacing = true;
     app.tree.pending = Some(2);
     app.handle_server_event(delta_history_event("ses_tree", vec![], None), &mut remote);
-    assert!(app.display_messages().iter().any(|m| m.content == "discarded"));
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|m| m.content == "discarded")
+    );
 
     app.tree.pending = Some(1);
     let kept = crate::protocol::HistoryMessage {
@@ -79,7 +185,10 @@ fn tree_history_replaces_loaded_chat_even_at_root() {
         tool_calls: None,
         tool_data: None,
     };
-    app.handle_server_event(delta_history_event("ses_tree", vec![kept], None), &mut remote);
+    app.handle_server_event(
+        delta_history_event("ses_tree", vec![kept], None),
+        &mut remote,
+    );
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].content, "kept");
     app.handle_server_event(delta_history_event("ses_tree", vec![], None), &mut remote);

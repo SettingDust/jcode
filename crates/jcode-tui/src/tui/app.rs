@@ -151,6 +151,7 @@ mod fastsh_command;
 mod terminal_setup_command;
 mod herdr_panels;
 mod session_tree;
+mod tree_jump;
 mod terminal_title;
 mod todo_completion;
 mod timeline;

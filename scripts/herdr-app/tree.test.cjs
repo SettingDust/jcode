@@ -287,3 +287,51 @@ test('layout clamping on a shorter live card keeps following at bottom',async()=
   delete data.treeLive; data.tree={...historyOf(3),revision:'completed'};
   await refresh(); assert.equal(view.selected,'e3');
 });
+
+test('chat jumps use the selected main event id and revision for each role',async()=>{
+  const {click,flush,writes,view}=await harness(true);
+  for(const id of ['e2','e3','e1']) {
+    click('entry-'+id,'jump'); await flush();
+    assert.deepEqual(writes.shift(),{op:'jump',session:'s',revision:'r',id});
+    assert.equal(view.selected,id);
+  }
+});
+
+test('nested history previews stay local and stale rows cannot jump',async()=>{
+  const {view,cx,render,texts,writes,tree,refresh,flush}=await harness(true);
+  render();
+  assert.ok(texts.includes('历史分支 · 只读预览'));
+  assert.ok(!texts.includes('跳到聊天'));
+  view.send('jump',cx,view.rows.find(r=>r.entry.id==='e5'));
+  const stale=view.rows.find(r=>r.entry.id==='e2');
+  tree.revision='r2'; await refresh();
+  view.send('jump',cx,stale); await flush();
+  assert.deepEqual(writes,[]);
+});
+
+test('long output expands in place and resets on selection',async()=>{
+  const tree=historyOf(6), output='tool output\n'+'一'.repeat(160);
+  tree.entries[4].text=output;
+  const {click,render,texts,writes}=await harness(true,tree);
+  render(); assert.ok(texts.includes('查看原始输出') && !texts.includes(output));
+  click('full'); render(); assert.ok(texts.includes(output));
+  click('entry-e2','entry-e5'); render(); assert.ok(!texts.includes(output));
+  assert.deepEqual(writes,[]);
+});
+
+test('tool intent and nullable status preserve output search and expansion',async()=>{
+  const tree=historyOf(6);
+  Object.assign(tree.entries[1],{intent:null,isError:null});
+  Object.assign(tree.entries[2],{intent:'读取配置',isError:false});
+  Object.assign(tree.entries[4],{intent:'检查日志',isError:true,text:'Missing\nFile'});
+  const {view,render,texts,click}=await harness(true,tree);
+  render();
+  for(const value of ['成功','失败','读取配置','检查日志','note2'])
+    assert.equal(texts.filter(t=>t===value).length,1,value);
+  assert.ok(!texts.includes('Missing\nFile'));
+  for(const q of ['检查日志','missing file']) {
+    view.input.set_value(q);
+    assert.equal(view.matches().map(r=>r.entry.id).join(),'e5');
+  }
+  click('full'); render(); assert.ok(texts.includes('Missing\nFile'));
+});

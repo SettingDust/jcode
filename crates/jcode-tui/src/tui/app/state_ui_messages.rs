@@ -1199,7 +1199,7 @@ impl App {
         self.compacted_history_lazy = lazy;
     }
 
-    fn apply_local_compacted_history_window(&mut self, visible_messages: usize) {
+    pub(super) fn apply_local_compacted_history_window(&mut self, visible_messages: usize) {
         let (rendered_messages, images, compacted_info) =
             crate::session::render_messages_and_images_with_compacted_history(
                 &self.session,

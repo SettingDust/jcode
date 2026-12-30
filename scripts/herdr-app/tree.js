@@ -4,8 +4,8 @@ import { checking, layout, home, run, theme, readTextFile, writeTextFile } from 
 import { current, snapshot, readable } from './data.js';
 
 const find = (node, id) => node?.id === id ? node : node?.children?.map(c => find(c,id)).find(Boolean);
-const role = e => ({user:'你', assistant:'助手', summary:'摘要'})[e.role] || e.role;
-const preview = e => e.text.replace(/\s+/g,' ').trim() || '…';
+const role = e => ({user:'用户', assistant:'助手', summary:'摘要'})[e.role] || e.role;
+const preview = e => (e.intent?.trim() || e.text).replace(/\s+/g,' ').trim() || '…';
 const label = e => `${e.number == null ? '' : '#'+e.number+' '}${role(e)}  ${preview(e)}`;
 const ROW = 28, RANGE_SIZE = 20;
 
@@ -250,10 +250,13 @@ export default class Tree extends View {
     const {id,session,tree} = this;
     if (this.live && op !== 'list') return;
     if (checking() || this.busy || !session || id !== current()?.address || !/^[\w-]+$/.test(id)) return;
-    if (!['list','keep','summary','drop','switch','delete'].includes(op)) return;
+    if (!['list','jump','keep','summary','drop','switch','delete'].includes(op)) return;
     if (['drop','delete'].includes(op) && this.stage !== 'confirm') return;
     if (op !== 'list' && (!this.rows.includes(row) || !!row.branch !== ['switch','delete'].includes(op))) return;
     const command = {op,session,revision:tree?.revision || '',id:row?.branch?.id ?? row?.entry.id ?? ''};
+    if (op === 'jump') {
+      if (!command.revision || !command.id || row.entry.role === 'summary') return;
+    }
     this.busy = true;
     this.stage = this.message = null;
     cx.spawn(async cx => {
@@ -270,6 +273,7 @@ export default class Tree extends View {
   select(row,follow=false) {
     this.motion = this.arrival = null;
     this.stage = null;
+    this.full = false;
     this.requested = null;
     if (!row) return;
     this.follow = follow;
@@ -281,7 +285,8 @@ export default class Tree extends View {
     const q = this.input.value().trim().toLowerCase();
     if (!q) return [];
     if (this.search?.rows !== this.rows || this.search.q !== q) {
-      const hits = this.rows.filter(({entry:e}) => `${label(e)} ${e.role}`.toLowerCase().includes(q));
+      const hits = this.rows.filter(({entry:e}) => `${label(e)} ${e.role}`.toLowerCase().includes(q) ||
+        (e.intent?.trim() && e.text.replace(/\s+/g,' ').toLowerCase().includes(q)));
       this.search = {rows:this.rows,q,hits};
     }
     return this.search.hits;
@@ -338,7 +343,7 @@ export default class Tree extends View {
       path.every(b => this.open.has(b.id) || (b === branch && b.entries[0] === entry)));
     const ends = new Map();
     visible.forEach(({path},i) => path.forEach(b => ends.set(b,i)));
-    const toolWidth = 52;
+    const toolWidth = 44;
     const selectedIndex = visible.findIndex(r=>r.entry.id===this.selected);
     const [lo,hi] = windowRows(this.scroll,visible.length,selectedIndex,this.jump && selectedIndex>=0);
     this.windowed = lo>0 || hi<visible.length;
@@ -363,19 +368,18 @@ export default class Tree extends View {
       const selected = this.selected === e.id && (!b || expanded);
       const depth = Math.min(path.length,5);
       const box = v_flex().relative().flex_none().pl(depth*16+20);
-      for (let d=0; d<=depth; d++) {
-        const own = d === depth;
-        const last = d ? ends.get(own ? b : path[d-1]) : visible.length-1;
-        const start = own && (first || !index);
-        if (start && last === index) continue;
-        const rail = div().absolute().left(d*16+7.5).w(1).bg(d ? t.muted : tint('cb')).top(start ? 14 : 0);
+      // Interrupt the parent track while showing a historical suffix.
+      const last = b ? ends.get(b) : visible.length-1;
+      const start = first || !index;
+      if (!start || last !== index) {
+        const rail = div().absolute().left(depth*16+7.5).w(1).bg(t.border).top(start ? 14 : 0);
         box.child(last === index ? rail.h(14) : rail.bottom(0));
       }
       if (first) box.child(icon('bend',t.muted).absolute().left(depth*16-8).top(0));
       const mark = first ? click(div().size(16).child(icon(expanded?'down':'right',t.muted)),`fold-${b.id}`,()=>{
         this.stage=null;
         if (expanded) this.open.delete(b.id); else this.open.add(b.id);
-      }) : icon(e.current?'current':selected?'selected':row.fork?'fork':b?'ring':'dot',b?t.muted:accent);
+      }) : icon(e.current?'current':selected?'selected':row.fork?'fork':b?'ring':'dot',e.current || selected ? accent : e.role==='user' ? t.foreground : t.muted);
       const small = !first && !e.current && !selected && !row.fork;
       if (small) box.child(div().absolute().left(depth*16).top(10).w(16).h(8).bg(t.surface));
       box.child(mark.absolute().left(depth*16).top(6).when(!small,el=>el.bg(t.surface)));
@@ -386,26 +390,45 @@ export default class Tree extends View {
             this.stage=null; this.open.add(b.id);
           }));
       } else {
+        const user = e.role === 'user', assistant = e.role === 'assistant';
+        const tool = !user && !assistant && e.role !== 'summary';
+        const color = selected || e.current ? accent : user ? t.foreground : t.muted;
         const line = bar().h(ROW)
-          .when(!!first,el=>el.child(icon(selected?'selected':row.fork?'fork':'ring')))
-          .child(text(role(e),e.role==='assistant'?t.muted:accent).w(toolWidth).flex_none().truncate().tooltip(e.role))
-          .child(text(selected ? (e.number != null ? `#${e.number}` : '') : preview(e),selected?t.muted:t.foreground)
-            .when(selected,el=>el.text_right()).flex_1().min_w(0).truncate().when(e.role==='user',el=>el.font_semibold()))
-          .when(e.current,el=>el.child(text('当前',accent)));
-        const card = v_flex().rounded(7).when(selected,el=>el.bg(tint('26')).px(12).pb(4));
-        card.child(click(line,`entry-${e.id}`,()=>{ if (selected) {this.follow=false; this.selected=this.stage=this.jump=this.reveal=null;} else this.select(row,e.current===true); }));
+          .child(text(role(e),color).w(toolWidth).flex_none().truncate().tooltip(e.role))
+          .when(tool && typeof e.isError === 'boolean',el=>el.child(
+            text(e.isError?'失败':'成功',e.isError?danger:t.muted).flex_none().px(2)))
+          .child(text(selected ? (e.number != null ? `#${e.number}` : '') : preview(e),
+            selected || e.current ? accent : tool ? t.muted : t.foreground)
+            .flex_1().min_w(0).truncate().when(user,el=>el.font_semibold()))
+          .when(e.current,el=>el.child(text('当前',accent).bg(tint('18')).rounded(4).px(4)));
+        const card = v_flex().rounded(7).when(selected,el=>el.border_1().border_color(tint('88')).pb(4));
+        card.child(click(line.when(selected,el=>el.bg(tint('20')).px(8)),`entry-${e.id}`,()=>{
+          if (selected) {this.follow=false; this.selected=this.stage=this.jump=this.reveal=null;}
+          else this.select(row,e.current===true);
+        }));
         if (selected) {
-          card.child(text(e.text).pb(4).when(e.role==='user',el=>el.font_semibold()));
-          const user = e.role === 'user';
+          const detail = v_flex().px(8);
+          card.child(detail);
+          const compact = preview(e);
+          const hasIntent = tool && !!e.intent?.trim();
+          const clipped = hasIntent || compact.length > 96 || e.text.includes('\n');
+          detail.child(text(hasIntent ? compact : this.full || !clipped ? e.text : compact.slice(0,96)+(compact.length>96?'…':''))
+            .py(7).when(user,el=>el.font_semibold()));
+          if (hasIntent && this.full) detail.child(text(e.text).py(7));
+          detail.child(div().h(1).bg(t.border).flex_none());
+          const more = () => button('full',this.full?'收起':tool?'查看原始输出':assistant?'查看完整回复':'查看全文',()=>{
+            this.full = !this.full;
+            this.follow = false;
+          },t.muted).text_size(11).px(2);
           const cancel = () => { this.stage=null; };
           if (!this.live && this.stage) {
             const {main,branches,count} = scope(tree,row);
             const deleting = this.stage === 'confirm';
             const color = deleting ? danger : accent;
-            card.child(text(deleting ? `永久删除 ${count} 个事件？` : `将离开 ${main.length} 个事件`,color).font_semibold().py(6));
+            detail.child(text(deleting ? `永久删除 ${count} 个事件？` : `将离开 ${main.length} 个事件`,color).font_semibold().py(6));
             const pages = Math.ceil((deleting ? count : main.length)/RANGE_SIZE);
             const page = Math.max(0, Math.min(this.rangePage,pages-1));
-            if (pages>1) card.child(bar()
+            if (pages>1) detail.child(bar()
               .child(button('range-prev','‹',()=>{this.rangePage=Math.max(0,page-1);}))
               .child(text(`${page+1} / ${pages}`,t.muted))
               .child(button('range-next','›',()=>{this.rangePage=Math.min(pages-1,page+1);})));
@@ -414,33 +437,40 @@ export default class Tree extends View {
               const start = page*RANGE_SIZE-offset;
               offset += entries.length;
               if (start >= entries.length || start+RANGE_SIZE<=0) return;
-              card.child(text(`${name} · ${entries.length} 个事件`,color));
-              for (const item of entries.slice(Math.max(0,start),start+RANGE_SIZE)) card.child(text(label(item),t.muted).truncate().tooltip(item.text));
+              detail.child(text(`${name} · ${entries.length} 个事件`,color));
+              for (const item of entries.slice(Math.max(0,start),start+RANGE_SIZE)) detail.child(text(label(item),t.muted).truncate().tooltip(item.text));
             };
             if (main.length) range('当前路径',main);
             if (deleting) {
               branches.forEach((branch,i)=>range(`${i ? '子分支' : b ? '历史分支' : '子分支'} ${branch.id}`,branch.entries));
-              card.child(text('以上事件及所列分支将永久移除。工作区文件保持原样。',danger).py(5))
+              detail.child(text('以上事件及所列分支将永久移除。工作区文件保持原样。',danger).py(5))
                 .child(bar().child(button('cancel','取消',cancel,t.foreground).bg(t.surface))
                   .child(button('confirm','永久删除',cx=>this.send(b?'delete':'drop',cx,row),danger)));
             } else {
-              if (user) card.child(text('首条原文将回填，编辑后再发送。',t.muted));
+              if (user) detail.child(text('首条原文将回填，编辑后再发送。',t.muted));
               for (const [op,name] of [['keep','保留完整分支'],['summary','摘要带入新路径，保留原分支'],['drop',`删除分支及子分支（${count} 个事件）…`]]) {
                 if (op !== 'keep' && !main.length) continue;
-                card.child(action(op,this.stage===op?'on':'off',name,()=>{this.stage=op;},op==='drop'?danger:accent));
+                detail.child(action(op,this.stage===op?'on':'off',name,()=>{this.stage=op;},op==='drop'?danger:accent));
               }
-              card.child(bar().child(button('cancel','取消',cancel,t.muted)).child(button('continue','确认回溯',cx=>{
+              detail.child(bar().child(button('cancel','取消',cancel,t.muted)).child(button('continue','确认回溯',cx=>{
                 if (this.stage==='drop') this.stage='confirm'; else this.send(this.stage,cx,row);
               })));
             }
-          } else if (!this.live && b) {
-            card.child(text(`历史分支 · ${b.entries.length} 个事件`,t.muted)).child(bar()
+          } else if (b) {
+            detail.child(bar().child(text('历史分支 · 只读预览',t.muted)).when(clipped,el=>el.child(more())));
+            if (!this.live) detail.child(bar()
               .child(button('switch','切换到末尾',cx=>this.send('switch',cx,row)))
               .child(button('delete','删除分支…',()=>{this.stage='confirm';},danger)));
           } else if (!this.live) {
-            card.child(text(user?'回到发送前，原文填入输入框。':'保留此事件及之前的记录。',t.muted))
-              .child(action('rewind','return',user?'回填原文后编辑':'从此结果后继续',()=>{this.stage='keep';}));
-          }
+            const actions = bar().gap(4);
+            const rewind = button('rewind',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}).px(2).text_size(11);
+            if (tool && clipped) actions.child(more());
+            if (!tool) actions.child(rewind);
+            if (e.role !== 'summary') actions.child(button('jump','跳到聊天',cx=>this.send('jump',cx,row)).px(2).text_size(11));
+            if (tool) actions.child(rewind);
+            if (!tool && clipped) actions.child(more());
+            detail.child(actions);
+          } else if (clipped) detail.child(bar().child(more()));
         }
         box.child(card);
       }

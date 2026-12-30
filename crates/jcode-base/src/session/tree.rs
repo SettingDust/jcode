@@ -59,8 +59,8 @@ impl Session {
         };
         for m in all() {
             for b in &m.content {
-                if let ContentBlock::ToolUse { id, name, .. } = b {
-                    tools.insert(id.as_str(), name.as_str());
+                if let ContentBlock::ToolUse { id, name, input, .. } = b {
+                    tools.insert(id.as_str(), (name.as_str(), crate::message::ToolCall::intent_from_input(input).map(|s| excerpt(&s))));
                 }
             }
         }
@@ -73,15 +73,17 @@ impl Session {
         let project = |messages: &[StoredMessage], mut parent: Option<String>, active: bool| {
             let mut rows = Vec::new();
             for (i, m) in messages.iter().enumerate() {
+                let mut tool = None;
                 let (role, body) = if let Some(result) = m.content.iter().find_map(|b| match b {
                     ContentBlock::ToolResult {
                         tool_use_id,
                         content,
-                        ..
-                    } => Some((
-                        tools.get(tool_use_id.as_str()).copied().unwrap_or("tool"),
-                        excerpt(content),
-                    )),
+                        is_error,
+                    } => {
+                        let info = tools.get(tool_use_id.as_str());
+                        tool = Some((tool_use_id, info.and_then(|(_, intent)| intent.as_deref()), is_error));
+                        Some((info.map_or("tool", |(name, _)| *name), excerpt(content)))
+                    },
                     _ => None,
                 }) {
                     result
@@ -113,7 +115,13 @@ impl Session {
                         },
                     )
                 };
-                rows.push(json!({"id":m.id,"parent":parent,"role":role,"text":body,"current":false,"number":if active{numbers.get(&i)}else{None},"at":m.timestamp}));
+                let mut row = json!({"id":m.id,"parent":parent,"role":role,"text":body,"current":false,"number":if active{numbers.get(&i)}else{None},"at":m.timestamp});
+                if let Some((id, intent, error)) = tool {
+                    row["toolId"] = json!(id);
+                    row["intent"] = json!(intent);
+                    row["isError"] = json!(error);
+                }
+                rows.push(row);
                 parent = Some(m.id.clone());
             }
             rows

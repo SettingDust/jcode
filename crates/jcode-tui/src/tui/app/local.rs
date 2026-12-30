@@ -117,6 +117,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     needs_redraw |= app.reconcile_history_anchor();
     // Same for a resize: adopt the resolved row once the rewrap has rendered.
     needs_redraw |= app.reconcile_resize_anchor();
+    needs_redraw |= app.reconcile_tree_jump();
     if app.submit_input_on_startup && !app.is_processing && !app.cloud_handoff_blocks_work() {
         app.submit_input_on_startup = false;
         app.submit_input();

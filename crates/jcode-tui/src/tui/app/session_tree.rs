@@ -1,9 +1,10 @@
 use super::App;
 use crossterm::event::{KeyCode as Key, KeyModifiers};
+use jcode_tui_style::theme;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -19,6 +20,9 @@ struct Entry {
     id: String,
     role: String,
     text: String,
+    intent: Option<String>,
+    #[serde(rename = "isError")]
+    is_error: Option<bool>,
     current: bool,
     number: Option<usize>,
 }
@@ -46,6 +50,7 @@ enum Mode {
     #[default]
     Browse,
     Search,
+    Preview,
     Choices(usize),
     Confirm(bool),
 }
@@ -65,6 +70,8 @@ pub(super) struct Tree {
     pub(super) pending: Option<u64>,
     pub(super) replacing: bool,
     session: String,
+    pub(super) jump: super::tree_jump::Jump,
+    bookmark: Option<(String, String, Option<String>)>,
 }
 impl Tree {
     fn load(&mut self, s: Snapshot, number: Option<usize>) {
@@ -116,6 +123,49 @@ impl Tree {
             self.rows.push(row);
         }
         self.locate(number);
+        if number.is_none()
+            && let Some((session, id, branch)) = self.bookmark.take()
+            && session == self.session
+            && let Some(index) = self
+                .rows
+                .iter()
+                .position(|r| r.entry.id == id && r.branch == branch)
+        {
+            // A search hit can be inside several collapsed forks.
+            let mut depth = self.rows[index].depth;
+            for (i, row) in self.rows[..=index].iter().enumerate().rev() {
+                if depth == 0 {
+                    break;
+                }
+                if row.depth == depth && row.head {
+                    if i != index {
+                        self.expanded.insert(row.branch.clone().unwrap());
+                    }
+                    depth -= 1;
+                }
+            }
+            self.rebuild();
+            if let Some(pos) = self.visible.iter().position(|&i| i == index) {
+                self.selected = pos;
+            }
+        }
+        self.bookmark = None;
+    }
+
+    pub(super) fn finish_jump(&mut self) {
+        if !self.open {
+            return;
+        }
+        self.bookmark = self.visible.get(self.selected).map(|&index| {
+            let row = &self.rows[index];
+            (
+                self.session.clone(),
+                row.entry.id.clone(),
+                row.branch.clone(),
+            )
+        });
+        self.mode = Mode::Browse;
+        self.open = false;
     }
     fn locate(&mut self, number: Option<usize>) {
         self.query.clear();
@@ -203,7 +253,7 @@ impl Tree {
                 self.query.clear();
                 self.rebuild();
             } else {
-                self.open = false;
+                self.finish_jump();
             }
             return None;
         }
@@ -229,6 +279,26 @@ impl Tree {
         let branch = r.branch.is_some();
         let last = if branch { 1 } else { 2 };
         let op = match (self.mode, key) {
+            (Mode::Browse, Key::Char('o')) if branch => {
+                self.mode = Mode::Preview;
+                return None;
+            }
+            (Mode::Preview, Key::Char('o')) => {
+                self.mode = Mode::Browse;
+                return None;
+            }
+            (Mode::Browse, Key::Char('o')) if r.entry.role == "summary" => {
+                self.mode = Mode::Preview;
+                return None;
+            }
+            (Mode::Browse, Key::Char('o')) => {
+                return Some(json!({
+                    "op": "jump",
+                    "revision": self.revision,
+                    "id": r.entry.id,
+                    "number": r.entry.number,
+                }));
+            }
             (Mode::Browse, Key::Left | Key::Right | Key::Char(' ')) if branch => {
                 let id = r.branch.clone().unwrap();
                 let fold =
@@ -354,6 +424,10 @@ impl App {
         if self.tree.pending.is_some() || self.tree.queued.is_some() {
             return;
         }
+        if command["op"] == "jump" {
+            self.jump_to_tree_event(&command);
+            return;
+        }
         if self.is_processing && command["op"] != "list" {
             self.tree_error("请等待当前回复结束".into());
             return;
@@ -439,13 +513,14 @@ impl App {
             return;
         }
         let a = f.area();
-        let w = a.width.min(64);
-        let h = a.height.min(32);
+        let w = a.width.min(100);
+        let h = a.height.min(36);
         let area = Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
-        let accent = Style::default().fg(Color::Cyan);
+        let accent = Style::default().fg(theme::accent_color());
         let bold = accent.add_modifier(Modifier::BOLD);
-        let danger = Style::default().fg(Color::LightRed);
-        let active = bold.add_modifier(Modifier::REVERSED);
+        let danger = Style::default().fg(theme::error_color());
+        let card = Style::default().bg(theme::selection_bg_color());
+        let active = card.patch(bold);
         let mut footer = vec![];
         let mut detail = vec![];
         let mut range = 0..0;
@@ -453,35 +528,46 @@ impl App {
             let r = &t.rows[i];
             let branch = r.branch.is_some();
             let hint = if branch {
-                "历史分支 · 切换至末尾"
+                "↵ 分支操作    o 只读预览"
+            } else if r.entry.role == "summary" {
+                "↵ 从此处继续    o 只读预览"
             } else if r.entry.role == "user" {
-                "回到发送前 · 原文回填后编辑"
+                "↵ 回溯并编辑    o 跳到聊天"
             } else {
-                "从此事件之后继续"
+                "↵ 从此处继续    o 跳到聊天"
             };
-            if h >= 12 && matches!(t.mode, Mode::Browse) && !r.head {
-                let content = r.entry.text.replace(['\r', '\n'], " ");
+            if h >= 8 && matches!(t.mode, Mode::Browse | Mode::Preview) {
+                let preview = t.mode == Mode::Preview;
+                let limit = if preview {
+                    h.saturating_sub(6) as usize
+                } else {
+                    2
+                };
                 let mut row = String::new();
                 let mut width = 0;
-                for c in content.chars() {
+                for c in r.entry.text.chars().filter(|&c| c != '\r') {
                     let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                    if width + cells > w.saturating_sub(7) as usize {
-                        detail.push(Line::from(format!("   {row}")));
+                    if c == '\n' || width + cells > w.saturating_sub(7) as usize {
+                        if detail.len() + 1 == limit {
+                            row.push('…');
+                            break;
+                        }
+                        detail.push(Line::from(format!("   {row}")).style(card));
                         row.clear();
                         width = 0;
-                        if detail.len() >= 3 {
-                            break;
+                        if c == '\n' {
+                            continue;
                         }
                     }
                     width += cells;
                     row.push(c);
                 }
                 if !row.is_empty() {
-                    detail.push(Line::from(format!("   {row}")));
+                    detail.push(Line::from(format!("   {row}")).style(card));
                 }
-                detail.push(Line::styled(format!("   ↵ {hint}"), accent));
-            } else {
-                footer.push(Line::styled(hint, bold));
+                if !preview {
+                    detail.push(Line::styled(format!("   {hint}"), active));
+                }
             }
             match t.mode {
                 Mode::Choices(n) => {
@@ -491,9 +577,9 @@ impl App {
                         &["保留原分支", "摘要分支 · 带入摘要并保留原分支", "删除分支…"]
                     };
                     for (j, item) in choices.iter().enumerate() {
-                        footer.push(Line::styled(
+                        detail.push(Line::styled(
                             format!("{} {item}", if j == n { "\u{f043e}" } else { "\u{f0130}" }),
-                            if j == n { active } else { Style::default() },
+                            if j == n { active } else { card },
                         ));
                     }
                 }
@@ -501,30 +587,33 @@ impl App {
                     range = t.range(i);
                     let affected = &t.rows[range.clone()];
                     let branches = affected.iter().filter(|r| r.head).count();
-                    footer.push(Line::styled(
+                    detail.push(Line::styled(
                         format!(
                             "永久删除 {} 个事件，含 {} 条历史分支",
                             affected.len(),
                             branches
                         ),
-                        danger,
+                        card.patch(danger),
                     ));
                     for (label, row) in [("从", affected.first()), ("至", affected.last())] {
                         if let Some(row) = row {
-                            footer.push(Line::from(format!(
-                                "{label} {} · {}",
-                                row.entry.role,
-                                row.entry.text.replace('\n', " ")
-                            )));
+                            detail.push(
+                                Line::from(format!(
+                                    "{label} {} · {}",
+                                    row.entry.role,
+                                    row.entry.text.replace('\n', " ")
+                                ))
+                                .style(card),
+                            );
                         }
                     }
-                    footer.push(Line::styled(
+                    detail.push(Line::styled(
                         if yes {
                             "  取消    ▶ 永久删除"
                         } else {
                             "▶ 取消      永久删除"
                         },
-                        danger,
+                        card.patch(danger),
                     ));
                 }
                 _ => {}
@@ -534,12 +623,20 @@ impl App {
             footer.push(Line::styled(t.notice.clone(), danger));
         }
         footer.push(Line::from(match t.mode {
-            Mode::Browse => "↑↓ 选择  ←→ 折叠  / 搜索  g 当前  Enter 操作  Esc 关闭".into(),
+            Mode::Browse if w < 67 => "↑↓选 o跳转 ↵操作 /搜索 g当前 Esc退出".into(),
+            Mode::Browse => {
+                "↑↓ 选择  o 跳转/预览  ↵ 操作  ←→ 折叠  / 搜索  g 当前  Esc 关闭".into()
+            }
+            Mode::Preview => "只读预览    Esc 返回".into(),
             Mode::Search => format!("/ {}▏  Enter 定位  Esc 清除", t.query),
             Mode::Choices(_) => "↑↓ 选择  Enter 确认  Esc 返回 · 工作区文件保持原样".into(),
             Mode::Confirm(_) => "←→ 选择  Enter 确认  Esc 取消".into(),
         }));
-        let room = (h as usize).saturating_sub(2 + footer.len() + detail.len());
+        let available = (h as usize).saturating_sub(2 + footer.len());
+        // Keep the selected event and the final confirmation visible on short screens.
+        let excess = detail.len().saturating_sub(available.saturating_sub(1));
+        detail.drain(..excess);
+        let room = available.saturating_sub(detail.len());
         let start = t
             .selected
             .saturating_sub(room / 2)
@@ -549,62 +646,86 @@ impl App {
             let r = &t.rows[i];
             let e = &r.entry;
             let selected = pos == t.selected;
-            let marker = if r.head {
-                if t.expanded.contains(r.branch.as_ref().unwrap()) {
-                    "╰\u{eab4}"
+            let rail = if r.head {
+                let arrow = if t.expanded.contains(r.branch.as_ref().unwrap()) {
+                    "▾"
                 } else {
-                    "╰\u{eab6}"
-                }
+                    "▸"
+                };
+                format!("{}╰─{arrow}", "  ".repeat((r.depth - 1).min(8)))
+            } else if r.depth > 0 {
+                let end = t.visible.get(pos + 1).is_none_or(|&j| {
+                    let next = &t.rows[j];
+                    next.depth < r.depth || (next.depth == r.depth && next.head)
+                });
+                format!(
+                    "{}{}",
+                    "  ".repeat((r.depth - 1).min(8)),
+                    if end { "  ╰" } else { "  │" }
+                )
             } else if e.current {
-                "\u{ebf8} "
-            } else if selected {
-                "\u{f070b} "
-            } else if t.rows.get(i + 1).is_some_and(|next| next.depth > r.depth) {
-                "\u{f418} "
-            } else if r.branch.is_some() {
-                "\u{f4c3} "
+                "◉".into()
+            } else if t.rows.get(i + 1).is_some_and(|next| next.head) {
+                "┬".into()
             } else {
-                "\u{f444} "
+                match e.role.as_str() {
+                    "user" => "●",
+                    "assistant" => "○",
+                    _ if e.is_error == Some(true) => "×",
+                    _ if e.is_error == Some(false) => "✓",
+                    _ => "·",
+                }
+                .into()
             };
-            let role = match e.role.as_str() {
-                "user" => "你",
-                "assistant" => "助手",
-                "summary" => "摘要",
-                other => other,
+            let (role, color) = match e.role.as_str() {
+                "user" => ("你", theme::user_color()),
+                "assistant" => ("助手", theme::ai_color()),
+                "summary" => ("摘要", theme::info_color()),
+                other => (other, theme::tool_color()),
             };
-            let label = if e.current {
-                " 当前".into()
-            } else if r.head {
-                format!(" {}项", r.count)
+            let color = if e.is_error == Some(true) {
+                theme::error_color()
+            } else {
+                color
+            };
+            let intent = e.intent.as_deref().filter(|s| !s.trim().is_empty());
+            let label = if r.head {
+                format!("历史分支 · {} 项  ", r.count)
+            } else if e.current {
+                "当前  ".into()
             } else {
                 String::new()
             };
-            let prefix = format!(
-                "{}{marker} {role}{label}  ",
-                "│ ".repeat(r.depth.saturating_sub(usize::from(r.head)).min(8))
-            );
+            let number = e.number.map(|n| format!("#{n}  ")).unwrap_or_default();
             let style = if range.contains(&i) {
                 danger
             } else if selected {
-                active
+                card
             } else {
                 Style::default()
             };
+            let text =
+                if selected && matches!(t.mode, Mode::Browse | Mode::Preview) && !detail.is_empty()
+                {
+                    intent.unwrap_or_default().replace(['\r', '\n'], " ")
+                } else {
+                    intent.unwrap_or(&e.text).replace(['\r', '\n'], " ")
+                };
             lines.push(
                 Line::from(vec![
                     Span::styled(
-                        prefix,
-                        if selected || range.contains(&i) {
-                            style
-                        } else {
+                        format!("{rail} {label}"),
+                        if e.is_error == Some(true) {
+                            danger
+                        } else if e.current || selected {
                             accent
+                        } else {
+                            Style::default().fg(theme::dim_color())
                         },
                     ),
-                    Span::raw(if selected && !detail.is_empty() {
-                        e.number.map(|n| format!("#{n}")).unwrap_or_default()
-                    } else {
-                        e.text.replace(['\r', '\n'], " ")
-                    }),
+                    Span::styled(format!("{role}  "), Style::default().fg(color)),
+                    Span::styled(number, Style::default().fg(theme::dim_color())),
+                    Span::raw(text),
                 ])
                 .style(style),
             );
@@ -634,5 +755,95 @@ impl App {
             ),
             area,
         );
+    }
+}
+
+#[cfg(test)]
+mod tree_key_tests {
+    use super::*;
+
+    fn snapshot() -> Snapshot {
+        serde_json::from_value(json!({
+            "revision":"v1",
+            "entries":[
+                {"id":"first","role":"user","number":1,"text":"question","current":false},
+                {"id":"latest","role":"assistant","text":"answer","current":true}
+            ],
+            "branches":[{"id":"fork","parent":"first","entries":[
+                {"id":"old","role":"assistant","text":"previous","current":false},
+                {"id":"tail","role":"tool","text":"output","intent":"读取路径","isError":true,"current":false}
+            ]}]
+        })).unwrap()
+    }
+
+    fn opened() -> Tree {
+        let mut tree = Tree {
+            open: true,
+            session: "s".into(),
+            ..Tree::default()
+        };
+        tree.load(snapshot(), None);
+        tree
+    }
+
+    #[test]
+    fn jump_closes_only_after_success_and_restores_target() {
+        let mut tree = opened();
+        tree.key(Key::Home);
+        assert_eq!(
+            tree.key(Key::Char('o')),
+            Some(json!({"op":"jump","revision":"v1","id":"first","number":1}))
+        );
+        assert!(tree.open);
+        tree.finish_jump();
+        assert!(!tree.open);
+        tree.open = true;
+        tree.load(snapshot(), None);
+        assert_eq!(tree.selected, 0);
+        tree.finish_jump();
+        tree.session = "other".into();
+        tree.load(snapshot(), None);
+        assert_eq!(tree.selected, 2);
+        assert_eq!(tree.key(Key::Char('o')).unwrap()["id"], "latest");
+    }
+
+    #[test]
+    fn preview_is_read_only_and_reopening_reveals_branch_target() {
+        let mut tree = opened();
+        tree.key(Key::Up);
+        tree.key(Key::Right);
+        tree.key(Key::Down);
+        for key in [Key::Char('o'), Key::Enter, Key::Right, Key::Enter] {
+            assert!(tree.key(key).is_none());
+            assert!(tree.mode == Mode::Preview && tree.open);
+        }
+        tree.key(Key::Esc);
+        assert!(tree.mode == Mode::Browse && tree.open);
+        tree.key(Key::Esc);
+        tree.open = true;
+        tree.load(snapshot(), None);
+        assert_eq!(tree.rows[tree.visible[tree.selected]].entry.id, "tail");
+        tree.key(Key::Esc);
+        tree.load(snapshot(), Some(1));
+        assert_eq!(tree.selected, 0);
+    }
+
+    #[test]
+    fn o_is_search_input_and_does_not_execute_menu_actions() {
+        let mut tree = opened();
+        tree.key(Key::Char('/'));
+        assert!(tree.key(Key::Char('o')).is_none());
+        assert_eq!(tree.query, "o");
+        tree.key(Key::Char('u'));
+        assert_eq!(tree.visible.len(), 2); // previous, output
+        tree.key(Key::Char('t'));
+        assert_eq!(tree.visible.len(), 1);
+        let entry = &tree.rows[tree.visible[0]].entry;
+        assert_eq!(entry.intent.as_deref(), Some("读取路径"));
+        assert_eq!(entry.is_error, Some(true));
+        tree.key(Key::Esc);
+        tree.key(Key::Enter);
+        assert!(tree.key(Key::Char('o')).is_none());
+        assert!(tree.mode == Mode::Choices(0));
     }
 }
