@@ -174,8 +174,17 @@ fn aligned(
         .push(Span::styled(format!("{}{status}", " ".repeat(pad)), right));
     line
 }
+#[derive(Default, PartialEq)]
+enum ListState {
+    #[default]
+    Ready,
+    Loading,
+    Failed,
+}
+
 #[derive(Default)]
 pub(super) struct Tree {
+    list_state: ListState,
     open: bool,
     revision: String,
     rows: Vec<Row>,
@@ -203,6 +212,7 @@ pub(super) struct Tree {
 }
 impl Tree {
     fn load(&mut self, mut s: Snapshot, number: Option<usize>) {
+        self.list_state = ListState::Ready;
         self.page = Value::Null;
         normalize_legacy(&mut s.entries);
         for branch in &mut s.branches {
@@ -415,6 +425,31 @@ impl Tree {
             .unwrap_or(self.rows.len());
         start..end
     }
+    // Use identical cell boundaries for scrolling and painting in both layouts.
+    fn full_page<'a>(&'a self, entry: &'a Entry, width: usize, limit: usize) -> Vec<&'a str> {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+        let text = self.page["text"].as_str().unwrap_or(&entry.text);
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let (mut start, mut cells) = (0, 0);
+            for (pos, cluster) in line.grapheme_indices(true) {
+                let n = cluster.width();
+                if cells > 0 && cells + n > width {
+                    rows.push(&line[start..pos]);
+                    start = pos;
+                    cells = 0;
+                }
+                cells += n;
+            }
+            rows.push(&line[start..]);
+        }
+        let max = rows.len().saturating_sub(limit);
+        self.max_scroll.set(max);
+        rows.drain(..self.scroll.min(max));
+        rows.truncate(limit);
+        rows
+    }
     fn leave_search(&mut self) {
         self.mode = Mode::Browse;
         self.query.clear();
@@ -426,6 +461,16 @@ impl Tree {
         self.rebuild();
     }
     fn key(&mut self, key: Key) -> Option<Value> {
+        if self.list_state != ListState::Ready {
+            match key {
+                Key::Esc => self.open = false,
+                Key::Char('r') if self.list_state == ListState::Failed => {
+                    return Some(json!({"op":"list","revision":"","id":""}));
+                }
+                _ => {}
+            }
+            return None;
+        }
         self.notice.clear();
         if self.mode == Mode::Search {
             match key {
@@ -674,7 +719,11 @@ impl App {
         }
         if self.tree.pending.is_some() || self.tree.queued.is_some() {
             if key == Key::Esc {
-                self.tree.open = false;
+                if self.tree.mode == Mode::Preview && self.tree.list_state == ListState::Ready {
+                    self.tree.mode = Mode::Browse;
+                } else {
+                    self.tree.open = false;
+                }
             }
             return true;
         }
@@ -754,6 +803,9 @@ impl App {
             .as_ref()
             .unwrap_or(&self.session.id)
             .clone();
+        if self.tree.open && command["op"] == "list" {
+            self.tree.list_state = ListState::Loading;
+        }
         self.tree.notice = "加载中…".into();
         if self.is_remote {
             self.tree.queued = Some(command);
@@ -792,6 +844,9 @@ impl App {
         self.finish_tree_request(Some(&message));
         self.tree.pending = None;
         self.tree.replacing = false;
+        if self.tree.list_state == ListState::Loading {
+            self.tree.list_state = ListState::Failed;
+        }
         self.tree.notice = message.clone();
         if let Some(s) = self.tree_snapshot.as_mut() {
             std::sync::Arc::make_mut(s)["error"] = json!(message);
@@ -802,8 +857,24 @@ impl App {
         self.tree.pending = None;
         self.tree.replacing = false;
         if self.tree.session != *self.remote_session_id.as_ref().unwrap_or(&self.session.id) {
+            self.tree.list_state = ListState::Ready;
+            self.tree.open = false;
             self.finish_tree_request(Some("会话已切换"));
             return;
+        }
+        if self.tree.list_state == ListState::Loading {
+            if let Some(error) = data["error"]
+                .as_str()
+                .or_else(|| data["tree"]["error"].as_str())
+            {
+                self.tree_error(error.into());
+                return;
+            }
+            if !data["tree"].is_object() {
+                self.tree_error("未收到会话树数据".into());
+                return;
+            }
+            self.tree.list_state = ListState::Ready;
         }
         if data["detail"].is_object() {
             let mut page = data["detail"].clone();
@@ -832,7 +903,11 @@ impl App {
             if self.tree.open {
                 match serde_json::from_value(data["tree"].clone()) {
                     Ok(s) => self.tree.load(s, self.tree_number.take()),
-                    Err(e) => self.tree_error(e.to_string()),
+                    Err(e) => {
+                        self.tree.list_state = ListState::Failed;
+                        self.tree_error(e.to_string());
+                        return;
+                    }
                 }
             }
         }
@@ -884,8 +959,9 @@ impl Tree {
             return;
         }
         let a = f.area();
-        let split =
-            a.width >= 108 && a.height >= 14 && matches!(t.mode, Mode::Search | Mode::Browse);
+        let split = a.width >= 108
+            && a.height >= 14
+            && matches!(t.mode, Mode::Search | Mode::Browse | Mode::Preview);
         let w = a.width.min(if split { 152 } else { 100 });
         let h = a.height.min(36);
         let area = Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
@@ -895,6 +971,32 @@ impl Tree {
         let card = Style::default().bg(theme::selection_bg_color());
         let active = card.patch(bold);
         let dim = Style::default().fg(theme::dim_color());
+        if t.list_state != ListState::Ready {
+            let loading = t.list_state == ListState::Loading;
+            let hint = if loading {
+                "Esc 关闭"
+            } else {
+                "r 重试    Esc 关闭"
+            };
+            let panel = Rect::new(area.x + 1, area.y, w.saturating_sub(2), h);
+            f.render_widget(Clear, area);
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::styled("会话树", bold),
+                    Line::styled("─".repeat(panel.width as usize), dim),
+                    Line::styled(t.notice.as_str(), if loading { accent } else { danger }),
+                ])
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+                panel,
+            );
+            if h > 3 {
+                f.render_widget(
+                    Line::styled(hint, dim),
+                    Rect::new(panel.x, panel.bottom() - 1, panel.width, 1),
+                );
+            }
+            return;
+        }
         let list_width = if split { w * 3 / 5 } else { w };
         let width = list_width.saturating_sub(2) as usize;
         let mut header = vec![];
@@ -988,46 +1090,40 @@ impl Tree {
             } else {
                 "↵ 从此处继续    o 跳到聊天"
             };
-            if h >= 8 && (t.mode == Mode::Preview || (t.mode == Mode::Browse && t.detail_open)) {
-                let preview = t.mode == Mode::Preview;
-                let limit = if preview {
-                    (h as usize).saturating_sub(header.len() + 3).max(1)
-                } else {
-                    2
-                };
-                let mut row = String::new();
-                let mut width = 0;
-                let body = if preview {
-                    t.page["text"].as_str().unwrap_or(&r.entry.text).to_owned()
-                } else {
-                    plain(&r.entry.text)
-                };
-                for c in body.chars().filter(|&c| c != '\r') {
-                    let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                    if c == '\n' || width + cells > list_width.saturating_sub(8) as usize {
-                        if !preview && detail.len() + 1 == limit {
-                            row.push('…');
-                            break;
-                        }
-                        detail.push(Line::from(format!("  │ {row}")).style(card));
-                        row.clear();
-                        width = 0;
-                        if c == '\n' {
-                            continue;
-                        }
-                    }
-                    width += cells;
-                    row.push(c);
-                }
-                if !row.is_empty() {
-                    detail.push(Line::from(format!("  │ {row}")).style(card));
-                }
+            let preview = t.mode == Mode::Preview && !split;
+            if h >= 8
+                && (preview || (matches!(t.mode, Mode::Browse | Mode::Preview) && t.detail_open))
+            {
                 if preview {
-                    let max = detail.len().saturating_sub(limit);
-                    t.max_scroll.set(max);
-                    detail.drain(..t.scroll.min(max));
-                    detail.truncate(limit);
+                    let limit = (h as usize).saturating_sub(header.len() + 3).max(1);
+                    for row in t.full_page(&r.entry, list_width.saturating_sub(8) as usize, limit) {
+                        detail.push(Line::from(format!("  │ {row}")).style(card));
+                    }
                 } else {
+                    let limit = 2;
+                    let mut row = String::new();
+                    let mut width = 0;
+                    let body = plain(&r.entry.text);
+                    for c in body.chars().filter(|&c| c != '\r') {
+                        let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                        if c == '\n' || width + cells > list_width.saturating_sub(8) as usize {
+                            if detail.len() + 1 == limit {
+                                row.push('…');
+                                break;
+                            }
+                            detail.push(Line::from(format!("  │ {row}")).style(card));
+                            row.clear();
+                            width = 0;
+                            if c == '\n' {
+                                continue;
+                            }
+                        }
+                        width += cells;
+                        row.push(c);
+                    }
+                    if !row.is_empty() {
+                        detail.push(Line::from(format!("  │ {row}")).style(card));
+                    }
                     if r.entry.kind() == "user" && !branch {
                         detail.push(Line::styled(
                             "  │ 回溯后，这条消息会回填到输入框。",
@@ -1091,7 +1187,8 @@ impl Tree {
                 _ => {}
             }
         }
-        if !t.notice.is_empty() {
+        let reading = split && t.mode == Mode::Preview;
+        if !t.notice.is_empty() && !reading {
             footer.push(Line::styled(t.notice.clone(), danger));
         }
         footer.push(Line::from(match t.mode {
@@ -1274,7 +1371,10 @@ impl Tree {
                 "当前分支"
             };
             let mut preview = vec![
-                Line::styled(format!("只读预览 · {title}"), bold),
+                Line::styled(
+                    format!("{} · {title}", if reading { "全文" } else { "只读预览" }),
+                    bold,
+                ),
                 Line::styled("─".repeat(pane.width as usize), dim),
                 Line::styled(entry.label().to_owned(), accent),
             ];
@@ -1282,15 +1382,35 @@ impl Tree {
                 preview.push(Line::from(intent.as_str()));
             }
             preview.resize(header_height as usize, Line::default());
-            preview.extend(entry.text.lines().take(h as usize).map(Line::from));
             f.render_widget(
-                Paragraph::new(preview).wrap(ratatui::widgets::Wrap { trim: false }),
+                Paragraph::new(preview),
                 Rect {
-                    height: h - 1,
+                    height: header_height,
                     ..pane
                 },
             );
-            let hint = if t.mode == Mode::Search {
+            let body = Rect::new(x, pane.y + header_height, pane.width, h - header_height - 1);
+            if reading {
+                let lines: Vec<_> = t
+                    .full_page(entry, body.width as usize, body.height as usize)
+                    .into_iter()
+                    .map(Line::from)
+                    .collect();
+                f.render_widget(Paragraph::new(lines), body);
+            } else {
+                f.render_widget(
+                    Paragraph::new(entry.text.as_str())
+                        .wrap(ratatui::widgets::Wrap { trim: false }),
+                    body,
+                );
+            }
+            let hint = if reading {
+                if t.notice.is_empty() {
+                    "Esc 返回只读预览"
+                } else {
+                    &t.notice
+                }
+            } else if t.mode == Mode::Search {
                 if t.query.is_empty() {
                     "输入关键词预览匹配项"
                 } else {
