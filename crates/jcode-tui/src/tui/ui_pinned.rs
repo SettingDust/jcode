@@ -1,7 +1,7 @@
 use super::*;
 mod ui_pinned_table;
 #[path = "ui_pinned/timeline.rs"]
-mod timeline;
+pub(crate) mod timeline;
 use ui_pinned_table::is_rendered_table_line;
 
 #[path = "ui_pinned_layout.rs"]

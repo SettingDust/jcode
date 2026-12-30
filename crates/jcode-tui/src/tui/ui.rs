@@ -99,6 +99,7 @@ mod overlays;
 pub(crate) mod panel_image_preview;
 #[path = "ui_pinned.rs"]
 mod pinned_ui;
+pub(crate) use pinned_ui::timeline as timeline_rows;
 #[path = "ui_prepare.rs"]
 pub(crate) mod prepare;
 #[path = "ui_smoothness.rs"]

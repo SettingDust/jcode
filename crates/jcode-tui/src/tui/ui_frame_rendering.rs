@@ -67,6 +67,7 @@ impl BodyCacheState {
 
 pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
     if !secondary_render_active() {
+        timeline_rows::clear_timeline_hits();
         record_idle_animation_area(None);
     }
     if let Some(frozen) = app.hibernation_frame()

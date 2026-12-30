@@ -4,20 +4,111 @@ use jcode_tui_render::truncate_line_with_ellipsis_to_width as fit;
 // A live agent repaints frequently even when the sidebar is unchanged.
 // Keep a single layout per render thread and invalidate on resize or content change.
 type Layout = (Vec<Line<'static>>, usize);
-thread_local! {
-    static LAST_LAYOUT: std::cell::RefCell<Option<(usize,String,std::rc::Rc<Layout>)>> = const { std::cell::RefCell::new(None) };
+struct TimelineLayout {
+    rows: Layout,
+    owners: Vec<Option<usize>>,
 }
-fn layout(content: &str, width: usize) -> std::rc::Rc<Layout> {
+thread_local! {
+    static LAST_LAYOUT: std::cell::RefCell<Option<(usize,String,[Color;3],std::rc::Rc<TimelineLayout>)>> = const { std::cell::RefCell::new(None) };
+    static HITS: std::cell::RefCell<Option<(Rect, Vec<Option<usize>>)>> = const { std::cell::RefCell::new(None) };
+    static HOVER: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
+}
+pub(crate) fn clear_timeline_hits() {
+    if super::super::secondary_render_active() {
+        return;
+    }
+    HITS.with(|hits| {
+        // A frame without a timeline (closed or switched pane) ends hover.
+        if hits.take().is_none() {
+            HOVER.with(|hover| hover.set(None));
+        }
+    });
+}
+pub(crate) fn timeline_node_at(x: u16, y: u16) -> Option<usize> {
+    HITS.with(|hits| {
+        let hits = hits.borrow();
+        let (area, owners) = hits.as_ref()?;
+        owner_at(*area, owners, x, y)
+    })
+}
+fn owner_at(area: Rect, owners: &[Option<usize>], x: u16, y: u16) -> Option<usize> {
+    if !area.contains((x, y).into()) {
+        return None;
+    }
+    *owners.get(usize::from(y - area.y))?
+}
+pub(crate) fn set_timeline_hover(point: Option<(u16, u16)>) -> bool {
+    // Preserve the physical pointer location across scroll and reflow. Redraw only
+    // when it crosses a work boundary, not for each cell of a wrapped title.
+    let hit = |(x, y)| timeline_node_at(x, y);
+    let next = point.and_then(hit);
+    HOVER.with(|hover| {
+        let old = hover.replace(point.filter(|_| next.is_some()));
+        old.and_then(hit) != next
+    })
+}
+fn rail_style(selected: bool) -> Style {
+    if selected {
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(ratatui::style::Modifier::BOLD)
+    } else {
+        Style::default().fg(dim_color())
+    }
+}
+fn publish_work_rows(body: Rect, visible: &mut [Line<'static>], owners: Vec<Option<usize>>) {
+    if super::super::secondary_render_active() {
+        return;
+    }
+    let index = HOVER.with(|hover| {
+        let (x, y) = hover.get()?;
+        let owner = owner_at(body, &owners, x, y);
+        if owner.is_none() {
+            hover.set(None);
+        }
+        owner
+    });
+    if let Some(index) = index {
+        for (line, owner) in visible.iter_mut().zip(&owners) {
+            if *owner != Some(index) {
+                continue;
+            }
+            let mut spans = line.spans.iter_mut();
+            if let Some(edge) = spans.next()
+                && !edge
+                    .style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+            {
+                edge.style = edge.style.fg(header_icon_color());
+                if edge.content.starts_with('○')
+                    && let Some(stamp) = spans.next()
+                {
+                    stamp.style = stamp.style.fg(header_icon_color());
+                }
+            }
+        }
+    }
+    HITS.with(|hits| {
+        hits.replace(Some((body, owners)));
+    });
+}
+fn layout(content: &str, width: usize) -> std::rc::Rc<TimelineLayout> {
+    let palette = [accent_color(), dim_color(), tool_color()];
     LAST_LAYOUT.with(|cache| {
-        if let Some((w, text, previous)) = cache.borrow().as_ref()
+        if let Some((w, text, colors, previous)) = cache.borrow().as_ref()
+            && *colors == palette
             && *w == width
             && text == content
         {
             return previous.clone();
         }
-        let next = std::rc::Rc::new(rows(content, width));
+        let mut owners = Vec::new();
+        let rows = rows_with_owners(content, width, &mut owners);
+        owners.resize(rows.0.len(), None);
+        let next = std::rc::Rc::new(TimelineLayout { rows, owners });
         if content.len() <= 128 * 1024 {
-            cache.replace(Some((width, content.to_owned(), next.clone())));
+            cache.replace(Some((width, content.to_owned(), palette, next.clone())));
         }
         next
     })
@@ -268,7 +359,11 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
     }
     (lines, anchor)
 }
-fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
+#[cfg(test)]
+fn rows(content: &str, width: usize) -> Layout {
+    rows_with_owners(content, width, &mut Vec::new())
+}
+fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>) -> Layout {
     if content.contains("─ 关键进展\tV 原始记录") {
         return delivery_rows(content, width);
     }
@@ -279,7 +374,15 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
     let mut summary = false;
     let mut lead = false;
     let delivery = content.contains("时间线 · 已交付");
+    let mut owner = None;
+    let mut work = false;
     for row in content.lines().filter(|row| !row.is_empty()) {
+        // Close the previous source row after all wrapping and truncation.
+        owners.resize(result.len(), owner);
+        if !row.starts_with(['▹', '▿', '▪', '↵']) {
+            owner = None;
+            work = false;
+        }
         if matches!(
             row,
             "─ NOW" | "┊ NEXT" | "◆ Agents" | "◆ Completed" | "◆ Recent activity"
@@ -322,7 +425,6 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                 let style = if name == level {
                     Style::default()
                         .fg(accent_color())
-                        .bg(rgb(42, 48, 70))
                         .add_modifier(ratatui::style::Modifier::UNDERLINED)
                 } else {
                     Style::default().fg(dim_color())
@@ -333,18 +435,13 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             continue;
         }
         if let Some(text) = row.strip_prefix("▿ ") {
-            let style = Style::default().fg(if text.ends_with('？') {
-                rgb(246, 218, 154)
-            } else {
-                dim_color()
-            });
+            let style = Style::default().fg(dim_color());
             for part in markdown::wrap_line(
                 Line::styled(text.to_owned(), style),
                 width.saturating_sub(9).max(1),
             ) {
-                let mut item = Line::from("│        ");
+                let mut item = Line::from(Span::styled("│        ", rail_style(highlighted)));
                 item.spans.extend(part.spans);
-                item.style = item.style.bg(rgb(41, 45, 66));
                 result.push(fit(&item, width));
             }
             continue;
@@ -403,12 +500,16 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
             }
             let mut item = if matches!(left, "▶" | "▷") {
                 highlighted = left == "▶";
-                let mut fields = right.splitn(3, '\t');
+                let mut fields = right.splitn(4, '\t');
                 let time = fields.next().unwrap_or_default();
                 summary = time == "摘要";
                 lead = summary;
                 let title = fields.next().unwrap_or_default();
                 let label = fields.next().unwrap_or_default();
+                work = !summary;
+                if work {
+                    owner = fields.next().and_then(|index| index.parse().ok());
+                }
                 if highlighted {
                     anchor = Some(result.len());
                 }
@@ -423,22 +524,28 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     Line::from(vec![
                         Span::styled(
                             format!("{stamp}  "),
-                            Style::default().fg(if summary {
-                                rgb(203, 158, 249)
+                            if summary {
+                                Style::default().fg(rgb(203, 158, 249))
                             } else {
-                                dim_color()
-                            }),
+                                rail_style(highlighted)
+                            },
                         ),
                         Span::styled(
                             title.to_owned(),
-                            Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+                            if work && highlighted {
+                                rail_style(true)
+                            } else if summary {
+                                Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+                            } else {
+                                Style::default()
+                            },
                         ),
                     ]),
                     label,
                     if label.starts_with(|c: char| c.is_ascii_digit()) {
                         accent_color()
                     } else {
-                        rgb(122, 207, 193)
+                        tool_color()
                     },
                     width.saturating_sub(2),
                 )
@@ -474,6 +581,17 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
                     width.saturating_sub(2),
                 )
             };
+            if work {
+                let symbol = if matches!(left, "▶" | "▷") {
+                    if highlighted { "● " } else { "○ " }
+                } else {
+                    "│ "
+                };
+                item.spans
+                    .insert(0, Span::styled(symbol, rail_style(highlighted)));
+                result.push(fit(&item, width));
+                continue;
+            }
             let edge = if highlighted || summary { "│ " } else { "  " };
             item.spans.insert(
                 0,
@@ -636,6 +754,7 @@ fn rows(content: &str, width: usize) -> (Vec<Line<'static>>, usize) {
         }
         result.extend(wrapped);
     }
+    owners.resize(result.len(), owner);
     let anchor = anchor.unwrap_or(result.len());
     (result, anchor)
 }
@@ -923,8 +1042,11 @@ fn draw_body(
     view: Option<crate::tui::TimelineView>,
 ) {
     use crate::tui::TimelineView;
+    if view != Some(TimelineView::Live) && !super::super::secondary_render_active() {
+        set_timeline_hover(None);
+    }
     let layout = layout(content, body.width as usize);
-    let (lines, anchor) = layout.as_ref();
+    let (lines, anchor) = &layout.rows;
     let h = body.height as usize;
     let max = lines.len().saturating_sub(h);
     let start = if follow {
@@ -944,6 +1066,7 @@ fn draw_body(
     super::super::set_last_diff_pane_effective_scroll(start);
     record_side_pane_snapshot(lines, start, end, body);
     let mut visible = lines[start..end].to_vec();
+    let mut sticky = false;
     if view == Some(TimelineView::Live)
         && follow
         && h >= 8
@@ -954,6 +1077,14 @@ fn draw_body(
             .find(|line| line.spans.iter().any(|s| s.content.contains(" Todo")))
     {
         visible[0] = todo.clone();
+        sticky = true;
+    }
+    if view == Some(TimelineView::Live) {
+        let mut owners = layout.owners[start..end].to_vec();
+        if sticky {
+            owners[0] = None;
+        }
+        publish_work_rows(body, &mut visible, owners);
     }
     apply_side_selection_highlight(app, &mut visible, start);
     frame.render_widget(Paragraph::new(visible), body);
@@ -1007,6 +1138,52 @@ mod layout_tests {
         assert!(plain.contains(lead) && plain.contains(next), "{text}");
     }
     #[test]
+    fn live_hits_follow_wrapped_rows_and_viewport() {
+        let content = "时间线\t概览\n▶\t09:12\t选中\t\t12\n▿ 这一行展开后的内容应当跨越多个物理行并保留所属节点\n↵ Esc 收起\tQ 引用\n▷\t08:00\t其他\t\t13\n▹ 说明\nR 摘要  Q 引用";
+        let layout = layout(content, 22);
+        let (lines, anchor) = &layout.rows;
+        assert_eq!(*anchor, 1);
+        assert_eq!(layout.owners[0], None);
+        let next = lines.len() - 2;
+        assert!(next > 4);
+        assert!(lines[*anchor].to_string().starts_with('●'));
+        assert!(lines[next].to_string().starts_with('○'));
+        for i in *anchor + 1..next {
+            assert!(lines[i].to_string().starts_with('│'));
+            assert_eq!(lines[i].spans[0].style.fg, Some(accent_color()));
+            assert_eq!(layout.owners[i], Some(12));
+        }
+        let mut visible = lines[next - 1..].to_vec();
+        set_timeline_hover(None);
+        publish_work_rows(
+            Rect::new(10, 5, 22, 4),
+            &mut visible,
+            layout.owners[next - 1..].to_vec(),
+        );
+        assert!(set_timeline_hover(Some((31, 6))));
+        assert!(!set_timeline_hover(Some((10, 7))));
+        publish_work_rows(
+            Rect::new(10, 5, 22, 4),
+            &mut visible,
+            layout.owners[next - 1..].to_vec(),
+        );
+        assert_eq!(timeline_node_at(9, 5), None);
+        assert_eq!(timeline_node_at(10, 4), None);
+        assert_eq!(timeline_node_at(10, 5), Some(12));
+        assert_eq!(timeline_node_at(31, 6), Some(13));
+        assert_eq!(timeline_node_at(10, 7), Some(13));
+        assert_eq!(timeline_node_at(32, 7), None);
+        assert_eq!(timeline_node_at(10, 8), None);
+        assert_eq!(visible[0].spans[0].style.fg, Some(accent_color()));
+        assert_eq!(visible[1].spans[0].style.fg, Some(header_icon_color()));
+        assert_eq!(visible[2].spans[0].style.fg, Some(header_icon_color()));
+        assert_eq!(lines[next].spans[0].style.fg, Some(dim_color()));
+        clear_timeline_hits();
+        assert_eq!(timeline_node_at(10, 5), None);
+        clear_timeline_hits();
+        assert_eq!(HOVER.with(|hover| hover.get()), None);
+    }
+    #[test]
     fn live_selection_and_outcome_at_42_columns() {
         let content = "◆ Todo  2/2\tP 全部任务\n· 01 测试\t完成\n时间线\t标准\n▶\t04:30\t超长集成检查的中文名称与完整工作记录未通过\t19 21\n▹ 仍需复查\n↵ 展开\tQ 引用\n▷\t\t其他工作\t构建";
         let (lines, anchor) = rows(content, 42);
@@ -1020,7 +1197,7 @@ mod layout_tests {
         );
         assert!(lines[anchor + 2].to_string().contains("Q 引用"));
         assert_eq!(lines[anchor].style.bg, lines[anchor + 2].style.bg);
-        assert_ne!(lines[anchor].style.bg, lines[anchor + 3].style.bg);
+        assert!(lines[anchor..].iter().all(|line| line.style.bg.is_none()));
     }
     #[test]
     fn projected_plan_at_42_columns() {

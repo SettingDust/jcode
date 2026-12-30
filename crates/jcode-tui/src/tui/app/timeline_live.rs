@@ -199,6 +199,24 @@ mod tests {
         b
     }
     #[test]
+    fn pointer_selection_preserves_open_only_on_same_node() {
+        let mut b = sample();
+        b.level = Level::Standard;
+        b.reproject();
+        assert!(b.select_index(1));
+        assert_eq!(b.selected().unwrap().title, "result");
+        b.open = true;
+        assert!(b.select_index(1));
+        assert!(b.open);
+        assert!(!b.select_index(9));
+        assert_eq!(b.cursor, 1);
+        assert!(b.select_index(2));
+        assert!(!b.open);
+        b.source = true;
+        assert!(!b.select_index(0));
+        assert_eq!(b.cursor, 2);
+    }
+    #[test]
     fn work_keeps_original_goal() {
         let mut b = sample();
         b.feed.objectives.push(crate::timeline_feed::Objective {
@@ -958,6 +976,23 @@ impl Browser {
         };
         rows.into_iter()
     }
+    pub(super) fn select_index(&mut self, index: usize) -> bool {
+        if self.focus_tasks
+            || self.quote.is_some()
+            || self.source
+            || self.other_task.is_some()
+            || !self.brief.is_empty()
+            || self.nodes().nth(index).is_none()
+        {
+            return false;
+        }
+        if self.cursor != index {
+            self.cursor = index;
+            self.open = false;
+        }
+        self.freeze();
+        true
+    }
     pub(super) fn selected(&self) -> Option<&Node> {
         self.nodes().nth(self.cursor)
     }
@@ -1360,9 +1395,6 @@ impl Browser {
             .take(15)
             .collect();
         for (i, (n, entry)) in visible {
-            if i == 1 && self.task.is_none() && self.brief.is_empty() {
-                s.push_str("─ 较早的工作\n");
-            }
             let labels = entry.map_or("", |e| e.labels.as_str());
             if !self.brief.is_empty() && self.review_id.as_ref() == Some(&n.id) {
                 continue;
@@ -1378,10 +1410,15 @@ impl Browser {
 
             let _ = writeln!(
                 s,
-                "{}\t{time}\t{}\t{}",
+                "{}\t{time}\t{}\t{}\t{}",
                 if active { "▶" } else { "▷" },
                 line(title),
-                labels.replace('/', " ")
+                labels.replace('/', " "),
+                if self.brief.is_empty() && !self.focus_tasks {
+                    i.to_string()
+                } else {
+                    String::new()
+                }
             );
             let expanded = active && self.open;
             let mut seen = vec![title];

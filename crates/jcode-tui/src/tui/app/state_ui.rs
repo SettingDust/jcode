@@ -147,10 +147,12 @@ impl App {
         let scrollbar_changed = self.chat_scrollbar_hovered != hovered;
         self.chat_scrollbar_hovered = hovered;
         let phrase_changed = self.quick_phrases.update_hover(column, row);
+        let timeline_changed =
+            crate::tui::ui::timeline_rows::set_timeline_hover(Some((column, row)));
         let target = crate::tui::ui::tool_fold_target(column, row)
             .map(|(index, group)| (index, group, crate::tui::ui::tool_fold_child(column, row)));
         if self.hovered_tool_fold == target {
-            return phrase_changed || scrollbar_changed;
+            return phrase_changed || scrollbar_changed || timeline_changed;
         }
         self.hovered_tool_fold = target;
         true
@@ -167,6 +169,7 @@ impl App {
             self.chat_scrollbar_grab = None;
             self.chat_scrollbar_hovered = false;
             self.quick_phrases.clear_hover();
+            crate::tui::ui::timeline_rows::set_timeline_hover(None);
             self.hovered_tool_fold = None;
         }
         // Every caller acts on a focus report or an input event.

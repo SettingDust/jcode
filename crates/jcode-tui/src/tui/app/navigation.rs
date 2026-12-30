@@ -1563,6 +1563,20 @@ impl App {
         if self.handle_chat_scrollbar(mouse) {
             return false;
         }
+        if over_diff_pane
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && mouse.modifiers.is_empty()
+            && self.timeline_visible()
+            && self.timeline.view == crate::tui::TimelineView::Live
+            && !self.journal.browsing()
+            && let Some(index) =
+                crate::tui::ui::timeline_rows::timeline_node_at(mouse.column, mouse.row)
+            && self.timeline.browser.select_index(index)
+        {
+            self.set_diff_pane_focus(true);
+            self.feed_key(KeyCode::Enter, false);
+            finish_mouse_event!(false, "timeline_work");
+        }
         let clicked_main_chat = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && !over_diff_pane
             && !over_diagram

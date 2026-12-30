@@ -693,7 +693,7 @@ export function timeline(panel, data, t, cx,close) {
       const main=!brief&&i===0;
       const entry=projectedRows.get(n.id);
       const open=s.foldOverrides?.get(n.id)??(s.expanded===n.id||level==='detail'||main&&(level==='standard'||!!chosen));
-      const hot=s.hovered===n.id;
+      const hot=!s.quoteDraft&&s.hovered===n.id;
       const toggle=cx=>{
         s.selected=n.id;s.expanded=open?null:n.id;
         (s.foldOverrides??=new Map()).set(n.id,!open);
@@ -701,40 +701,36 @@ export function timeline(panel, data, t, cx,close) {
       };
       const block=v_flex().flex_none();
       if(i===(brief?0:1))block.child(label(brief?'其他工作':'较早的工作',muted).pt(24).pb(14).pl(8));
-      const card=v_flex().relative().flex_none().rounded(8).gap(6);
       const down=s.pressed===n.id;
-      if(main)card.bg(down?selectedBg:cardBg).px(15).py(12).child(div().absolute().top(16).left(0).h(36).w(3).bg(accent));
-      else{
-        const wash=div().id('work-wash-'+n.id).absolute().left(0).right(0).top(0).bottom(0)
-          .rounded(8).bg(tint(accent,'19')).opacity(down?1:hot ? .48 : open ? .32:0);
-        card.child(motion(wash,'opacity',down?70:120));
-        card.pl(31).pr(8).pb(16).min_h(84).child(rail(open||hot?accent:i===(brief?0:1)?t.ansi5:muted,i+1<rows.length));
-        if(open)card.child(div().absolute().left(0).top(4).bottom(14).w(2).bg(accent));
-
-      }
-      const meta=row().h(20).child(label(time(n.at),muted).tooltip(day(n.at)+' '+time(n.at)));
+      const lit=open||hot||down;
+      const track=rail(muted,!main&&i+1<rows.length);
+      const glow=(el,key,opacity)=>motion(el.id('work-'+key+'-'+n.id).bg(accent).opacity(lit?opacity:0),'opacity',down?70:120);
+      track.child(glow(div().absolute().left(4).top(0).bottom(0).w(2),'line',down?1:.65));
+      track.child(glow(div().absolute().left(-4).top(2).size(18).rounded(9),'halo',down ? .36:.18));
+      track.child(glow(div().absolute().top(6).size(10).rounded(5),'dot',1));
+      const card=v_flex().relative().flex_none().gap(6).pl(31).pr(8).pb(16).min_h(84).child(track);
+      const meta=row().h(20).child(label(time(n.at),lit?accent:muted).tooltip(day(n.at)+' '+time(n.at)));
       const parts=deliveryParts(!brief&&release?.id===n.id?delivery:null);
       const status=parts.status||n.caption||names[n.status];
       if(!main&&parts.status)meta.child(small(parts.status,t.ansi6));
       if(main&&status)meta.child(one(status,parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:isDone(n)?t.ansi6:attention(n)?t.ansi3:accent).font_semibold().tooltip(status));
-      else meta.child(space());
+      meta.child(space());
       const ids=n.task_ids.filter(id=>local(n)&&number(id));
       if(ids.length&&ids.length<=3){
         for(const id of ids)meta.child(button('tag-'+n.id+'-'+id,number(id),()=>focus(id)).py(0).px(0));
       }else if(badge(n))meta.child(small(badge(n)).max_w(80).truncate().tooltip(badge(n)));
       const quote=(visible=true)=>quoteIcon(n.id,cx=>openNode(n.id,cx,false,true),visible);
-      if(!main&&!open)meta.child(quote(hot));
-      if(main)meta.child(small(open?'⌃':'⌄',accent));
+      if(!open)meta.child(quote(hot));
+      const arrow=label(open?'⌃':'›',lit?accent:muted).id('work-arrow-'+n.id).relative().left(down?3:hot&&!open?2:0);
+      motion(arrow,'left',down?70:120);
       const title=entry.headline??(entry.rank==null?checkTitle(n,n.title):n.title);
       const summary=entry.summary||detailOf(n);
       const body=v_flex().flex_none().gap(4).child(meta);
       body.child(row().child(label(title,urgent.has(n.id)?t.ansi3:t.foreground).text_size(main?16:14).font_semibold().flex_1().min_w(0))
-        .when(!main,e=>e.child(label(open?'⌃':'›',muted))));
+        .child(arrow));
       if(parts.scope)body.child(label(parts.scope,t.ansi6));
       if(summary&&summary!==title)body.child(label(summary,muted).text_size(12));
-      card.child(click(body,n.id,toggle,false));
-      if(main&&!open)card.child(row().h(28).child(button('expand-'+n.id,n.history?.length?'查看前后变化  ↓':'查看详情  ↓',toggle).px(0))
-        .child(space()).child(quote(hot)));
+      card.child(motion(click(body,n.id,toggle,false).opacity(down ? .72:1),'opacity',down?70:120));
       if(open){
         const start=s.reveal?.key===n.id;
         const proof=v_flex().id('proof-body-'+n.id).relative().flex_none().gap(8).pt(5).top(start?8:0).opacity(start ? .2:1);
