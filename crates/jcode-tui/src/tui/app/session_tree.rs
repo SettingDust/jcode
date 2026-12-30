@@ -189,6 +189,7 @@ pub(super) struct Tree {
     expanded: HashSet<String>,
     filter: usize,
     query: String,
+    search_origin: Option<(usize, usize, bool)>,
     mode: Mode,
     notice: String,
     escape: Option<Instant>,
@@ -316,6 +317,7 @@ impl Tree {
         self.open = false;
     }
     fn locate(&mut self, number: Option<usize>, reveal: bool) {
+        self.search_origin = None;
         self.detail_open = false;
         self.query.clear();
         self.filter = 0;
@@ -413,15 +415,40 @@ impl Tree {
             .unwrap_or(self.rows.len());
         start..end
     }
+    fn leave_search(&mut self) {
+        self.mode = Mode::Browse;
+        self.query.clear();
+        if let Some((filter, selected, detail)) = self.search_origin.take() {
+            self.filter = filter;
+            self.selected = selected;
+            self.detail_open = detail;
+        }
+        self.rebuild();
+    }
     fn key(&mut self, key: Key) -> Option<Value> {
         self.notice.clear();
         if self.mode == Mode::Search {
             match key {
                 Key::Esc => {
-                    self.query.clear();
-                    self.mode = Mode::Browse
+                    self.leave_search();
+                    return None;
                 }
-                Key::Enter => self.mode = Mode::Browse,
+                Key::Enter => {
+                    if self.query.is_empty() {
+                        self.leave_search();
+                    } else if !self.visible.is_empty() {
+                        self.mode = Mode::Browse;
+                    }
+                    return None;
+                }
+                Key::Up | Key::Down => {
+                    self.selected = if key == Key::Up {
+                        self.selected.saturating_sub(1)
+                    } else {
+                        (self.selected + 1).min(self.visible.len().saturating_sub(1))
+                    };
+                    return None;
+                }
                 Key::Char(c) => self.query.push(c),
                 Key::Backspace => {
                     self.query.pop();
@@ -436,14 +463,17 @@ impl Tree {
             if self.mode != Mode::Browse {
                 self.mode = Mode::Browse;
             } else if !self.query.is_empty() {
-                self.query.clear();
-                self.rebuild();
+                self.leave_search();
             } else {
                 self.finish_jump();
             }
             return None;
         }
         if self.mode == Mode::Browse {
+            if key == Key::Char('/') {
+                self.search_origin
+                    .get_or_insert((self.filter, self.selected, self.detail_open));
+            }
             if matches!(
                 key,
                 Key::Up | Key::Down | Key::Home | Key::End | Key::Char('j' | 'k' | 'n' | 'f' | '/')
@@ -455,6 +485,7 @@ impl Tree {
                     self.filter = 0;
                     self.query.clear();
                     self.mode = Mode::Search;
+                    self.selected = 0;
                     self.rebuild()
                 }
                 Key::Char('f') => {
@@ -853,7 +884,9 @@ impl Tree {
             return;
         }
         let a = f.area();
-        let w = a.width.min(100);
+        let split =
+            a.width >= 108 && a.height >= 14 && matches!(t.mode, Mode::Search | Mode::Browse);
+        let w = a.width.min(if split { 152 } else { 100 });
         let h = a.height.min(36);
         let area = Rect::new(a.x + (a.width - w) / 2, a.y + (a.height - h) / 2, w, h);
         let accent = Style::default().fg(theme::accent_color());
@@ -862,7 +895,8 @@ impl Tree {
         let card = Style::default().bg(theme::selection_bg_color());
         let active = card.patch(bold);
         let dim = Style::default().fg(theme::dim_color());
-        let width = w.saturating_sub(2) as usize;
+        let list_width = if split { w * 3 / 5 } else { w };
+        let width = list_width.saturating_sub(2) as usize;
         let mut header = vec![];
         if h >= 10 {
             let title = session_title
@@ -908,12 +942,29 @@ impl Tree {
             ));
             header.push(Line::styled("─".repeat(width), dim));
             if h >= 12 && (t.mode == Mode::Search || !t.query.is_empty()) {
+                use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+                let counter = if total == 0 {
+                    "0 / 0".to_owned()
+                } else {
+                    format!("{} / {} ↑↓ ", t.selected + 1, total)
+                };
+                let cursor = if t.mode == Mode::Search { "▏" } else { "" };
+                let mut room = width.saturating_sub(counter.width() + cursor.width() + 5);
+                let mut start = t.query.len();
+                for (offset, ch) in t.query.char_indices().rev() {
+                    let Some(rest) = room.checked_sub(ch.width().unwrap_or(0)) else {
+                        break;
+                    };
+                    room = rest;
+                    start = offset;
+                }
+                let prefix = if start == 0 { " / " } else { " / …" };
                 header.push(
                     aligned(
                         Line::default(),
-                        &format!(" / {}", t.query),
+                        &format!("{prefix}{}{cursor}", &t.query[start..]),
                         accent,
-                        &format!("{} / {} ↑↓ ", (t.selected + 1).min(total), total),
+                        &counter,
                         dim,
                         width,
                     )
@@ -921,6 +972,7 @@ impl Tree {
                 );
             }
         }
+        let header_height = header.len() as u16;
         let mut footer = vec![];
         let mut detail = vec![];
         let mut range = 0..0;
@@ -952,7 +1004,7 @@ impl Tree {
                 };
                 for c in body.chars().filter(|&c| c != '\r') {
                     let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                    if c == '\n' || width + cells > w.saturating_sub(8) as usize {
+                    if c == '\n' || width + cells > list_width.saturating_sub(8) as usize {
                         if !preview && detail.len() + 1 == limit {
                             row.push('…');
                             break;
@@ -983,7 +1035,7 @@ impl Tree {
                         ));
                     }
                     detail.push(Line::styled(
-                        format!("  │ {}", "─".repeat(w.saturating_sub(6) as usize)),
+                        format!("  │ {}", "─".repeat(list_width.saturating_sub(6) as usize)),
                         card.patch(dim),
                     ));
                     detail.push(Line::styled(format!("  │ {hint}   v 全文"), active));
@@ -1043,7 +1095,8 @@ impl Tree {
             footer.push(Line::styled(t.notice.clone(), danger));
         }
         footer.push(Line::from(match t.mode {
-            Mode::Browse if w < 67 => "↑↓选 空格正文 t工具 o跳转 ↵操作 g当前".into(),
+            Mode::Browse if !t.query.is_empty() => "↑↓选 v全文 ↵操作 Esc 返回搜索前".into(),
+            Mode::Browse if list_width < 67 => "↑↓选 空格正文 t工具 o跳转 ↵操作 g当前".into(),
             Mode::Browse => "↑↓选 空格正文 t工具 o跳转 ↵操作 ←→分支 /搜索 g当前 Esc".into(),
             Mode::Preview => format!(
                 "↑↓滚动 {}{} Esc 返回",
@@ -1058,7 +1111,10 @@ impl Tree {
                     ""
                 }
             ),
-            Mode::Search => format!("/ {}▏  Enter 定位  Esc 清除", t.query),
+            Mode::Search if h >= 12 && t.visible.is_empty() => "退格修改  Esc 返回搜索前".into(),
+            Mode::Search if h >= 12 && t.query.is_empty() => "输入关键词  Esc 返回搜索前".into(),
+            Mode::Search if h >= 12 => "↑↓选  Enter 定位  Esc 返回搜索前".into(),
+            Mode::Search => format!("/ {}▏  Esc 返回", t.query),
             Mode::Choices(_) => "↑↓ 选择  Enter 确认  Esc 返回 · 工作区文件保持原样".into(),
             Mode::Confirm(_) => "←→ 选择  Enter 确认  Esc 取消".into(),
         }));
@@ -1198,17 +1254,65 @@ impl Tree {
             }
         }
         if t.visible.is_empty() && room > 0 {
-            lines.push(Line::from("暂无事件"));
+            lines.push(Line::from(if t.query.is_empty() {
+                "暂无事件"
+            } else {
+                "没有匹配，修改搜索或按 Esc 返回"
+            }));
         }
         lines.resize((h as usize).saturating_sub(footer.len()), Line::default());
         lines.extend(footer);
         f.render_widget(Clear, area);
+        if split && let Some(&index) = t.visible.get(t.selected) {
+            let row = &t.rows[index];
+            let entry = &row.entry;
+            let x = area.x + list_width + 1;
+            let pane = Rect::new(x, area.y, w - list_width - 2, h);
+            let title = if row.branch.is_some() {
+                "历史分支"
+            } else {
+                "当前分支"
+            };
+            let mut preview = vec![
+                Line::styled(format!("只读预览 · {title}"), bold),
+                Line::styled("─".repeat(pane.width as usize), dim),
+                Line::styled(entry.label().to_owned(), accent),
+            ];
+            if let Some(intent) = &entry.intent {
+                preview.push(Line::from(intent.as_str()));
+            }
+            preview.resize(header_height as usize, Line::default());
+            preview.extend(entry.text.lines().take(h as usize).map(Line::from));
+            f.render_widget(
+                Paragraph::new(preview).wrap(ratatui::widgets::Wrap { trim: false }),
+                Rect {
+                    height: h - 1,
+                    ..pane
+                },
+            );
+            let hint = if t.mode == Mode::Search {
+                if t.query.is_empty() {
+                    "输入关键词预览匹配项"
+                } else {
+                    "Enter 定位后可查看全文"
+                }
+            } else {
+                "v 查看全文    ↵ 操作"
+            };
+            f.render_widget(
+                Line::styled(hint, dim),
+                Rect::new(x, area.bottom() - 1, pane.width, 1),
+            );
+        }
         f.render_widget(
             Paragraph::new(lines),
             Rect::new(area.x.saturating_add(1), area.y, width as u16, h),
         );
     }
 }
+
+#[cfg(test)]
+mod interaction_tests;
 
 #[cfg(test)]
 mod tree_key_tests {
@@ -1545,7 +1649,7 @@ mod tree_key_tests {
         })).unwrap()
     }
 
-    fn opened() -> Tree {
+    pub(super) fn opened() -> Tree {
         let mut tree = Tree {
             open: true,
             session: "s".into(),
