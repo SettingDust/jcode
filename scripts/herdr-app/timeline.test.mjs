@@ -5,12 +5,14 @@ import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
 function fixture(){
-  const tips=new Map(), timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
+  const hovered=new Set(),tooltips=[],tips=new Map(), timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
   function element(){
     let id,text;
     const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
       if(name==='id')id=a;
+      if(name==='hover')hovered.add(id);
+      if(name==='tooltip')tooltips.push(a);
       if(name==='tooltip'&&id)tips.set(id,a);
       if(id==='timeline-tasks'&&(name==='h'||name==='track_scroll'))callsForTasks.push([name,a]);
       if(name==='transition'){assert.ok(['opacity','width','height','left','top'].includes(a),a);motions.push([id,a,b.duration]);}
@@ -35,10 +37,10 @@ function fixture(){
     nodes:['old','other','linked'].map((id,i)=>({id,at:123,title:id,task_ids:i===2?['a']:[],objective_id:i?'g':'old'})),
     thread:{id:'other',comments:[{role:'user',text:'其他讨论'}]},reports:[{id:'legacy',minutes:60,start:1,end:3601,text:'小时报告'}]};
   const cx={timer:{after(ms,fn){timers.push(()=>fn(cx));}},notify(){},stop_propagation(){},spawn(fn){jobs.push(fn(cx));}};
-  function render(){truncated.clear();motions.length=0;texts.length=0;tips.clear();buttons.clear();prepareTimeline(panel.selection,feed,cx);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
+  function render(){hovered.clear();tooltips.length=0;truncated.clear();motions.length=0;texts.length=0;tips.clear();buttons.clear();prepareTimeline(panel.selection,feed,cx);rendering=true;timeline(panel,{timeline:feed,context:{session:'s'}},{},cx);rendering=false;}
   render();
   return {
-    hasButton:name=>buttons.has('timeline-'+name),
+    hovered,tooltips,hasButton:name=>buttons.has('timeline-'+name),
     hasSource:(report,id,title)=>tips.get(`timeline-summary-source-${report}-${id}`)===title,
     panel,truncated,timers,texts,motions,calls,callsForTasks,feed,state:panel.selection,leave:()=>terminal='t2',render,async click(name){const fn=buttons.get('timeline-'+name);assert.ok(fn,name);fn(null,cx);await Promise.all(jobs);render();}};
 }
@@ -878,4 +880,16 @@ test('return compares only the same work before departure and locates it',async(
   feed.nodes[2]={...feed.nodes[2],seq:5,at:140,title:'现在版本',history:[{at:123,seq:3,title:'离开版本'},{at:135,seq:4,title:'中间版本'}]};render();
   assert.ok(texts.includes('离开版本')&&!texts.includes('中间版本')&&texts.includes('现在版本'));
   await click('changes');assert.equal(state.expanded,'linked');assert.ok(texts.includes('中间版本'));
+});
+
+test('hover leaves work text unadorned and quote opens independently',async()=>{
+  const {feed,state,render,click,hovered,tooltips,motions,texts}=fixture();
+  feed.revision=3;feed.nodes.forEach((n,i)=>n.seq=i+1);
+  feed.projection=feed.nodes.map(({id})=>({id,level:'overview'}));render();
+  const normal=[...texts];state.hovered='other';render();
+  assert.deepEqual(texts,normal);
+  assert.ok(!hovered.has('timeline-other')&&!hovered.has('timeline-quote-other'));
+  assert.ok(!tooltips.includes('other')&&tooltips.includes('引用到主输入栏'));
+  assert.ok(motions.some(([id])=>id==='work-wash-other'));
+  await click('quote-other');assert.ok(state.quoteDraft);assert.notEqual(state.expanded,'other');
 });
