@@ -761,6 +761,13 @@ fn has_original(r: &Report) -> bool {
         })
 }
 
+// Strip paired emphasis before sentence splitting and truncation, never in source text.
+fn summary_text(line: &str) -> std::borrow::Cow<'_, str> {
+    static MARKUP: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\*\*([^*\n]+)\*\*|`([^`\n]+)`").unwrap());
+    MARKUP.replace_all(line, "$1$2")
+}
+
 fn summary_body(out: &mut String, r: &Report) {
     let mut seen = Vec::new();
     for ((_, items), label) in
@@ -770,31 +777,30 @@ fn summary_body(out: &mut String, r: &Report) {
             .zip(["补充", "待确认", "需要你", "下一步"])
     {
         let mut labeled = false;
-        for sentence in items
-            .iter()
-            .flat_map(|s| s.split_inclusive(['。', '！', '？', '\n']))
-        {
-            let text = sentence.trim();
-            let key = text.trim_end_matches(['。', '！', '？', '.']);
-            if key.is_empty() || seen.contains(&key) {
-                continue;
+        for item in items {
+            for sentence in summary_text(item).split_inclusive(['。', '！', '？', '\n']) {
+                let text = sentence.trim();
+                let key = text.trim_end_matches(['。', '！', '？', '.']).to_owned();
+                if key.is_empty() || seen.contains(&key) {
+                    continue;
+                }
+                if !labeled && (!seen.is_empty() || label != "补充") {
+                    let _ = writeln!(out, "◆ {label}");
+                    labeled = true;
+                }
+                prose(out, text);
+                seen.push(key);
             }
-            if !labeled && (!seen.is_empty() || label != "补充") {
-                let _ = writeln!(out, "◆ {label}");
-                labeled = true;
-            }
-            prose(out, text);
-            seen.push(key);
         }
     }
     if seen.is_empty() {
-        prose(out, &r.text);
+        prose(out, &summary_text(&r.text));
     }
 }
 
 fn headline(r: &Report) -> String {
-    let mut sentences = r
-        .text
+    let text = summary_text(&r.text);
+    let mut sentences = text
         .trim()
         .split_inclusive(['。', '！', '？', '\n'])
         .map(str::trim)
@@ -809,8 +815,8 @@ fn headline(r: &Report) -> String {
         .summary
         .progress
         .first()
-        .map(String::as_str)
-        .unwrap_or(legacy);
+        .map(|line| summary_text(line))
+        .unwrap_or_else(|| legacy.into());
     let mut chars = line.chars();
     let mut result: String = chars.by_ref().take(48).collect();
     if chars.next().is_some() {
@@ -1035,6 +1041,13 @@ mod reading_tests {
             headline(&report(15, 0, "目标：构建。尚未部署。")),
             "尚未部署。"
         );
+        let original = "**已完成。** `src/**/*.rs`";
+        let sample = report(15, 0, original);
+        assert_eq!(headline(&sample), "已完成。");
+        let mut display = String::new();
+        summary_body(&mut display, &sample);
+        assert_eq!(display.trim(), "│ 已完成。 src/**/*.rs");
+        assert_eq!(sample.text, original);
         let mut j = Journal {
             reports: vec![
                 report(15, 0, "旧报告"),

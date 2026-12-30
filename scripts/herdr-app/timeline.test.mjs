@@ -14,7 +14,7 @@ function fixture(theme={}){
     const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
       if(name==='id')styles.set(id=a,props);
       if(['bg','opacity','top','bottom','left','size','on_hover','on_mouse_down','on_mouse_up'].includes(name))props[name]=b??a;
-      if(name==='hover')hovered.add(id);
+      if(name==='hover'){hovered.add(id);a({bg:color=>props.hoverBg=color});}
       if(name==='tooltip')tooltips.push(a);
       if(name==='tooltip'&&id)tips.set(id,a);
       if(id==='timeline-tasks'&&(name==='h'||name==='track_scroll'))callsForTasks.push([name,a]);
@@ -899,6 +899,7 @@ test('projected rows highlight the full rail through press and expanded proof',a
   assert.equal(part('dot').opacity,1);
   assert.equal(part('dot').bg,'host-accent');
   assert.equal(part('halo').opacity,.18);
+  assert.equal(part('line').opacity,.35);
   assert.ok(part('halo').size>part('dot').size);
   assert.equal(part('arrow').left,2);
   assert.equal(styles.get('timeline-quote-other').opacity,1);
@@ -930,4 +931,47 @@ test('hover leaves work text unadorned and quote opens independently',async()=>{
   styles.get('arrival-linked').on_hover(true,cx);render();
   for(const part of ['line','halo','dot'])assert.equal(styles.get(`work-${part}-linked`).opacity,0);
   assert.equal(styles.get('timeline-quote-linked').opacity,0);
+});
+
+test('Todo and picker share one selected surface and preserve the full task hint',async()=>{
+  for(const projected of [false,true]){
+    const {feed,styles,tooltips,render,click}=fixture({selected:'selection',hover:'hover'});
+    feed.objectives[0].tasks[0].reason='等待构建';
+    feed.objectives[0].tasks.push({id:'b',title:'测试',status:'pending'});
+    if(projected)feed.projection=feed.nodes.map(({id})=>({id,level:'overview'}));
+    render();await click('all-tasks');await click('taska');
+    assert.ok(tooltips.includes('构建\n等待构建'));
+    const active=styles.get('timeline-taska'),other=styles.get('timeline-taskb');
+    assert.equal(active.bg,'selection');assert.equal(active.hoverBg,undefined);
+    assert.equal(other.bg,undefined);assert.equal(other.hoverBg,'hover');
+  }
+});
+
+test('reselecting a segment preserves reading handles, open source list and drafts',async()=>{
+  const {feed,state,styles,render,click,hasSource,tooltips}=fixture({selected:'selection',hover:'hover'});
+  feed.reports[0].nodeIds=['linked'];render();await click('level-detail');
+  const events=state.events;await click('level-detail');assert.equal(state.events,events);
+  assert.equal(styles.get('timeline-level-detail').bg,'selection');
+  await click('reports');await click('period60');await click('summary-legacy');await click('all-sources');
+  const journal=state.journal;await click('period60');assert.equal(state.journal,journal);
+  for(const key of ['period60','summary-legacy']){
+    const el=styles.get('timeline-'+key);assert.equal(el.bg,'selection');assert.equal(el.hoverBg,undefined);
+  }
+  assert.ok(hasSource('legacy','linked','linked'));assert.ok(!tooltips.includes('引用摘要结论'));
+  await click('summary-source-legacy-linked');const draft=state.drafts.get('linked');
+  await click('back');assert.equal(state.journal,journal);assert.ok(hasSource('legacy','linked','linked'));
+  await click('summary-source-legacy-linked');assert.ok(draft);assert.equal(state.drafts.get('linked'),draft);
+});
+
+test('report display removes paired bold before splitting and clipping without rewriting raw text or quotes',async()=>{
+  const {feed,render,click,texts}=fixture();
+  const headline='**'+ '长'.repeat(50)+'**';
+  const text='原文 **保留**';
+  Object.assign(feed.reports[0],{text,progress:[headline,'**测试通过。**'],next:['**核对** `src/**/*.rs` 后发布 **未配对']});
+  render();await click('reports');await click('period60');
+  assert.ok(texts.includes('长'.repeat(48)+'…'));
+  await click('summary-legacy');assert.ok(texts.includes('长'.repeat(50)));
+  assert.ok(texts.includes('测试通过。')&&texts.includes('核对 src/**/*.rs 后发布 **未配对'));
+  await click('raw');assert.ok(texts.includes(text));
+  await click('quote-summary-legacy');assert.ok(texts.includes(headline));
 });

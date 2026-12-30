@@ -1,5 +1,6 @@
 use super::*;
 use jcode_tui_render::truncate_line_with_ellipsis_to_width as fit;
+use jcode_tui_style::theme::{error_color, info_color, success_color, warning_color};
 
 // A live agent repaints frequently even when the sidebar is unchanged.
 // Keep a single layout per render thread and invalidate on resize or content change.
@@ -9,7 +10,7 @@ struct TimelineLayout {
     owners: Vec<Option<usize>>,
 }
 thread_local! {
-    static LAST_LAYOUT: std::cell::RefCell<Option<(usize,String,[Color;3],std::rc::Rc<TimelineLayout>)>> = const { std::cell::RefCell::new(None) };
+    static LAST_LAYOUT: std::cell::RefCell<Option<(usize,String,[Color;7],std::rc::Rc<TimelineLayout>)>> = const { std::cell::RefCell::new(None) };
     static HITS: std::cell::RefCell<Option<(Rect, Vec<Option<usize>>)>> = const { std::cell::RefCell::new(None) };
     static HOVER: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
 }
@@ -94,7 +95,15 @@ fn publish_work_rows(body: Rect, visible: &mut [Line<'static>], owners: Vec<Opti
     });
 }
 fn layout(content: &str, width: usize) -> std::rc::Rc<TimelineLayout> {
-    let palette = [accent_color(), dim_color(), tool_color()];
+    let palette = [
+        accent_color(),
+        dim_color(),
+        tool_color(),
+        success_color(),
+        warning_color(),
+        error_color(),
+        info_color(),
+    ];
     LAST_LAYOUT.with(|cache| {
         if let Some((w, text, colors, previous)) = cache.borrow().as_ref()
             && *colors == palette
@@ -181,6 +190,20 @@ fn work_columns(mut left: Line<'static>, right: &str, color: Color, width: usize
     columns(left, right, color, width)
 }
 
+fn task_label(symbol: &str) -> &str {
+    match symbol {
+        "\u{eba4}" => "完成",
+        "\u{ea87}" => "失败",
+        "\u{ea6c}" => "注意",
+        "\u{f4e3}" => "等待",
+        "\u{eabc}" => "待办",
+        "\u{ea76}" => "取消",
+        "\u{f192}" => "进行中",
+        "\u{f111}" => "任务",
+        _ => symbol,
+    }
+}
+
 fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<'static>> {
     let offset = left.char_indices().nth(4)?.0;
     let (rail, body) = left.split_at(offset);
@@ -197,21 +220,16 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
     let mut rest = body;
     let mut lane = None;
     let mut status = dim_color();
-    let palette = [
-        accent_color(),
-        rgb(197, 161, 255),
-        rgb(103, 220, 185),
-        rgb(247, 153, 184),
-    ];
+    let palette = [accent_color(), tool_color(), success_color(), info_color()];
     for (i, color) in palette.into_iter().enumerate() {
         let Some((symbol, tail)) = rest.split_once(' ') else {
             break;
         };
         let ink = match symbol {
             "│" => color,
-            "\u{eba4}" => rgb(103, 220, 185),
-            "\u{ea87}" => rgb(255, 129, 139),
-            "\u{ea6c}" | "\u{f4e3}" => rgb(242, 185, 97),
+            "\u{eba4}" => success_color(),
+            "\u{ea87}" => error_color(),
+            "\u{ea6c}" | "\u{f4e3}" => warning_color(),
             "\u{eabc}" | "\u{ea76}" => dim_color(),
             "\u{f192}" | "\u{f111}" | "◇" => color,
             _ => break,
@@ -220,7 +238,10 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
             lane = Some(i);
             status = ink;
         }
-        spans.push(Span::styled(format!("{symbol} "), Style::default().fg(ink)));
+        spans.push(Span::styled(
+            format!("{} ", task_label(symbol)),
+            Style::default().fg(ink),
+        ));
         rest = tail;
     }
     let lane = lane?;
@@ -252,13 +273,7 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
         width,
     );
     if active {
-        line.style = Style::default()
-            .bg(if alert {
-                rgb(55, 40, 39)
-            } else {
-                rgb(36, 50, 71)
-            })
-            .add_modifier(ratatui::style::Modifier::BOLD);
+        line.style = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
     }
     Some(line)
 }
@@ -266,7 +281,7 @@ fn node_row(left: &str, right: &str, active: bool, width: usize) -> Option<Line<
 fn delivery_rows(content: &str, width: usize) -> Layout {
     let mut lines = Vec::new();
     let mut anchor = 0;
-    let green = rgb(103, 220, 185);
+    let success = success_color();
     let divider = || Line::styled("─".repeat(width), Style::default().fg(dim_color()));
     lines.push(divider());
     for row in content.lines() {
@@ -286,7 +301,7 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
                 anchor = lines.len();
             }
             let ink = if icon == "\u{eba4}" {
-                green
+                success
             } else {
                 accent_color()
             };
@@ -297,7 +312,10 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
             };
             lines.push(work_columns(
                 Line::from(vec![
-                    Span::styled(format!("{icon}   "), Style::default().fg(ink)),
+                    Span::styled(
+                        format!("{mark} {} ", task_label(icon)),
+                        Style::default().fg(ink),
+                    ),
                     Span::styled(title.to_owned(), style),
                 ]),
                 right,
@@ -313,9 +331,9 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
             lines.push(divider());
         }
         let (prefix, ink) = match mark {
-            "✓" => ("\u{eba4} ", green),
+            "✓" => ("✓ ", success),
             "●" | "↗" => ("", Color::Reset),
-            "+" => ("", green),
+            "+" => ("", success),
             "×" => ("", dim_color()),
             "─" => ("    ", Color::Reset),
             "│" => ("│   ", dim_color()),
@@ -344,7 +362,7 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
             part.spans
                 .insert(0, Span::styled(prefix, Style::default().fg(ink)));
             if matches!(mark, "✓" | "●") {
-                part.style = part.style.bg(rgb(24, 51, 46));
+                part.style = part.style.add_modifier(ratatui::style::Modifier::BOLD);
             }
             lines.push(columns(
                 part,
@@ -401,12 +419,12 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
         if let Some(label) = row.strip_prefix("◇ ") {
             let (left, right) = label.split_once('\t').unwrap_or((label, ""));
             result.push(columns(
-                Line::styled(left.to_owned(), Style::default().fg(rgb(122, 207, 193))),
+                Line::styled(left.to_owned(), Style::default().fg(success_color())),
                 right,
                 if right == "已部署" {
-                    rgb(122, 207, 193)
+                    success_color()
                 } else {
-                    rgb(246, 218, 154)
+                    warning_color()
                 },
                 width,
             ));
@@ -487,13 +505,8 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
                     let mut line = Line::from(Span::styled(rest[..end].to_owned(), style));
                     rest = &rest[end..];
 
-                    line.spans.insert(
-                        0,
-                        Span::styled("│   ", Style::default().fg(rgb(203, 158, 249))),
-                    );
-                    line.style = line.style.bg(rgb(41, 36, 61));
                     line.spans
-                        .push(Span::raw(" ".repeat(width.saturating_sub(line.width()))));
+                        .insert(0, Span::styled("│   ", Style::default().fg(info_color())));
                     result.push(fit(&line, width));
                 }
                 continue;
@@ -525,7 +538,7 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
                         Span::styled(
                             format!("{stamp}  "),
                             if summary {
-                                Style::default().fg(rgb(203, 158, 249))
+                                Style::default().fg(info_color())
                             } else {
                                 rail_style(highlighted)
                             },
@@ -592,26 +605,17 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
                 result.push(fit(&item, width));
                 continue;
             }
-            let edge = if highlighted || summary { "│ " } else { "  " };
-            item.spans.insert(
-                0,
-                Span::styled(
-                    edge,
-                    Style::default().fg(if summary {
-                        rgb(203, 158, 249)
-                    } else {
-                        rgb(246, 218, 154)
-                    }),
-                ),
-            );
+            let edge = if highlighted && left.starts_with(['▶', '▸']) {
+                "› "
+            } else if highlighted || summary {
+                "│ "
+            } else {
+                "  "
+            };
+            item.spans
+                .insert(0, Span::styled(edge, rail_style(highlighted)));
             if highlighted {
-                item.style = item.style.bg(if summary {
-                    rgb(41, 36, 61)
-                } else {
-                    rgb(41, 45, 66)
-                });
-                item.spans
-                    .push(Span::raw(" ".repeat(width.saturating_sub(item.width()))));
+                item.style = item.style.add_modifier(ratatui::style::Modifier::BOLD);
             }
             result.push(fit(&item, width));
             continue;
@@ -651,8 +655,8 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
             .unwrap_or(("", left));
         let color = match mark {
             "◉" | "─" => accent_color(),
-            "!" => rgb(242, 185, 97),
-            "●" => rgb(103, 204, 155),
+            "!" => warning_color(),
+            "●" => success_color(),
             "◆" => tool_color(),
             _ => dim_color(),
         };
@@ -712,16 +716,10 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
             {
                 let delivered =
                     row.contains("时间线 · 已交付") || (active || mark == "●") && delivery;
-                line.style = Style::default()
-                    .bg(if delivered {
-                        rgb(24, 51, 46)
-                    } else {
-                        rgb(36, 50, 71)
-                    })
-                    .add_modifier(ratatui::style::Modifier::BOLD);
+                line.style = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
                 for span in &mut line.spans {
                     span.style = span.style.fg(if delivered {
-                        rgb(103, 220, 185)
+                        success_color()
                     } else {
                         accent_color()
                     });
@@ -729,11 +727,11 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
             }
             if row.contains(" ! ") || row.contains("需要你") {
                 for span in &mut line.spans {
-                    span.style = span.style.fg(rgb(242, 185, 97));
+                    span.style = span.style.fg(warning_color());
                 }
             }
             if mark == "!" {
-                line.style = line.style.bg(rgb(49, 40, 30));
+                line.style = line.style.add_modifier(ratatui::style::Modifier::BOLD);
             }
             if n == 0 && reserve > 0 {
                 let pad = width.saturating_sub(line.width() + right_width);
@@ -808,7 +806,7 @@ pub(super) fn draw(
             }
             TimelineView::Live if content.starts_with("◆ 时段报告") => "回顾",
             TimelineView::Live if duration.is_some() => duration.unwrap_or_default(),
-            TimelineView::Live if title_width >= 36 => "Timeline  \u{ebf0} R 周期",
+            TimelineView::Live if title_width >= 36 => "Timeline  R 周期",
             TimelineView::Live if title_width >= 30 => "Timeline R 周期",
             TimelineView::Live => "R 周期",
             TimelineView::Discussion => "‹ 节点讨论",
@@ -852,8 +850,8 @@ pub(super) fn draw(
                 content = content.split_once('\n').map_or("", |(_, tail)| tail);
             }
             let ink = match state {
-                Some("已完成") => rgb(103, 220, 185),
-                Some("受阻" | "待确认") => rgb(242, 185, 97),
+                Some("已完成") => success_color(),
+                Some("受阻" | "待确认") => warning_color(),
                 _ => accent_color(),
             };
             head.push(columns(
@@ -893,9 +891,9 @@ pub(super) fn draw(
             let mut fraction = 0.;
             let mut spans = Vec::new();
             for (share, (ch, color)) in segments.into_iter().zip([
-                ("━", rgb(103, 204, 155)),
+                ("━", success_color()),
                 ("━", accent_color()),
-                ("━", rgb(242, 185, 97)),
+                ("━", warning_color()),
                 ("─", dim_color()),
             ]) {
                 fraction += share;
@@ -1093,6 +1091,46 @@ fn draw_body(
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    #[test]
+    fn task_states_keep_text_and_time_at_42_columns() {
+        for (icon, label, color) in [
+            ("\u{eba4}", "完成", success_color()),
+            ("\u{ea87}", "失败", error_color()),
+            ("\u{f4e3}", "等待", warning_color()),
+        ] {
+            let (lines, anchor) = rows(
+                &format!("◆ Todo\n  › {icon} 01 检查部署记录\t16:22\nSpace 筛选"),
+                42,
+            );
+            let line = &lines[anchor];
+            assert!(
+                line.spans
+                    .iter()
+                    .any(|s| s.content.trim() == label && s.style.fg == Some(color))
+            );
+            assert!(line.to_string().ends_with("16:22"));
+            assert_eq!(line.width(), 42);
+            assert!(line.style.bg.is_none());
+        }
+    }
+
+    #[test]
+    fn non_work_selection_has_a_marker_without_background_or_hits() {
+        for content in [
+            "时间线\t标准\n▶\t摘要\t10:00 – 10:15\t↵ 展开\n▹ 继续检查",
+            "◆ 工作来源\n· 记录一\t10:00\n▸ 记录二\t10:15",
+            "◆ 按任务筛选\n▸ 验证\t1/2\n· 部署\t0/1\nSpace 筛选",
+        ] {
+            let view = layout(content, 42);
+            let (lines, anchor) = &view.rows;
+            assert!(lines[*anchor].to_string().starts_with('›'));
+            assert!(view.owners.iter().all(Option::is_none));
+            assert!(lines.iter().all(|line| line.width() <= 42
+                && line.style.bg.is_none()
+                && line.spans.iter().all(|s| s.style.bg.is_none())));
+        }
+    }
+
     #[test]
     fn timeline_delivery_scope_is_not_a_status_column() {
         let (rendered, _) = rows("◇ 演示 · 已部署", 42);
