@@ -6,7 +6,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,7 +38,16 @@ struct Snapshot {
     entries: Vec<Entry>,
     branches: Vec<Branch>,
 }
+#[derive(Default)]
+struct Tools {
+    summaries: usize,
+    owner: Option<usize>,
+    count: usize,
+    current: bool,
+    open: bool,
+}
 struct Row {
+    tools: Tools,
     entry: Entry,
     branch: Option<String>,
     depth: usize,
@@ -54,6 +63,79 @@ enum Mode {
     Choices(usize),
     Confirm(bool),
 }
+const FILTERS: [&str; 4] = ["全部事件", "消息", "工具", "失败"];
+impl Entry {
+    fn tool(&self) -> bool {
+        !matches!(self.role.as_str(), "user" | "assistant" | "summary")
+    }
+    fn label(&self) -> &str {
+        match self.role.as_str() {
+            "user" => "用户",
+            "assistant" => "助手",
+            "summary" => "摘要",
+            "browser" => "◎ 浏览器",
+            "bash" | "shell" | "terminal" => "❯ 终端",
+            "read" => "▤ 读取",
+            "write" => "✎ 写入",
+            "edit" | "apply_patch" => "✎ 编辑",
+            "grep" | "agentgrep" | "glob" => "⌕ 搜索",
+            "webfetch" => "◎ 网页",
+            "websearch" => "◎ 网搜",
+            "codemode" => "◇ 代码",
+            "swarm" => "◇ 协作",
+            "timeline" => "◇ 任务",
+            "batch" => "◇ 批量",
+            "tool" => "◇ 工具",
+            other => other,
+        }
+    }
+}
+fn plain(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .filter(|s| !s.starts_with("```"))
+        .map(|s| {
+            let s = s
+                .trim_start_matches("# ")
+                .trim_start_matches("## ")
+                .trim_start_matches("### ");
+            s.strip_prefix("- ")
+                .or_else(|| s.strip_prefix("> "))
+                .unwrap_or(s)
+                .replace("**", "")
+                .replace('`', "")
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn aligned(
+    mut line: Line<'static>,
+    body: &str,
+    style: Style,
+    status: &str,
+    right: Style,
+    width: usize,
+) -> Line<'static> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let free = width.saturating_sub(line.width() + status.width());
+    let mut used = 1;
+    let mut text = body
+        .chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= free
+        })
+        .collect::<String>();
+    if text.len() < body.len() && free > 0 {
+        text.push('…');
+    }
+    let pad = free.saturating_sub(text.width());
+    line.spans.push(Span::styled(text, style));
+    line.spans
+        .push(Span::styled(format!("{}{status}", " ".repeat(pad)), right));
+    line
+}
 #[derive(Default)]
 pub(super) struct Tree {
     open: bool,
@@ -61,7 +143,9 @@ pub(super) struct Tree {
     rows: Vec<Row>,
     visible: Vec<usize>,
     selected: usize,
+    detail_open: bool,
     expanded: HashSet<String>,
+    filter: usize,
     query: String,
     mode: Mode,
     notice: String,
@@ -90,6 +174,7 @@ impl Tree {
             .into_iter()
             .rev()
             .map(|entry| Row {
+                tools: Tools::default(),
                 entry,
                 branch: None,
                 depth: 0,
@@ -97,6 +182,8 @@ impl Tree {
                 count: 0,
             })
             .collect();
+        // Forks interrupt the display order but not the event sequence of their parent.
+        let mut owners = HashMap::<Option<String>, usize>::new();
         let mut parent = None;
         let mut depth = 1;
         loop {
@@ -109,6 +196,7 @@ impl Tree {
                 let count = b.entries.len();
                 for (i, entry) in b.entries.into_iter().enumerate().rev() {
                     stack.push(Row {
+                        tools: Tools::default(),
                         entry,
                         branch: Some(b.id.clone()),
                         depth,
@@ -117,7 +205,21 @@ impl Tree {
                     });
                 }
             }
-            let Some(row) = stack.pop() else { break };
+            let Some(mut row) = stack.pop() else { break };
+            match row.entry.role.as_str() {
+                "user" | "assistant" => {
+                    owners.insert(row.branch.clone(), self.rows.len());
+                }
+                _ => {
+                    if let Some(&owner) = owners.get(&row.branch) {
+                        row.tools.owner = Some(owner);
+                        let tools = &mut self.rows[owner].tools;
+                        tools.count += 1;
+                        tools.summaries += usize::from(row.entry.role == "summary");
+                        tools.current |= row.entry.current;
+                    }
+                }
+            }
             parent = Some(row.entry.id.clone());
             depth = row.depth + 1;
             self.rows.push(row);
@@ -131,6 +233,9 @@ impl Tree {
                 .iter()
                 .position(|r| r.entry.id == id && r.branch == branch)
         {
+            if let Some(owner) = self.rows[index].tools.owner {
+                self.rows[owner].tools.open = true;
+            }
             // A search hit can be inside several collapsed forks.
             let mut depth = self.rows[index].depth;
             for (i, row) in self.rows[..=index].iter().enumerate().rev() {
@@ -168,24 +273,54 @@ impl Tree {
         self.open = false;
     }
     fn locate(&mut self, number: Option<usize>) {
+        self.detail_open = false;
         self.query.clear();
+        self.filter = 0;
+        if let Some(n) = number
+            && let Some(owner) = self
+                .rows
+                .iter()
+                .find(|r| r.branch.is_none() && r.entry.number == Some(n))
+                .and_then(|r| r.tools.owner)
+        {
+            self.rows[owner].tools.open = true;
+        }
         self.rebuild();
         let pos = self.visible.iter().position(|&i| {
             let r = &self.rows[i];
-            r.branch.is_none() && number.map_or(r.entry.current, |n| r.entry.number == Some(n))
+            r.branch.is_none()
+                && number.map_or(r.entry.current || (r.tools.current && !r.tools.open), |n| {
+                    r.entry.number == Some(n)
+                })
         });
         self.selected = pos.unwrap_or_else(|| self.visible.len().saturating_sub(1));
         if number.is_some() && pos.is_none() {
             self.notice = "未找到该消息编号".into();
         }
     }
+    fn grouped(&self) -> bool {
+        self.filter == 0 && self.query.is_empty() && self.mode != Mode::Search
+    }
     fn rebuild(&mut self) {
         self.visible.clear();
         let mut hidden = usize::MAX;
         let q = self.query.to_lowercase();
         for (i, r) in self.rows.iter().enumerate() {
-            if !q.is_empty() {
-                if r.entry.text.to_lowercase().contains(&q)
+            if !self.grouped() {
+                let e = &r.entry;
+                if match self.filter {
+                    1 => e.tool(),
+                    2 => !e.tool(),
+                    3 => e.is_error != Some(true),
+                    _ => false,
+                } {
+                    continue;
+                }
+                if e.text.to_lowercase().contains(&q)
+                    || e.label().contains(&q)
+                    || e.intent
+                        .as_ref()
+                        .is_some_and(|s| s.to_lowercase().contains(&q))
                     || r.entry.role.to_lowercase().contains(&q)
                 {
                     self.visible.push(i);
@@ -197,7 +332,12 @@ impl Tree {
                 if r.head && !self.expanded.contains(r.branch.as_ref().unwrap()) {
                     hidden = r.depth;
                 }
-                self.visible.push(i);
+                if r.tools
+                    .owner
+                    .is_none_or(|owner| self.rows[owner].tools.open)
+                {
+                    self.visible.push(i);
+                }
             }
         }
         self.selected = self.selected.min(self.visible.len().saturating_sub(1));
@@ -258,11 +398,26 @@ impl Tree {
             return None;
         }
         if self.mode == Mode::Browse {
+            if matches!(
+                key,
+                Key::Up | Key::Down | Key::Home | Key::End | Key::Char('j' | 'k' | 'n' | 'f' | '/')
+            ) {
+                self.detail_open = false;
+            }
             match key {
                 Key::Char('/') => {
+                    self.filter = 0;
                     self.query.clear();
                     self.mode = Mode::Search;
                     self.rebuild()
+                }
+                Key::Char('f') => {
+                    self.filter = (self.filter + 1) % FILTERS.len();
+                    self.selected = 0;
+                    self.rebuild();
+                }
+                Key::Char('n') if !self.query.is_empty() => {
+                    self.selected = (self.selected + 1) % self.visible.len().max(1)
                 }
                 Key::Char('g') => self.locate(None),
                 Key::Up | Key::Char('k') => self.selected = self.selected.saturating_sub(1),
@@ -278,6 +433,27 @@ impl Tree {
         let r = &self.rows[index];
         let branch = r.branch.is_some();
         let last = if branch { 1 } else { 2 };
+        if self.mode == Mode::Browse && key == Key::Char('t') && self.grouped() {
+            let owner = r.tools.owner.unwrap_or(index);
+            let row = &mut self.rows[owner];
+            if row.tools.count > 0 {
+                if row.head && self.expanded.insert(row.branch.clone().unwrap()) {
+                    row.tools.open = true;
+                } else {
+                    row.tools.open = !row.tools.open;
+                }
+                if index != owner {
+                    self.detail_open = false;
+                }
+                self.rebuild();
+                self.selected = self
+                    .visible
+                    .iter()
+                    .position(|&i| i == owner)
+                    .unwrap_or(self.selected);
+            }
+            return None;
+        }
         let op = match (self.mode, key) {
             (Mode::Browse, Key::Char('o')) if branch => {
                 self.mode = Mode::Preview;
@@ -314,6 +490,14 @@ impl Tree {
                     .iter()
                     .position(|&i| self.rows[i].branch.as_ref() == Some(&id))
                     .unwrap_or(self.selected);
+                return None;
+            }
+            (Mode::Browse, Key::Char(' ') | Key::Left | Key::Right) => {
+                self.detail_open = match key {
+                    Key::Left => false,
+                    Key::Right => true,
+                    _ => !self.detail_open,
+                };
                 return None;
             }
             (Mode::Browse, Key::Enter) => {
@@ -508,7 +692,17 @@ impl App {
         }
     }
     pub(super) fn paint_tree(&self, f: &mut Frame) {
-        let t = &self.tree;
+        let title = self
+            .session
+            .custom_title
+            .as_deref()
+            .or(self.session.title.as_deref());
+        self.tree.paint(f, title);
+    }
+}
+impl Tree {
+    fn paint(&self, f: &mut Frame, session_title: Option<&str>) {
+        let t = self;
         if !t.open {
             return;
         }
@@ -521,6 +715,66 @@ impl App {
         let danger = Style::default().fg(theme::error_color());
         let card = Style::default().bg(theme::selection_bg_color());
         let active = card.patch(bold);
+        let dim = Style::default().fg(theme::dim_color());
+        let width = w.saturating_sub(2) as usize;
+        let mut header = vec![];
+        if h >= 10 {
+            let title = session_title
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    t.rows
+                        .iter()
+                        .find(|r| r.branch.is_none() && r.entry.role == "user")
+                        .map(|r| plain(&r.entry.text))
+                        .unwrap_or_default()
+                });
+            let branches = 1 + t.rows.iter().filter(|r| r.head).count();
+            header.push(aligned(
+                Line::default(),
+                "会话树",
+                bold,
+                "/ 搜索   f 筛选   Esc",
+                dim,
+                width,
+            ));
+            header.push(Line::styled("─".repeat(width), dim));
+            header.push(aligned(
+                Line::default(),
+                title.lines().next().unwrap_or("未命名会话"),
+                Style::default().add_modifier(Modifier::BOLD),
+                &format!("{branches} 条分支"),
+                dim,
+                width,
+            ));
+            let total = if t.filter == 0 && t.query.is_empty() {
+                t.rows.len()
+            } else {
+                t.visible.len()
+            };
+            header.push(aligned(
+                Line::default(),
+                FILTERS[t.filter],
+                accent,
+                &format!("{total} 个事件"),
+                dim,
+                width,
+            ));
+            header.push(Line::styled("─".repeat(width), dim));
+            if h >= 12 && (t.mode == Mode::Search || !t.query.is_empty()) {
+                header.push(
+                    aligned(
+                        Line::default(),
+                        &format!(" / {}", t.query),
+                        accent,
+                        &format!("{} / {} ↑↓ ", (t.selected + 1).min(total), total),
+                        dim,
+                        width,
+                    )
+                    .style(card),
+                );
+            }
+        }
         let mut footer = vec![];
         let mut detail = vec![];
         let mut range = 0..0;
@@ -536,23 +790,28 @@ impl App {
             } else {
                 "↵ 从此处继续    o 跳到聊天"
             };
-            if h >= 8 && matches!(t.mode, Mode::Browse | Mode::Preview) {
+            if h >= 8 && (t.mode == Mode::Preview || (t.mode == Mode::Browse && t.detail_open)) {
                 let preview = t.mode == Mode::Preview;
                 let limit = if preview {
-                    h.saturating_sub(6) as usize
+                    (h as usize).saturating_sub(header.len() + 3).max(1)
                 } else {
                     2
                 };
                 let mut row = String::new();
                 let mut width = 0;
-                for c in r.entry.text.chars().filter(|&c| c != '\r') {
+                let body = if preview {
+                    r.entry.text.clone()
+                } else {
+                    plain(&r.entry.text)
+                };
+                for c in body.chars().filter(|&c| c != '\r') {
                     let cells = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                    if c == '\n' || width + cells > w.saturating_sub(7) as usize {
+                    if c == '\n' || width + cells > w.saturating_sub(8) as usize {
                         if detail.len() + 1 == limit {
                             row.push('…');
                             break;
                         }
-                        detail.push(Line::from(format!("   {row}")).style(card));
+                        detail.push(Line::from(format!("  │ {row}")).style(card));
                         row.clear();
                         width = 0;
                         if c == '\n' {
@@ -563,10 +822,20 @@ impl App {
                     row.push(c);
                 }
                 if !row.is_empty() {
-                    detail.push(Line::from(format!("   {row}")).style(card));
+                    detail.push(Line::from(format!("  │ {row}")).style(card));
                 }
                 if !preview {
-                    detail.push(Line::styled(format!("   {hint}"), active));
+                    if r.entry.role == "user" && !branch {
+                        detail.push(Line::styled(
+                            "  │ 回溯后，这条消息会回填到输入框。",
+                            card.patch(dim),
+                        ));
+                    }
+                    detail.push(Line::styled(
+                        format!("  │ {}", "─".repeat(w.saturating_sub(6) as usize)),
+                        card.patch(dim),
+                    ));
+                    detail.push(Line::styled(format!("  │ {hint}"), active));
                 }
             }
             match t.mode {
@@ -623,16 +892,14 @@ impl App {
             footer.push(Line::styled(t.notice.clone(), danger));
         }
         footer.push(Line::from(match t.mode {
-            Mode::Browse if w < 67 => "↑↓选 o跳转 ↵操作 /搜索 g当前 Esc退出".into(),
-            Mode::Browse => {
-                "↑↓ 选择  o 跳转/预览  ↵ 操作  ←→ 折叠  / 搜索  g 当前  Esc 关闭".into()
-            }
+            Mode::Browse if w < 67 => "↑↓选 空格正文 t工具 o跳转 ↵操作 g当前".into(),
+            Mode::Browse => "↑↓选 空格正文 t工具 o跳转 ↵操作 ←→分支 /搜索 g当前 Esc".into(),
             Mode::Preview => "只读预览    Esc 返回".into(),
             Mode::Search => format!("/ {}▏  Enter 定位  Esc 清除", t.query),
             Mode::Choices(_) => "↑↓ 选择  Enter 确认  Esc 返回 · 工作区文件保持原样".into(),
             Mode::Confirm(_) => "←→ 选择  Enter 确认  Esc 取消".into(),
         }));
-        let available = (h as usize).saturating_sub(2 + footer.len());
+        let available = (h as usize).saturating_sub(header.len() + footer.len());
         // Keep the selected event and the final confirmation visible on short screens.
         let excess = detail.len().saturating_sub(available.saturating_sub(1));
         detail.drain(..excess);
@@ -641,11 +908,14 @@ impl App {
             .selected
             .saturating_sub(room / 2)
             .min(t.visible.len().saturating_sub(room));
-        let mut lines = vec![];
+        let mut lines = header;
         for (pos, &i) in t.visible.iter().enumerate().skip(start).take(room) {
             let r = &t.rows[i];
             let e = &r.entry;
             let selected = pos == t.selected;
+            let tools_open =
+                r.tools.open && (!r.head || t.expanded.contains(r.branch.as_ref().unwrap()));
+            let current = e.current || (t.grouped() && !tools_open && r.tools.current);
             let rail = if r.head {
                 let arrow = if t.expanded.contains(r.branch.as_ref().unwrap()) {
                     "▾"
@@ -663,97 +933,113 @@ impl App {
                     "  ".repeat((r.depth - 1).min(8)),
                     if end { "  ╰" } else { "  │" }
                 )
-            } else if e.current {
+            } else if current {
                 "◉".into()
-            } else if t.rows.get(i + 1).is_some_and(|next| next.head) {
-                "┬".into()
             } else {
                 match e.role.as_str() {
                     "user" => "●",
                     "assistant" => "○",
-                    _ if e.is_error == Some(true) => "×",
-                    _ if e.is_error == Some(false) => "✓",
+                    "summary" => "◇",
                     _ => "·",
                 }
                 .into()
             };
-            let (role, color) = match e.role.as_str() {
-                "user" => ("你", theme::user_color()),
-                "assistant" => ("助手", theme::ai_color()),
-                "summary" => ("摘要", theme::info_color()),
-                other => (other, theme::tool_color()),
-            };
-            let color = if e.is_error == Some(true) {
-                theme::error_color()
+            let failed = e.is_error == Some(true);
+            let expanded =
+                selected && matches!(t.mode, Mode::Browse | Mode::Preview) && !detail.is_empty();
+            let status = if failed && current {
+                "× 当前"
+            } else if current {
+                "当前"
+            } else if failed {
+                "×"
+            } else if e.is_error == Some(false) {
+                "✓"
             } else {
-                color
+                ""
             };
-            let intent = e.intent.as_deref().filter(|s| !s.trim().is_empty());
-            let label = if r.head {
-                format!("历史分支 · {} 项  ", r.count)
-            } else if e.current {
-                "当前  ".into()
+            let status = if t.grouped() && r.tools.count > 0 {
+                let counts = match (r.tools.count - r.tools.summaries, r.tools.summaries) {
+                    (0, n) => format!("{n} 条摘要"),
+                    (n, 0) => format!("{n} 项工具"),
+                    (n, m) => format!("{n} 项工具 · {m} 条摘要"),
+                };
+                format!(
+                    "{} {counts}{}",
+                    if tools_open { "▾" } else { "▸" },
+                    if current { " 当前" } else { "" }
+                )
             } else {
-                String::new()
+                status.to_owned()
             };
-            let number = e.number.map(|n| format!("#{n}  ")).unwrap_or_default();
-            let style = if range.contains(&i) {
+            let right = if failed {
                 danger
-            } else if selected {
-                card
+            } else if current {
+                accent
+            } else if r.tools.count > 0 {
+                dim
+            } else {
+                Style::default().fg(theme::success_color())
+            };
+            let color = if failed || range.contains(&i) {
+                danger
+            } else if current {
+                accent
+            } else if e.tool() {
+                dim
             } else {
                 Style::default()
             };
-            let text =
-                if selected && matches!(t.mode, Mode::Browse | Mode::Preview) && !detail.is_empty()
-                {
-                    intent.unwrap_or_default().replace(['\r', '\n'], " ")
+            let mut prefix = vec![Span::styled(
+                format!("{rail} "),
+                if current {
+                    accent
+                } else if e.tool() {
+                    dim
                 } else {
-                    intent.unwrap_or(&e.text).replace(['\r', '\n'], " ")
-                };
+                    Style::default()
+                },
+            )];
+            if expanded {
+                prefix.push(Span::styled("│ ", accent));
+            }
+            if r.head {
+                prefix.push(Span::styled(format!("历史分支·{}项 ", r.count), accent));
+            }
+            prefix.push(Span::styled(
+                format!("{:<4} ", e.label()),
+                if expanded || current { accent } else { dim },
+            ));
+            if expanded && let Some(n) = e.number {
+                prefix.push(Span::styled(format!("#{n} "), accent));
+            }
+            let text = match e.intent.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(s) => s.replace(['\r', '\n'], " "),
+                None if expanded => String::new(),
+                None => plain(&e.text).replace('\n', " "),
+            };
             lines.push(
-                Line::from(vec![
-                    Span::styled(
-                        format!("{rail} {label}"),
-                        if e.is_error == Some(true) {
-                            danger
-                        } else if e.current || selected {
-                            accent
-                        } else {
-                            Style::default().fg(theme::dim_color())
-                        },
-                    ),
-                    Span::styled(format!("{role}  "), Style::default().fg(color)),
-                    Span::styled(number, Style::default().fg(theme::dim_color())),
-                    Span::raw(text),
-                ])
-                .style(style),
+                aligned(Line::from(prefix), &text, color, &status, right, width).style(
+                    if selected && (expanded || !current) {
+                        card
+                    } else {
+                        Style::default()
+                    },
+                ),
             );
             if selected {
                 lines.append(&mut detail);
             }
         }
-        if lines.is_empty() && room > 0 {
+        if t.visible.is_empty() && room > 0 {
             lines.push(Line::from("暂无事件"));
         }
-        lines.resize(
-            (h as usize).saturating_sub(2 + footer.len()),
-            Line::default(),
-        );
+        lines.resize((h as usize).saturating_sub(footer.len()), Line::default());
         lines.extend(footer);
         f.render_widget(Clear, area);
         f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(accent)
-                    .title(format!(
-                        " \u{f126} 会话树 · {} 项  {} ",
-                        t.visible.len(),
-                        t.query
-                    )),
-            ),
-            area,
+            Paragraph::new(lines),
+            Rect::new(area.x.saturating_add(1), area.y, width as u16, h),
         );
     }
 }
@@ -762,6 +1048,224 @@ impl App {
 mod tree_key_tests {
     use super::*;
 
+    #[test]
+    fn tree_42_columns() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut data = snapshot();
+        data.entries[0].text = "## **支持 Floorp 浏览器**".into();
+        data.entries[1].text = "**完成** `验证`".into();
+        for (role, error) in [("terminal", false), ("browser", true)] {
+            data.entries.insert(1,serde_json::from_value(json!({"id":role,"role":role,"text":"原始输出","intent":"打开临时测试页面并检查非常非常长的返回内容","isError":error,"current":false})).unwrap());
+        }
+        let mut tree = Tree {
+            open: true,
+            ..Tree::default()
+        };
+        tree.load(data, None);
+        let mut terminal = Terminal::new(TestBackend::new(42, 24)).unwrap();
+        terminal
+            .draw(|frame| tree.paint(frame, Some("支持 Floorp 浏览器")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let visible_rows = |buffer: &ratatui::buffer::Buffer| {
+            (0..24u16)
+                .map(|y| {
+                    use unicode_width::UnicodeWidthStr;
+                    let mut x = 0u16;
+                    let mut row = String::new();
+                    while x < 42 {
+                        let symbol = buffer[(x, y)].symbol();
+                        row.push_str(symbol);
+                        x += symbol.width().max(1) as u16;
+                    }
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
+        let folded = visible_rows(buffer);
+        assert!(
+            folded
+                .iter()
+                .any(|line| line.contains("用户") && line.contains("2 项工具")),
+            "{folded:?}"
+        );
+        assert!(!folded.join("\n").contains("打开"));
+        assert!(folded.join("\n").contains("t工具"));
+        tree.key(Key::Home);
+        tree.key(Key::Char('t'));
+        tree.key(Key::End);
+        terminal
+            .draw(|frame| tree.paint(frame, Some("支持 Floorp 浏览器")))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = visible_rows(buffer);
+        let screen = rows.join("\n");
+        if let Some(path) = std::env::var_os("JCODE_TREE_DUMP") {
+            std::fs::write(path, &screen).unwrap();
+        }
+        assert!(
+            screen.contains("6 个事件")
+                && screen.contains("2 条分支")
+                && screen.contains("支持 Floorp 浏览器"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("完成") && !screen.contains(['*', '`']),
+            "{screen}"
+        );
+        for (label, status, fg) in [
+            ("浏览器", "×", theme::error_color()),
+            ("终端", "✓", theme::success_color()),
+        ] {
+            let y = rows
+                .iter()
+                .position(|row| row.contains(label) && row.contains("打开"))
+                .unwrap() as u16;
+            assert_eq!(buffer[(40, y)].symbol(), status, "{screen}");
+            assert_eq!(buffer[(40, y)].fg, fg);
+        }
+        assert!(
+            rows.iter().any(|row| row.contains("助手")
+                && row.contains("完成 验证")
+                && row.contains("当前")),
+            "{screen}"
+        );
+        assert!(!screen.contains("从此处继续"));
+        for (key, label) in [(Key::End, "从此处继续"), (Key::Home, "回溯并编辑")] {
+            tree.key(key);
+            for (press, expected) in [(false, false), (true, true), (true, false)] {
+                if press {
+                    tree.key(Key::Char(' '));
+                }
+                terminal.draw(|frame| tree.paint(frame, None)).unwrap();
+                let rendered = visible_rows(terminal.backend().buffer()).join("\n");
+                assert_eq!(rendered.contains(label), expected, "{label}: {rendered}");
+            }
+            tree.key(Key::Char('g'));
+            assert!(!tree.detail_open);
+        }
+        tree.key(Key::Home);
+        tree.key(Key::Char('t'));
+        for expected in [3, 3, 2, 3] {
+            tree.key(Key::Char('f'));
+            assert_eq!(tree.visible.len(), expected);
+        }
+        tree.key(Key::Char('/'));
+        tree.key(Key::Char('打'));
+        assert_eq!(tree.visible.len(), 2);
+        tree.key(Key::Enter);
+        tree.key(Key::Char('n'));
+        assert_eq!(tree.selected, 1);
+        tree.key(Key::Char('g'));
+        assert!(tree.rows[tree.visible[tree.selected]].entry.current);
+    }
+    #[test]
+    fn current_tool_follows_fold_at_42_columns() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut data = snapshot();
+        data.entries[1].current = false;
+        data.entries.push(
+            serde_json::from_value(
+                json!({"id":"run","role":"terminal","text":"cargo test","current":true}),
+            )
+            .unwrap(),
+        );
+        let mut tree = Tree {
+            open: true,
+            ..Tree::default()
+        };
+        tree.load(data, None);
+        let mut terminal = Terminal::new(TestBackend::new(42, 20)).unwrap();
+        for (role, label) in [
+            ("assistant", "助手"),
+            ("terminal", "终端"),
+            ("assistant", "助手"),
+        ] {
+            tree.key(Key::Char('g'));
+            assert_eq!(tree.rows[tree.visible[tree.selected]].entry.role, role);
+            terminal.draw(|frame| tree.paint(frame, None)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines = (0..20u16)
+                .map(|y| {
+                    (0..42u16)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .replace(' ', "")
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(label) && line.contains("当前")),
+                "{lines:?}"
+            );
+            assert_eq!(
+                lines.iter().any(|line| line.contains("终端")),
+                role == "terminal"
+            );
+            tree.key(Key::Char('t'));
+        }
+    }
+    #[test]
+    fn summaries_fold_with_tools_at_42_columns() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut data = snapshot();
+        data.branches.clear();
+        data.entries[1].current = false;
+        let summary = |id: &str| {
+            serde_json::from_value::<Entry>(
+                json!({"id":id,"role":"summary","text":id,"current":id=="last"}),
+            )
+            .unwrap()
+        };
+        data.entries.insert(0, summary("first-summary"));
+        data.entries.insert(2, summary("only"));
+        data.entries.push(summary("last"));
+        for n in 0..4 {
+            data.entries.push(
+                serde_json::from_value(
+                    json!({"id":n.to_string(),"role":"read","text":"file","current":false}),
+                )
+                .unwrap(),
+            );
+        }
+        let mut tree = Tree {
+            open: true,
+            ..Tree::default()
+        };
+        tree.load(data, None);
+        assert_eq!(tree.visible, [0, 1, 3]);
+        assert_eq!(tree.selected, 2);
+        let mut terminal = Terminal::new(TestBackend::new(42, 20)).unwrap();
+        terminal.draw(|frame| tree.paint(frame, None)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines = (0..20u16)
+            .map(|y| {
+                (0..42u16)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .replace(' ', "")
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("助手") && line.contains("4项工具·1条摘要当前")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("用户")
+            && line.contains("1条摘要")
+            && !line.contains("项工具")));
+        tree.key(Key::Char('t'));
+        tree.key(Key::Char('g'));
+        assert_eq!(tree.rows[tree.visible[tree.selected]].entry.id, "last");
+        tree.key(Key::Char('t'));
+        tree.key(Key::Char('f'));
+        assert_eq!(tree.visible.len(), 5);
+        tree.key(Key::Char('/'));
+        tree.key(Key::Char('摘'));
+        assert_eq!(tree.visible.len(), 3);
+    }
     fn snapshot() -> Snapshot {
         serde_json::from_value(json!({
             "revision":"v1",
@@ -812,6 +1316,7 @@ mod tree_key_tests {
         let mut tree = opened();
         tree.key(Key::Up);
         tree.key(Key::Right);
+        tree.key(Key::Char('t'));
         tree.key(Key::Down);
         for key in [Key::Char('o'), Key::Enter, Key::Right, Key::Enter] {
             assert!(tree.key(key).is_none());

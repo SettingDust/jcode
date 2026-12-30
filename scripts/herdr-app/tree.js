@@ -4,18 +4,53 @@ import { checking, layout, home, run, theme, readTextFile, writeTextFile } from 
 import { current, snapshot, readable } from './data.js';
 
 const find = (node, id) => node?.id === id ? node : node?.children?.map(c => find(c,id)).find(Boolean);
-const role = e => ({user:'用户', assistant:'助手', summary:'摘要'})[e.role] || e.role;
-const preview = e => (e.intent?.trim() || e.text).replace(/\s+/g,' ').trim() || '…';
+const roles = {user:'用户',assistant:'助手',summary:'摘要'};
+const tools = {
+  terminal:['终端','terminal'],bash:['终端','terminal'],browser:['浏览器','browser'],
+  read:['读取','file'],write:['写入','edit'],edit:['编辑','edit'],apply_patch:['补丁','edit'],
+  agentgrep:['检索','file'],swarm:['协作','agent'],codemode:['代码','code'],batch:['批量','code'],
+  timeline:['任务','agent'],websearch:['搜索','browser'],webfetch:['网页','browser'],
+};
+const isTool = e => !Object.hasOwn(roles,e.role);
+const role = e => isTool(e) ? tools[e.role]?.[0] || e.role : roles[e.role];
+const filters = [['全部事件',()=>true],['仅对话',e=>!isTool(e)],['仅工具',isTool],['失败工具',e=>isTool(e)&&e.isError===true]];
+function preview(e) {
+  let value = e.intent?.trim() || e.text;
+  if (isTool(e) && !e.intent?.trim()) {
+    value = value.replace(/^\[[\w.-]+\]\s*/, '').replace(/^(?:result|console|query):\s*/i,'');
+    if (/^(?:error: )?error: tool outcome unknown/i.test(value)) return '工具执行结果未确认';
+    if (/^No terminal event before max wait/i.test(value)) return '等待终端任务完成';
+    if (/^Spawned new agent:/i.test(value)) return '启动子智能体';
+    if (/^[{[]/.test(value) && value.length < 32768) {
+      try {
+        const info = JSON.parse(value);
+        value = [info.intent,info.error,info.message,info.output,info.state].find(v=>typeof v==='string' && v.trim()) || role(e)+'回执';
+      } catch { value = role(e)+'回执'; }
+    }
+  }
+  return value.replace(/^#{1,6}\s+/gm,'').replace(/\*\*(.+?)\*\*/g,'$1')
+    .replace(/\x60([^\x60\n]+)\x60/g,'$1').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1')
+    .replace(/\s+/g,' ').trim() || '…';
+}
 const label = e => `${e.number == null ? '' : '#'+e.number+' '}${role(e)}  ${preview(e)}`;
 const ROW = 28, RANGE_SIZE = 20;
 
 // Only the selected card has a variable height. Keep it mounted and subtract
 // its extra height when mapping scroll positions back to event indices.
-function windowRows(scroll, count, selected, jumping) {
+function windowRows(scroll, offsets, selected, jumping) {
+  const count = offsets.length-1;
   const height = scroll.viewport_size()?.height || 960;
-  const extra = Math.max(0, (scroll.content_size()?.height || 0) - count*ROW - 12);
+  const extra = Math.max(0, (scroll.content_size()?.height || 0) - offsets[count] - 12);
   const y = scroll.offset()?.y || 0;
-  const indexAt = px => Math.floor((px - (selected < 0 ? 0 : Math.min(extra, Math.max(0,px-selected*ROW)))) / ROW);
+  const indexAt = px => {
+    if (selected >= 0) px -= Math.min(extra, Math.max(0,px-offsets[selected]));
+    let lo=0, hi=count;
+    while (lo<hi) {
+      const mid = Math.floor((lo+hi)/2);
+      if (offsets[mid+1]<=px) lo=mid+1; else hi=mid;
+    }
+    return lo;
+  };
   const from = jumping ? selected - Math.ceil(height/ROW) : indexAt(y);
   const to = jumping ? selected + Math.ceil(height/ROW) : indexAt(y+height);
   return [Math.max(0,from-10),Math.min(count,to+11)];
@@ -36,8 +71,19 @@ function indexTree(tree) {
     }
   }
   function visit(entries, path) {
+    let owner = null;
     for (const entry of entries) {
-      rows.push({entry,path,branch:path.at(-1),fork:forks.has(entry.id)});
+      const row = {entry,path,branch:path.at(-1),fork:forks.has(entry.id)};
+      if (entry.role === 'user' || entry.role === 'assistant') {
+        owner = row;
+      } else if (owner) {
+        row.ownerId = owner.entry.id;
+        if (entry.role === 'summary') owner.summaryCount = (owner.summaryCount || 0) + 1;
+        else owner.toolCount = (owner.toolCount || 0) + 1;
+        if (entry.current) owner.groupCurrent = true;
+        if (entry.isError === true) owner.toolFailed = true;
+      }
+      rows.push(row);
       children(entry.id,path);
     }
   }
@@ -129,10 +175,14 @@ export default class Tree extends View {
     this.rows = [];
     this.search = this.requested = null;
     this.lastY = this.rangePage = 0;
+    this.filter = 0;
+    this.filterMenu = false;
     this.searching = false;
     this.windowed = false;
     this.reveal = null;
     this.open = new Set();
+    this.openGroups = new Set();
+    this.detailId = null;
     this.selected = this.stage = this.message = this.jump = this.pendingNumber = null;
     this.input.set_value('');
   }
@@ -143,7 +193,7 @@ export default class Tree extends View {
     const remaining = this.scroll.content_size().height - this.scroll.viewport_size().height - y;
     if (y < this.readY && remaining > 1) this.follow = false;
     if (y > this.readY && !this.searching && !this.input.value().trim() &&
-        remaining <= ROW) this.follow = true;
+        remaining <= ROW) this.follow = !this.filter;
     this.readY = y;
   }
   watch(cx,id,session,opening) {
@@ -227,6 +277,7 @@ export default class Tree extends View {
       }
       const arrived = tree && !this.tree;
       Object.assign(this,{id,session,base,live,tree,at,active:true,title:data?.title});
+      if (opening) this.openGroups.clear();
       if (explicit || opening || arrived) {
         this.stage = null;
         if (tree && this.pendingNumber != null) {
@@ -268,17 +319,23 @@ export default class Tree extends View {
     });
   }
   selectCurrent() {
-    this.select(this.rows.find(r => r.entry.current),true);
+    this.filter = 0;
+    this.filterMenu = false;
+    this.select(this.rows.find(r => r.entry.current),true,false);
   }
-  select(row,follow=false) {
+  select(row,follow=false,showDetail=true) {
+    // Automatic positioning only moves the scroll anchor. Cards require a user selection.
+    this.detailId = showDetail && row ? row.entry.id : null;
     this.motion = this.arrival = null;
     this.stage = null;
     this.full = false;
     this.requested = null;
     if (!row) return;
+    if (!filters[this.filter][1](row.entry)) this.filter = 0;
     this.follow = follow;
     row.path.forEach(b => this.open.add(b.id));
     this.rangePage = 0;
+    if (showDetail && row.ownerId && !this.filter && !this.searching) this.openGroups.add(row.ownerId);
     this.jump = this.selected = row.entry.id;
   }
   matches() {
@@ -286,7 +343,7 @@ export default class Tree extends View {
     if (!q) return [];
     if (this.search?.rows !== this.rows || this.search.q !== q) {
       const hits = this.rows.filter(({entry:e}) => `${label(e)} ${e.role}`.toLowerCase().includes(q) ||
-        (e.intent?.trim() && e.text.replace(/\s+/g,' ').toLowerCase().includes(q)));
+        (e.text.replace(/\s+/g,' ').toLowerCase().includes(q)));
       this.search = {rows:this.rows,q,hits};
     }
     return this.search.hits;
@@ -306,11 +363,13 @@ export default class Tree extends View {
     const icon = (name,color=accent) => svg(`mods/jcode-tree/${name}.svg`).size(16).flex_none().text_color(color);
     const action = (id,glyph,name,fn,color=accent) => click(bar().rounded(5).p(4)
       .child(icon(glyph,color)).when(!!name,el=>el.child(text(name,color))),id,fn);
-    const root = v_flex().size_full().px(12).text_size(12).text_color(t.foreground).bg(t.surface);
-    root.child(bar().h(38).child(icon('fork'))
+    const root = v_flex().size_full().px(14).text_size(12).text_color(t.foreground).bg(t.surface);
+    root.child(bar().h(42).child(icon('fork'))
       .child(text('会话树').font_semibold().text_size(15).flex_1())
       .child(action('search','search','',()=>{
         this.motion = this.arrival = this.jump = this.requested = this.reveal = null;
+        this.filterMenu=false;
+        this.filter=0;
         this.searching = !this.searching;
         if (this.searching) this.input.focus(); else this.input.set_value('');
       },this.searching?accent:t.muted).tooltip('搜索'))
@@ -319,7 +378,7 @@ export default class Tree extends View {
     root.child(div().h(1).bg(t.border).flex_none());
     const agent = current();
     if (!agent || agent.address !== this.id) return root.child(text('请选择本地 Jcode 会话',t.muted));
-    if (this.live) root.child(text('实时 · 只读',accent).py(6));
+
     const busy = this.tree?.entries?.length && this.tree.error === '会话正忙，请稍后重试';
     if (busy && !this.message) root.child(text('会话正忙，显示上次加载的记录',t.muted).py(6));
     else if (this.message || this.tree?.error) root.child(text(this.message || this.tree.error,danger).py(6));
@@ -327,7 +386,26 @@ export default class Tree extends View {
     const tint = alpha => accent?.startsWith('#') ? accent.slice(0,7)+alpha : t.selected;
     const tree = this.tree, matches = this.matches();
     root.child(bar().h(34).child(text(this.title || readable(agent.title)).text_size(14).font_semibold().flex_1().min_w(0).truncate())
-      .child(text(`${tree.branches.length+1} 条分支`,t.muted)));
+      .child(icon('branch',t.muted).size(13)).child(text(`${tree.branches.length+1} 条分支`,t.muted)));
+    const filtered = this.filter ? this.rows.filter(r=>filters[this.filter][1](r.entry)) : this.rows;
+    if (!this.searching) root.child(bar().h(26)
+      .child(click(bar().child(text(filters[this.filter][0],accent).font_semibold()).child(icon('down').size(12)),
+        'filter',()=>{this.filterMenu=!this.filterMenu;}))
+      .child(div().flex_1()).when(this.live,el=>el.child(text('实时 · 只读',accent).text_size(11)))
+      .child(text(filtered.length+' 个事件',t.muted)));
+    if (this.filterMenu && !this.searching) {
+      const menu = bar().h(30);
+      filters.forEach(([name],i)=>menu.child(button('filter-'+i,name,()=>{
+        this.filterMenu=false;
+        this.filter=i;
+        this.follow=false;
+        this.jump=this.reveal=this.requested=this.motion=this.arrival=this.stage=null;
+        const last = this.rows.findLast(r=>filters[i][1](r.entry));
+        if (last) this.select(last,false,false); else this.detailId=this.selected=null;
+      },this.filter===i?accent:t.muted).px(3)));
+      root.child(menu);
+    }
+    root.child(div().h(1).bg(t.border).flex_none());
     if (this.searching) root.child(bar().h(32).child(div().flex_1().min_w(0).child(Input.new(this.input)))
       .when(!!this.input.value(),el => el.child(text(`${matches.findIndex(r=>r.entry.id===this.selected)+1}/${matches.length}`,t.muted))
         .child(action('prev','up','',()=>this.locate(-1))).child(action('next','down','',()=>this.locate(1)))));
@@ -339,21 +417,30 @@ export default class Tree extends View {
         cx.notify();
       });
     // Track each visible path through its last child, including variable-height cards.
-    const visible = this.rows.filter(({path,branch,entry}) =>
+    const grouped = !this.filter && !this.searching;
+    const folded = id => grouped && !this.openGroups.has(id);
+    const visible = this.filter ? filtered : this.rows.filter(({path,branch,entry,ownerId}) =>
+      !(ownerId && folded(ownerId)) &&
       path.every(b => this.open.has(b.id) || (b === branch && b.entries[0] === entry)));
     const ends = new Map();
-    visible.forEach(({path},i) => path.forEach(b => ends.set(b,i)));
-    const toolWidth = 44;
-    const selectedIndex = visible.findIndex(r=>r.entry.id===this.selected);
-    const [lo,hi] = windowRows(this.scroll,visible.length,selectedIndex,this.jump && selectedIndex>=0);
+    const offsets = [0];
+    visible.forEach(({path,entry},i) => {
+      path.forEach(b => ends.set(b,i));
+      offsets.push(offsets[i] + (isTool(entry) ? ROW : 36));
+    });
+
+    const ownerId = grouped && this.rows.find(r=>r.entry.id===this.selected)?.ownerId;
+    const anchor = ownerId && folded(ownerId) ? ownerId : this.selected;
+    const selectedIndex = visible.findIndex(r=>r.entry.id===anchor);
+    const [lo,hi] = windowRows(this.scroll,offsets,selectedIndex,this.jump && selectedIndex>=0);
     this.windowed = lo>0 || hi<visible.length;
     this.lastY = this.scroll.offset()?.y || 0;
-    const jump = this.jump;
+    const jump = this.jump && anchor;
     this.reveal = null;
     let child = 0, cursor = 0;
     const gap = end => {
       if (end > cursor) {
-        list.child(div().flex_none().h((end-cursor)*ROW));
+        list.child(div().flex_none().h(offsets[end]-offsets[cursor]));
         child++;
       }
     };
@@ -362,29 +449,36 @@ export default class Tree extends View {
       gap(index);
       cursor = index+1;
       const row = visible[index];
+      const height = offsets[index+1]-offsets[index], center=height/2;
       const {entry:e,branch:b,path} = row;
-      const first = b && b.entries[0] === e;
-      const expanded = b && this.open.has(b.id);
-      const selected = this.selected === e.id && (!b || expanded);
+      const first = !this.filter && b && b.entries[0] === e;
+      const expanded = b && (this.filter || this.open.has(b.id));
+      const isCurrent = e.current || (row.groupCurrent && folded(e.id));
+      const selected = this.detailId === e.id && (!b || expanded);
       const depth = Math.min(path.length,5);
       const box = v_flex().relative().flex_none().pl(depth*16+20);
-      // Interrupt the parent track while showing a historical suffix.
+      // Continue the parent rail beside each local history branch.
+      for (let level=0;level<depth;level++) {
+        if (!level || ends.get(path[level-1]) > index)
+          box.child(div().absolute().left(level*16+7.5).top(0).bottom(0).w(1).bg(t.border));
+      }
       const last = b ? ends.get(b) : visible.length-1;
       const start = first || !index;
       if (!start || last !== index) {
-        const rail = div().absolute().left(depth*16+7.5).w(1).bg(t.border).top(start ? 14 : 0);
-        box.child(last === index ? rail.h(14) : rail.bottom(0));
+        const rail = div().absolute().left(depth*16+7.5).w(1).bg(t.border).top(start ? center : 0);
+        box.child(last === index ? rail.h(center) : rail.bottom(0));
       }
       if (first) box.child(icon('bend',t.muted).absolute().left(depth*16-8).top(0));
       const mark = first ? click(div().size(16).child(icon(expanded?'down':'right',t.muted)),`fold-${b.id}`,()=>{
         this.stage=null;
         if (expanded) this.open.delete(b.id); else this.open.add(b.id);
-      }) : icon(e.current?'current':selected?'selected':row.fork?'fork':b?'ring':'dot',e.current || selected ? accent : e.role==='user' ? t.foreground : t.muted);
-      const small = !first && !e.current && !selected && !row.fork;
-      if (small) box.child(div().absolute().left(depth*16).top(10).w(16).h(8).bg(t.surface));
-      box.child(mark.absolute().left(depth*16).top(6).when(!small,el=>el.bg(t.surface)));
+      }) : icon(isCurrent?'current':selected?'selected':row.fork?'fork':e.role==='assistant'?'ring':'dot',isCurrent || selected ? accent : isTool(e) ? t.muted : t.foreground);
+      const small = !first && !isCurrent && !selected && !row.fork;
+      if (small) box.child(div().absolute().left(depth*16).top(center-5).w(16).h(10).bg(t.surface));
+      const inset = small ? (isTool(e) ? 3 : -2) : 0;
+      box.child(mark.size(16-inset*2).absolute().left(depth*16+inset).top(center-8+inset).when(!small,el=>el.bg(t.surface)));
       if (first && !expanded) {
-        box.child(click(bar().h(ROW).bg(t.selected).rounded(5).px(4)
+        box.child(click(bar().h(height).bg(t.selected).rounded(5).px(4)
           .child(text(label(e),t.muted).flex_1().min_w(0).truncate())
           .child(text(`${b.entries.length} 个事件`,t.muted)),`open-${b.id}`,()=>{
             this.stage=null; this.open.add(b.id);
@@ -392,30 +486,55 @@ export default class Tree extends View {
       } else {
         const user = e.role === 'user', assistant = e.role === 'assistant';
         const tool = !user && !assistant && e.role !== 'summary';
-        const color = selected || e.current ? accent : user ? t.foreground : t.muted;
-        const line = bar().h(ROW)
-          .child(text(role(e),color).w(toolWidth).flex_none().truncate().tooltip(e.role))
-          .when(tool && typeof e.isError === 'boolean',el=>el.child(
-            text(e.isError?'失败':'成功',e.isError?danger:t.muted).flex_none().px(2)))
-          .child(text(selected ? (e.number != null ? `#${e.number}` : '') : preview(e),
-            selected || e.current ? accent : tool ? t.muted : t.foreground)
-            .flex_1().min_w(0).truncate().when(user,el=>el.font_semibold()))
-          .when(e.current,el=>el.child(text('当前',accent).bg(tint('18')).rounded(4).px(4)));
+        const failed = tool && e.isError === true;
+        const color = selected || isCurrent ? accent : tool ? t.muted : t.foreground;
+        const line = bar().h(height).gap(7).text_size(tool?12:13).when(tool && !selected && !failed,el=>el.opacity(.80));
+        if (tool) line.child(icon(tools[e.role]?.[1] || 'tool',color).size(14));
+        line.child(text(role(e),color).when(!tool,el=>el.w(38)).when(tool && !tools[e.role],el=>el.w(60))
+          .flex_none().truncate().tooltip(e.role).when(selected || user,el=>el.font_semibold()));
+        if (selected) {
+          if (e.number != null) line.child(text('#'+e.number,accent).text_size(11));
+          line.child(div().flex_1());
+        } else {
+          const title = preview(e);
+          const hit = this.searching && this.input.value().trim() && matches.includes(row);
+          line.child(text(title,failed ? danger : color).flex_1().min_w(0).truncate()
+            .when(!tool || failed,el=>el.font_semibold()).when(hit,el=>el.bg(t.selected)));
+        }
+        if (tool && typeof e.isError === 'boolean')
+          line.child(icon(failed?'error':'check',failed?danger:accent).size(14));
+        if (grouped && (row.toolCount || row.summaryCount)) {
+          const counts = [row.toolCount && row.toolCount+' 项工具',row.summaryCount && row.summaryCount+' 条摘要'].filter(Boolean).join(' · ');
+          const closed = folded(e.id);
+          const shade = row.toolFailed ? danger : accent;
+          const badge = bar().gap(2).flex_none().rounded(4).px(3).py(3)
+            .child(text(counts,shade).text_size(11))
+            .child(icon(closed?'right':'down',shade).size(12));
+          line.child(click(badge,'tools-'+e.id,()=>{
+            if (closed) this.openGroups.add(e.id); else this.openGroups.delete(e.id);
+            this.select(row,false,selected);
+          }).tooltip((closed?'展开':'收起')+counts+(row.toolFailed?'（含失败）':'')));
+        }
+        if (isCurrent) line.child(text('当前',accent).text_size(11).bg(tint('18')).rounded(4).px(4));
         const card = v_flex().rounded(7).when(selected,el=>el.border_1().border_color(tint('88')).pb(4));
         card.child(click(line.when(selected,el=>el.bg(tint('20')).px(8)),`entry-${e.id}`,()=>{
-          if (selected) {this.follow=false; this.selected=this.stage=this.jump=this.reveal=null;}
-          else this.select(row,e.current===true);
+          if (selected) {
+            this.detailId=this.stage=this.jump=this.reveal=this.requested=null;
+            this.follow=!!isCurrent && !this.filter && !this.searching;
+          } else this.select(row);
         }));
         if (selected) {
           const detail = v_flex().px(8);
-          card.child(detail);
+          // Herdr consumes an element when it is attached to its parent.
           const compact = preview(e);
-          const hasIntent = tool && !!e.intent?.trim();
-          const clipped = hasIntent || compact.length > 96 || e.text.includes('\n');
-          detail.child(text(hasIntent ? compact : this.full || !clipped ? e.text : compact.slice(0,96)+(compact.length>96?'…':''))
-            .py(7).when(user,el=>el.font_semibold()));
-          if (hasIntent && this.full) detail.child(text(e.text).py(7));
-          detail.child(div().h(1).bg(t.border).flex_none());
+          const clipped = compact.length > 96 || e.text.includes('\n') || compact !== e.text;
+          const short = compact.length > 96 ? compact.slice(0,96)+'…' : compact;
+          const firstLine = !tool && e.text.includes('\n') ? preview({...e,text:e.text.split('\n',1)[0]}) : '';
+          const title = firstLine && firstLine.length < 40 && short.startsWith(firstLine+' ') ? firstLine : short;
+          detail.child(text(title,failed?danger:t.foreground).font_semibold().text_size(13).py(7));
+          if (this.full && clipped) detail.child(text(e.text).py(7));
+          else if (short !== title) detail.child(text(short.slice(title.length+1)).pb(7));
+          if (clipped || !this.live || b) detail.child(div().h(1).bg(t.border).flex_none());
           const more = () => button('full',this.full?'收起':tool?'查看原始输出':assistant?'查看完整回复':'查看全文',()=>{
             this.full = !this.full;
             this.follow = false;
@@ -463,22 +582,25 @@ export default class Tree extends View {
               .child(button('delete','删除分支…',()=>{this.stage='confirm';},danger)));
           } else if (!this.live) {
             const actions = bar().gap(4);
-            const rewind = button('rewind',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}).px(2).text_size(11);
+            const rewind = action('rewind',user?'pencil':'return',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}).px(1).text_size(11);
             if (tool && clipped) actions.child(more());
             if (!tool) actions.child(rewind);
+            actions.child(div().flex_1());
             if (e.role !== 'summary') actions.child(button('jump','跳到聊天',cx=>this.send('jump',cx,row)).px(2).text_size(11));
+            if (tool || clipped) actions.child(div().flex_1());
             if (tool) actions.child(rewind);
             if (!tool && clipped) actions.child(more());
             detail.child(actions);
           } else if (clipped) detail.child(bar().child(more()));
+          card.child(detail);
         }
         box.child(card);
       }
       const motion = this.motion;
-      if (motion && (motion.dy || (selected && this.arrival.fresh))) {
+      if (motion && (motion.dy || (isCurrent && this.arrival.fresh))) {
         box.id('tree-motion-'+motion.id+'-'+e.id);
         if (motion.dy) box.top(motion.start ? motion.dy : 0).transition('top',{duration:190,easing:'ease-out'});
-        if (selected && this.arrival.fresh) box.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
+        if (isCurrent && this.arrival.fresh) box.opacity(motion.start ? .45 : 1).transition('opacity',{duration:160,easing:'ease-out'});
       }
       list.child(box);
       if (jump === e.id) this.reveal = child;
@@ -486,7 +608,7 @@ export default class Tree extends View {
     }
     gap(visible.length);
     if (!visible.length) list.child(text('暂无会话事件',t.muted));
-    return root.child(list).child(div().h(1).bg(t.border).flex_none()).child(bar().h(36)
+    return root.child(list).child(div().h(1).bg(t.border).flex_none()).child(bar().h(42)
       .child(action('current','current','定位当前',()=>this.selectCurrent()))
       .child(action('collapse','collapse','收起分支',()=>{this.open.clear(); this.stage=null;},t.muted)));
   }

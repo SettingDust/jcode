@@ -92,10 +92,13 @@ impl Live {
 fn preview(app: &App, session: &str) -> Value {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut entries = Vec::new();
-    let mut add = |id: String, role: &str, content: &str| {
+    let mut add = |id: String, role: &str, content: &str, intent: Option<&str>| {
         let raw: String = content.trim_start().chars().take(180).collect();
         let text = crate::message::redact_secrets(&raw);
-        entries.push(json!({"id":id,"role":role,"text":text,"current":false}));
+        let intent = intent.map(|s| {
+            crate::message::redact_secrets(&s.chars().take(180).collect::<String>()).to_string()
+        });
+        entries.push(json!({"id":id,"role":role,"text":text,"intent":intent,"current":false}));
     };
     let rows = &app.display_messages;
     let start = rows.len().saturating_sub(128);
@@ -108,11 +111,16 @@ fn preview(app: &App, session: &str) -> Value {
         for (index, m) in rows.iter().enumerate().skip(i) {
             match m.role.as_str() {
                 "user" | "assistant" if !m.content.is_empty() => {
-                    add(format!("live-{index}"), &m.role, &m.content)
+                    add(format!("live-{index}"), &m.role, &m.content, None)
                 }
                 "tool" => {
                     if let Some(tool) = &m.tool_data {
-                        add(format!("live-tool-{}", tool.id), &tool.name, &m.content)
+                        add(
+                            format!("live-tool-{}", tool.id),
+                            &tool.name,
+                            &m.content,
+                            tool.intent.as_deref(),
+                        )
                     }
                 }
                 _ => {}
@@ -124,6 +132,7 @@ fn preview(app: &App, session: &str) -> Value {
             format!("live-tool-{}", tool.id),
             &tool.name,
             tool.intent.as_deref().unwrap_or("执行中…"),
+            None,
         );
     }
     if !app.streaming.streaming_text.is_empty() {
@@ -131,6 +140,7 @@ fn preview(app: &App, session: &str) -> Value {
             format!("live-{}", rows.len()),
             "assistant",
             &app.streaming.streaming_text,
+            None,
         );
     }
     entries.drain(..entries.len().saturating_sub(128));
@@ -341,7 +351,21 @@ mod tests {
         assert_eq!(rows[2]["current"], true);
         assert_eq!(rows[2]["text"].as_str().unwrap().chars().count(), 180);
         assert!(!tail.to_string().contains("hidden"));
-        app.herdr_panels.get_mut().session = id;
+        app.herdr_panels.get_mut().session = id.clone();
+        let mut done = crate::tui::app::DisplayMessage::system("result: {}");
+        done.role = "tool".into();
+        done.tool_data = Some(crate::message::ToolCall {
+            name: "terminal".into(),
+            id: "done".into(),
+            input: json!({"intent":"检查进程", "command":"hidden"}),
+            ..Default::default()
+        });
+        // Remote and local events extract intent before display storage compacts input.
+        done.tool_data.as_mut().unwrap().refresh_intent_from_input();
+        app.push_display_message(done);
+        let updated = preview(&app, &id);
+        assert_eq!(updated["entries"][1]["intent"], "检查进程");
+        assert!(!updated.to_string().contains("hidden"));
         app.herdr_panels.get_mut().live = live;
         app.poll_herdr_tree();
         assert!(app.herdr_panels.borrow().live.dirty);

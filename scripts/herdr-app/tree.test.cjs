@@ -14,12 +14,18 @@ async function harness(explicit=false, initial, extra={}) {
   const panel={id:'panel',children:[{id:'panel-body',active:'tree'}]};
   const watches=[], writes=[], clicks=new Map(), pending=[];
   let query='';
-  const texts=[], timers=[], rows=[], tips=[];
+  const icons=[], texts=[], timers=[], rows=[], tips=[];
   let y=0, notified=false, wheel;
   const after=[], transitions=[];
+  const attached = new WeakSet();
   function el() {
     let id;
     const node = new Proxy({}, {get:(_,key)=>(...args)=>{
+      assert.ok(!attached.has(node), 'cannot modify an attached element');
+      if(key==='child' && args[0] && typeof args[0]==='object') {
+        assert.ok(!attached.has(args[0]), 'elements are single-use');
+        attached.add(args[0]);
+      }
       if(key==='when' && args[0]) args[1](node);
       if(key==='child' && typeof args[0]==='string') texts.push(args[0]);
       if(key==='id') {
@@ -36,7 +42,7 @@ async function harness(explicit=false, initial, extra={}) {
   }
   const cx={notify(){notified=true;},stop_propagation(){},spawn:f=>pending.push(f(cx)),timer:{after(ms,fn){after.push(()=>fn(cx));},every(ms,fn){timers.push({ms,fn});}}};
   const Tree=vm.runInNewContext(source+'\nTree',{
-    Date:{now:()=>now},run:()=>{panel.hidden=true;},View:class {},div:el,svg:el,v_flex:el,h_flex:el,theme:()=>({}),readable:()=>'',
+    Date:{now:()=>now},run:()=>{panel.hidden=true;},View:class {},div:el,svg:path=>{icons.push(path.split('/').pop());return el();},v_flex:el,h_flex:el,theme:()=>({}),readable:()=>'',
     Input:{new:el},InputState:{new:()=>({value:()=>query,set_value:v=>query=v,on(){},focus(){}})},
     ScrollHandle:{new:()=>({offset:()=>({y}),viewport_size:()=>({height:560}),
       content_size:()=>({height:((data.tree?.entries?.length||0)+(data.treeLive?.entries?.length||0))*28+12}),scroll_to_item(){}})},checking:()=>false,current:()=>({address:'tab'}),home:()=>'/home',
@@ -53,7 +59,7 @@ async function harness(explicit=false, initial, extra={}) {
   await flush();
   function click(...ids){for(const id of ids){ clicks.clear(); view.render(cx); clicks.get('tree-'+id)(null,cx); }}
   function render(){
-    rows.length=texts.length=tips.length=0;
+    icons.length=rows.length=texts.length=tips.length=0;
     view.render(cx);
     return [...rows];
   }
@@ -62,7 +68,7 @@ async function harness(explicit=false, initial, extra={}) {
     for(const {ms,fn} of timers) if(ms<500) fn(cx);
     assert.ok(notified,'scroll should request a redraw');
   }
-  return {wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
+  return {icons,wheel:y=>wheel({delta:{y}},cx),after,transitions,panel,watches,advance:ms=>now+=ms,view,tree,data,texts,tips,cx,writes,click,render,scrollTo,flush,refresh:async()=>{view.refresh(cx);await flush();}};
 }
 
 function historyOf(size){
@@ -89,6 +95,18 @@ test('3000 entries render a bounded window, scroll and search outside it',async(
   view.locate(0);
   assert.equal(view.selected,'e2999');
   windowAt('e2999');
+});
+
+test('mixed message and tool heights keep the visible window on its scroll offset',async()=>{
+  const tree=historyOf(3000);
+  tree.entries.forEach((e,i)=>{ if (i%2===0) e.role='assistant'; });
+  const {render,scrollTo,view}=await harness(true,tree);
+  for (const e of tree.entries) if (e.role==='assistant') view.openGroups.add(e.id);
+  render(); scrollTo(0); render();
+  scrollTo(750*(36+28));
+  const rows=render();
+  assert.ok(rows.includes('e1501') && !rows.includes('e1715'));
+  assert.ok(rows.length<=80);
 });
 
 test('manual list, nested search, branch switch and explicit number',async()=>{
@@ -219,6 +237,7 @@ test('new revisions follow current until scroll, selection or search locks readi
   const {view,data,refresh,click,render,scrollTo}=await harness(false,historyOf(100));
   async function append(n){data.tree={...historyOf(n),revision:'r'+n}; await refresh();}
   await append(101); assert.equal(view.selected,'e101');
+  click('tools-e1','current');
   render(); scrollTo(0); render(); scrollTo(2280); scrollTo(1000);
   await append(102); assert.equal(view.selected,'e101'); assert.equal(view.jump,null);
   scrollTo(2308); await append(103); assert.equal(view.selected,'e103');
@@ -324,9 +343,10 @@ test('tool intent and nullable status preserve output search and expansion',asyn
   Object.assign(tree.entries[1],{intent:null,isError:null});
   Object.assign(tree.entries[2],{intent:'读取配置',isError:false});
   Object.assign(tree.entries[4],{intent:'检查日志',isError:true,text:'Missing\nFile'});
-  const {view,render,texts,click}=await harness(true,tree);
+  const {view,render,texts,icons,click}=await harness(true,tree);
   render();
-  for(const value of ['成功','失败','读取配置','检查日志','note2'])
+  for(const icon of ['check.svg','error.svg']) assert.equal(icons.filter(x=>x===icon).length,1);
+  for(const value of ['读取配置','检查日志','note2'])
     assert.equal(texts.filter(t=>t===value).length,1,value);
   assert.ok(!texts.includes('Missing\nFile'));
   for(const q of ['检查日志','missing file']) {
@@ -334,4 +354,82 @@ test('tool intent and nullable status preserve output search and expansion',asyn
     assert.equal(view.matches().map(r=>r.entry.id).join(),'e5');
   }
   click('full'); render(); assert.ok(texts.includes('Missing\nFile'));
+});
+
+test('compact rows, raw search and event filters keep the original tree',async()=>{
+  const tree=historyOf(6);
+  Object.assign(tree.entries[1],{role:'assistant',text:'**完成** `检查`'});
+  Object.assign(tree.entries[2],{role:'terminal',text:'[terminal] result: {"raw":"detail"}',intent:'检查版本',isError:true});
+  const {click,render,texts,icons,writes,view}=await harness(false,tree);
+  assert.equal(writes.shift()?.op,'list');
+  assert.deepEqual(render(),['e1','e2']);
+  assert.ok(texts.includes('4 项工具') && icons.includes('current.svg'));
+  click('tools-e2'); render();
+  assert.ok(texts.includes('完成 检查') && texts.includes('终端') && texts.includes('6 个事件'));
+  assert.ok(icons.includes('ring.svg') && icons.includes('terminal.svg'));
+  click('filter','filter-1'); assert.deepEqual(render(),['e1','e2']);
+  click('filter','filter-3'); assert.deepEqual(render(),['e3']);
+  click('search'); view.input.set_value('raw'); view.locate(0);
+  assert.equal(view.selected,'e3'); assert.equal(view.filter,0);
+  click('full'); render(); assert.ok(texts.includes(tree.entries[2].text));
+  assert.deepEqual(writes,[]);
+});
+
+test('summaries share the preceding message group without interrupting tool order',async()=>{
+  const tree=historyOf(7);
+  ['summary','user','read','summary','terminal','assistant','summary'].forEach((role,i)=>tree.entries[i].role=role);
+  const {render,click,texts,view,icons}=await harness(false,tree,{treeWatch:true});
+  assert.deepEqual(render(),['e1','e2','e6']);
+  assert.ok(texts.includes('2 项工具 · 1 条摘要') && texts.includes('1 条摘要'));
+  assert.ok(icons.includes('current.svg') && texts.includes('当前'));
+  click('tools-e2');assert.deepEqual(render(),['e1','e2','e3','e4','e5','e6']);
+  click('tools-e2','tools-e6');assert.deepEqual(render(),['e1','e2','e6','e7']);
+  click('tools-e6','search');view.input.set_value('note4');view.locate(0);
+  assert.equal(view.selected,'e4');assert.ok(render().includes('e4'));
+  click('search');assert.deepEqual(render(),['e1','e2','e6']);
+});
+
+test('tool groups stay independent across messages, live updates and search',async()=>{
+  const tree=historyOf(6);
+  tree.entries[3].role='assistant';
+  const {view,click,render,data,texts,refresh,writes}=await harness(false,tree,{treeWatch:true});
+  assert.deepEqual(render(),['e1','e4']);
+  assert.equal(texts.filter(s=>s==='2 项工具').length,2);
+  data.treeLive={session:'s',revision:'live',entries:[{role:'read',text:'needle',id:'l',current:true}]};
+  await refresh();
+  assert.deepEqual(render(),['e1','e4']);
+  assert.ok(texts.includes('3 项工具') && texts.includes('当前'));
+  assert.equal(view.reveal,1);
+  click('tools-e1'); assert.deepEqual(render(),['e1','e2','e3','e4']);
+  click('tools-e4'); assert.equal(render().length,7);
+  click('entry-e5','tools-e4'); assert.deepEqual(render(),['e1','e2','e3','e4']);
+  assert.equal(view.detailId,null);
+  click('search'); view.input.set_value('needle'); view.locate(0);
+  assert.ok(render().includes('l'));
+  click('search'); assert.deepEqual(render(),['e1','e2','e3','e4']);
+  view.active=false;await refresh();assert.deepEqual(render(),['e1','e4']);
+  assert.deepEqual(writes,[]);
+});
+
+test('current user and assistant stay compact until explicitly clicked',async()=>{
+  for (const role of ['user','assistant']) {
+    const tree=historyOf(2);
+    Object.assign(tree.entries[1],{role,text:'第一行\n第二行'});
+    const {click,render,view,texts,icons,data,refresh}=await harness(false,tree,{treeWatch:true});
+    function compact(){
+      render();
+      assert.ok(icons.includes('current.svg') && texts.includes('当前'));
+      assert.ok(texts.includes('第一行 第二行') && !texts.includes('跳到聊天'));
+      assert.equal(view.detailId,null);
+    }
+    compact();
+    click('entry-e2'); render();
+    assert.ok(texts.includes('跳到聊天') && texts.includes('第二行'));
+    click('entry-e2'); compact();
+    click('entry-e1','current'); compact();
+    data.treeLive={session:'s',revision:'stream',entries:[{id:'live',current:true,role,text:'第一行\n第二行'}]};
+    await refresh();compact();assert.equal(view.selected,'live');
+    delete data.treeLive;await refresh();compact();
+    click('entry-e2');view.active=false;await refresh();compact();
+  }
 });
