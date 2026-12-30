@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Jcode · 会话树实验</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #101319;
+      color: #e3e7ed;
+      font:
+        14px/1.65 "Segoe UI",
+        "Microsoft YaHei",
+        sans-serif;
+      --line: #303640;
+      --mint: #83e5c4;
+      --dim: #a1acbc;
+      color-scheme: dark;
+    }
+    main {
+      max-width: 1180px;
+      margin: auto;
+      padding: 22px;
+    }
+    header,
+    nav,
+    footer,
+    .row,
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header {
+      margin-bottom: 20px;
+    }
+    b {
+      font-weight: 600;
+    }
+    small,
+    time,
+    label,
+    footer {
+      font-size: 12px;
+      color: var(--dim);
+    }
+    .push {
+      margin-left: auto;
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      background: #1a202a;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 6px 12px;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      background: #303948;
+    }
+    button:focus-visible,
+    input:focus,
+    textarea:focus {
+      outline: 2px solid #8daeff;
+      outline-offset: 1px;
+    }
+    .hot {
+      background: var(--mint);
+      color: #112921;
+      font-weight: 600;
+    }
+    .hot:hover {
+      background: #a5f8dd;
+    }
+    em,
+    .mint {
+      font-style: normal;
+      color: var(--mint);
+    }
+    h1 {
+      font-size: 19px;
+      margin: 0;
+    }
+    h2 {
+      font-size: 22px;
+      line-height: 1.45;
+      margin: 17px 0 10px;
+    }
+    nav {
+      padding: 14px 18px;
+      border: 1px solid var(--line);
+      border-radius: 12px 12px 0 0;
+      background: #1d222b;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(312px, 38%) 1fr;
+      border: 1px solid var(--line);
+      border-top: 0;
+      border-radius: 0 0 12px 12px;
+      overflow: hidden;
+    }
+    aside {
+      background: #151920;
+      border-right: 1px solid var(--line);
+      padding: 16px 10px;
+    }
+    article {
+      padding: 24px;
+      min-width: 0;
+      background: #191e26;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .bar {
+      margin: 0 6px 12px;
+      flex-wrap: nowrap;
+    }
+    .bar input {
+      width: 0;
+      flex: 1;
+      background: #0f1218;
+    }
+    .bar button {
+      padding: 6px 9px;
+    }
+    #tree {
+      height: 390px;
+      overflow: auto;
+      scrollbar-width: thin;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      padding: 8px 8px;
+      gap: 8px;
+      cursor: pointer;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      position: relative;
+    }
+    .item:hover {
+      background: #232b35;
+    }
+    .item[aria-selected="true"] {
+      background: #223c3a;
+      border-color: #37665b;
+    }
+    .item:focus-visible {
+      outline: 2px solid #99b4ff;
+      outline-offset: -2px;
+    }
+    .item span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .twist {
+      width: 24px;
+      height: 26px;
+      padding: 0;
+      background: none;
+      border: none;
+      color: #b1bbce;
+    }
+    .child {
+      margin-left: 19px;
+      border-left: 1px solid #39424f;
+      padding-left: 9px;
+    }
+    .dot {
+      color: #8190a7;
+      width: 17px;
+      text-align: center;
+    }
+    .copy {
+      flex: 1;
+      min-height: 180px;
+      overflow-wrap: anywhere;
+    }
+    .copy p {
+      color: #c0cad8;
+      max-width: 54ch;
+    }
+    .code {
+      font:
+        13px/1.7 Consolas,
+        monospace;
+      background: #10151d;
+      border-radius: 8px;
+      padding: 14px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: #a6e3d1;
+    }
+    .draft {
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+    textarea {
+      display: block;
+      width: 100%;
+      margin-top: 7px;
+      background: #11161e;
+      resize: vertical;
+    }
+    footer {
+      margin-top: 14px;
+    }
+    dialog {
+      background: #1b222d;
+      color: inherit;
+      border: 1px solid #465267;
+      border-radius: 14px;
+      padding: 24px;
+      width: min(410px, 93vw);
+    }
+    dialog::backdrop {
+      background: #05080dbc;
+    }
+    #status {
+      color: #efc480;
+      min-height: 20px;
+      font-size: 13px;
+    }
+    #latest {
+      color: var(--mint);
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .compact .grid {
+      grid-template-columns: 1fr;
+    }
+    .compact #tree {
+      height: 240px;
+    }
+    .compact aside {
+      border-right: none;
+    }
+    .compact article {
+      border-top: 1px solid var(--line);
+    }
+    @media (max-width: 710px) {
+      main {
+        padding: 9px;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      #tree {
+        height: 230px;
+      }
+      article {
+        padding: 16px;
+      }
+      aside {
+        border-right: none;
+      }
+      header {
+        gap: 7px;
+      }
+      .push {
+        margin-left: 0;
+      }
+      nav {
+        padding: 10px;
+      }
+      h2 {
+        font-size: 19px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <b class="mint">↳ &nbsp; JCODE</b>
+      <h1>会话树</h1>
+      <small>交互试验 · 模拟数据</small
+      ><button class="push" id="model">试用 B · 搜索优先</button
+      ><button id="reset">重置</button>
+    </header>
+    <nav>
+      <b>终端退出回执</b><small>当前分支</small><em id="active"></em
+      ><button class="push" id="latest" hidden></button
+      ><button id="add">＋ 模拟新消息</button>
+    </nav>
+    <div class="grid">
+      <aside>
+        <div class="bar">
+          <input
+            type="search"
+            id="q"
+            placeholder="搜索消息或工具　/"
+            aria-label="搜索消息或工具"
+          /><button id="clear">清除</button>
+        </div>
+        <div id="tree" role="tree" aria-label="会话分支"></div>
+      </aside>
+      <article>
+        <div class="copy" id="preview"></div>
+        <div class="row">
+          <button id="back">← 返回上次位置</button
+          ><button id="go" class="hot push">切换到此分支…</button>
+        </div>
+        <div role="status" id="status"></div>
+        <div class="draft">
+          <label for="draft">当前草稿 · 切换时保留，不会发送</label
+          ><textarea rows="2" id="draft">
+请保留原始退出码，检查下一条命令。</textarea
+          >
+        </div>
+      </article>
+    </div>
+    <footer>
+      ↑ ↓ 浏览　← → 折叠 / 展开　Enter 预览　Esc 返回<label class="push"
+        ><input id="fail" type="checkbox" /> 下次切换模拟失败</label
+      >
+    </footer>
+  </main>
+  <dialog id="modal" aria-labelledby="ask">
+    <b class="mint">切换会话分支</b>
+    <h2 id="ask"></h2>
+    <p>保留草稿和原分支记录。不会执行历史命令。</p>
+    <div class="row">
+      <button id="cancel" autofocus>取消</button
+      ><button class="hot push" id="confirm">确认切换</button>
+    </div>
+  </dialog>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      q = $("q"),
+      tree = $("tree"),
+      modal = $("modal");
+    const branches = ["排查记录", "原生 ConPTY", "Herdr 验证"];
+    // id, parent, branch, title, preview, output
+    const rows = [
+      [
+        "root",
+        "",
+        0,
+        "定位缺失回执",
+        "为什么测试已经结束，终端却显示结果未知？",
+      ],
+      [
+        "log",
+        "root",
+        0,
+        "核对历史任务",
+        "Shell 在写入回执之前退出。",
+        "exit code 101 · missing receipt",
+      ],
+      [
+        "local",
+        "root",
+        1,
+        "原生 ConPTY",
+        "通过脚本边界捕获显式退出，保留常驻进程。",
+      ],
+      ["tools", "local", 1, "2 项工具调用", "展开查看复现过程和失败原因。"],
+      [
+        "err",
+        "tools",
+        1,
+        "复现退出失败",
+        "旧版执行 exit 后丢失回执，无法确认任务结果。",
+        "PowerShell › exit 101\nunknown (no receipt)",
+      ],
+      [
+        "fix",
+        "tools",
+        1,
+        "验证修复结果",
+        "回执记录了真实退出码。",
+        "exit_code = 101",
+      ],
+      [
+        "state",
+        "local",
+        1,
+        "检查变量保留",
+        "同一 Shell 中变量仍可用。",
+        "receipt-next=42",
+      ],
+      ["herdr", "root", 2, "Herdr 验证", "实测后台任务的等待与回收。"],
+      [
+        "wait",
+        "herdr",
+        2,
+        "读取后台结果",
+        "已获取失败命令的真实退出码。",
+        "state = failed · exit_code = 101",
+      ],
+      [
+        "done",
+        "herdr",
+        2,
+        "验证下一条命令",
+        "终端仍可用，当前草稿未受影响。",
+        "receipt-next=42\nexit_code = 0",
+      ],
+    ];
+    let branch = 2,
+      sel = "done",
+      openSet = new Set(["root", "local", "herdr"]),
+      historyStack = [],
+      compact = location.hash === "#search",
+      unread = 0,
+      count = 0,
+      visible = [];
+    const find = (id) => rows.find((r) => r[0] === id),
+      children = (id) => rows.some((r) => r[1] === id);
+    function remember() {
+      historyStack.push({
+        sel,
+        open: [...openSet],
+        query: q.value,
+        scroll: tree.scrollTop,
+      });
+    }
+    function show(id, focus = true) {
+      sel = id;
+      render(focus);
+    }
+    function restore() {
+      const s = historyStack.pop();
+      if (!s) return;
+      openSet = new Set(s.open);
+      q.value = s.query;
+      show(s.sel, true);
+      tree.scrollTop = s.scroll;
+    }
+    function reveal(id) {
+      for (let p = find(id)[1]; p; p = find(p)[1]) openSet.add(p);
+    }
+    function toggle(id) {
+      if (!children(id) || q.value) return;
+      remember();
+      openSet.has(id) ? openSet.delete(id) : openSet.add(id);
+      show(id);
+    }
+    function render(focus = false) {
+      const query = q.value.trim().toLowerCase(),
+        flat = compact || !!query;
+      visible = rows.filter(([id, p, b, t, body, out]) => {
+        if (query)
+          return [t, body, out].join(" ").toLowerCase().includes(query);
+        if (flat) return true;
+        while (p) {
+          if (!openSet.has(p)) return false;
+          p = find(p)[1];
+        }
+        return true;
+      });
+      if (compact) visible.reverse();
+      else if (!flat) {
+        const visit = (parent) =>
+          visible
+            .filter((r) => r[1] === parent)
+            .flatMap((r) => [r, ...visit(r[0])]);
+        visible = visit("");
+      }
+      if (!visible.some((r) => r[0] === sel)) sel = visible[0]?.[0];
+      document.querySelector("main").classList.toggle("compact", compact);
+      $("model").textContent = compact
+        ? "试用 A · 分支浏览"
+        : "试用 B · 搜索优先";
+      $("active").textContent = branches[branch];
+      tree.replaceChildren();
+      if (!sel) tree.textContent = "没有匹配项，试试「回执」或清除搜索。";
+      for (const [id, p, b, t] of visible) {
+        let level = 1;
+        for (let a = p; a; a = find(a)[1]) level++;
+        const row = document.createElement("div");
+        row.className = "item";
+        row.id = "node-" + id;
+        row.setAttribute("role", "treeitem");
+        row.setAttribute("aria-level", flat ? 1 : level);
+        row.setAttribute("aria-selected", sel === id);
+        row.tabIndex = sel === id ? 0 : -1;
+        if (!flat) row.style.marginLeft = (level - 1) * 15 + "px";
+        const fold = children(id) && !flat;
+        row.innerHTML =
+          (fold
+            ? `<button tabindex="-1" class="twist" aria-label="${openSet.has(id) ? "折叠" : "展开"}${t}">${openSet.has(id) ? "▾" : "▸"}</button>`
+            : `<i class="dot">${p ? "└" : "◆"}</i>`) +
+          `<span>${t}</span><small>${flat ? branches[b] : id === rows.filter((r) => r[2] === branch).at(-1)[0] ? "● 当前" : ""}</small>`;
+        if (fold) {
+          row.setAttribute("aria-expanded", openSet.has(id));
+          row.firstChild.onclick = (e) => {
+            e.stopPropagation();
+            toggle(id);
+          };
+        }
+        row.onclick = () => {
+          if (sel !== id) remember();
+          show(id);
+        };
+        tree.append(row);
+      }
+      const r = find(sel);
+      $("preview").innerHTML = r
+        ? `<small>只读预览　/　${branches[r[2]]}</small><h2>${r[3]}</h2><p>${r[4]}</p>${r[5] ? `<div class="code">${r[5]}</div>` : ""}`
+        : "<small>等待选择</small>";
+      $("go").hidden = !r || r[2] === branch;
+      $("go").textContent = "切换到此分支…";
+      $("back").disabled = !historyStack.length;
+      $("status").textContent = "";
+      $("latest").hidden = !unread;
+      $("latest").textContent = `↓ ${unread} 条新消息`;
+      if (sel) {
+        let el = $("node-" + sel);
+        if (focus) el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "nearest" });
+      }
+    }
+    let searchOrigin;
+    function clearSearch() {
+      q.value = "";
+      if (searchOrigin) {
+        historyStack.length = searchOrigin.depth;
+        sel = searchOrigin.sel;
+        render();
+        tree.scrollTop = searchOrigin.scroll;
+        searchOrigin = null;
+      } else render();
+      q.focus();
+    }
+    q.oninput = () => {
+      if (!q.value.trim()) return clearSearch();
+      if (!searchOrigin)
+        searchOrigin = {
+          sel,
+          scroll: tree.scrollTop,
+          depth: historyStack.length,
+        };
+      render();
+    };
+    q.onkeydown = (e) => {
+      if (!e.isComposing && ["Enter", "ArrowDown"].includes(e.key) && sel) {
+        e.preventDefault();
+        show(sel);
+      }
+    };
+    $("clear").onclick = clearSearch;
+    tree.onkeydown = (e) => {
+      let k = e.key;
+      if (
+        !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Enter"].includes(
+          k,
+        )
+      )
+        return;
+      e.preventDefault();
+      let i = visible.findIndex((r) => r[0] === sel),
+        p = find(sel)[1];
+      if (k === "Enter") return show(sel);
+      if (k === "ArrowDown" || k === "ArrowUp") {
+        let next = visible[i + (k === "ArrowDown" ? 1 : -1)];
+        if (next) {
+          remember();
+          show(next[0]);
+        }
+        return;
+      }
+      if (compact || q.value) return;
+      if (k === "ArrowLeft") {
+        if (openSet.has(sel)) toggle(sel);
+        else if (p) show(p);
+      } else if (children(sel)) {
+        if (!openSet.has(sel)) toggle(sel);
+        else show(visible[i + 1][0]);
+      }
+    };
+    document.onkeydown = (e) => {
+      if (modal.open || e.isComposing || e.target === $("draft")) return;
+      if (e.key === "/" && e.target !== q) {
+        e.preventDefault();
+        q.focus();
+        q.select();
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (q.value) $("clear").click();
+        else restore();
+      }
+    };
+    $("model").onclick = () => {
+      compact = !compact;
+      if (sel) reveal(sel);
+      historyStack = [];
+      searchOrigin = null;
+      render();
+      if (compact) q.focus();
+    };
+    $("back").onclick = restore;
+    $("go").onclick = () => {
+      $("ask").textContent =
+        `从「${branches[branch]}」切换到「${branches[find(sel)[2]]}」？`;
+      modal.showModal();
+    };
+    $("cancel").onclick = () => modal.close();
+    $("confirm").onclick = () => {
+      modal.close();
+      if ($("fail").checked) {
+        $("fail").checked = false;
+        $("status").textContent = "暂时无法连接，仍在原分支。";
+        $("go").textContent = "重试切换";
+        $("go").focus();
+        return;
+      }
+      branch = find(sel)[2];
+      q.value = "";
+      reveal(sel);
+      historyStack = [];
+      searchOrigin = null;
+      unread = 0;
+      show(sel);
+      $("status").textContent = "已切换，原草稿已保留。";
+    };
+    $("add").onclick = () => {
+      const scroll = tree.scrollTop;
+      rows.push([
+        "new" + ++count,
+        ["root", "local", "herdr"][branch],
+        branch,
+        "更新记录 " + count,
+        "后台已完成第 " + count + " 次状态检查。",
+      ]);
+      unread++;
+      render();
+      tree.scrollTop =
+        scroll +
+        (compact && !q.value && scroll > 0 ? tree.firstChild.offsetHeight : 0);
+    };
+    $("latest").onclick = () => {
+      remember();
+      q.value = "";
+      unread = 0;
+      const id = rows.filter((r) => r[2] === branch).at(-1)[0];
+      reveal(id);
+      show(id);
+    };
+    $("reset").onclick = () => location.reload();
+    render();
+    if (compact) q.focus();
+  </script>
+</html>

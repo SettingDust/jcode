@@ -1,0 +1,268 @@
+{
+  "version": "2.28",
+  "children": [
+    {
+      "type": "page",
+      "id": "page",
+      "name": "会话树 · 交互试验",
+      "children": [
+        {
+          "type": "browser",
+          "id": "CbLjs",
+          "x": 0,
+          "y": 300,
+          "name": "分支浏览",
+          "width": 1040,
+          "height": 875,
+          "url": "session-tree.html"
+        },
+        {
+          "type": "browser",
+          "id": "uSgsz",
+          "x": 1070,
+          "y": 300,
+          "name": "搜索优先",
+          "width": 1040,
+          "height": 875,
+          "url": "session-tree.html#search",
+          "scrollY": 100
+        },
+        {
+          "type": "frame",
+          "id": "d55Zv",
+          "x": 0,
+          "y": 0,
+          "name": "会话树 · 交互路线",
+          "width": 2110,
+          "height": 280,
+          "fill": "#131821",
+          "cornerRadius": 14,
+          "layout": "none",
+          "children": [
+            {
+              "type": "text",
+              "id": "zTg1g",
+              "x": 32,
+              "y": 18,
+              "name": "JCODE    /    会话树     ·     先查看，再决定是否切换",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 28,
+              "fontWeight": "normal",
+              "content": "JCODE    /    会话树     ·     先查看，再决定是否切换"
+            },
+            {
+              "type": "text",
+              "id": "a9db8y",
+              "x": 1530,
+              "y": 25,
+              "name": "试一试    搜索「退出失败」，模拟新消息后返回",
+              "fill": "#88E7C6",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 20,
+              "fontWeight": "normal",
+              "content": "试一试    搜索「退出失败」，模拟新消息后返回"
+            },
+            {
+              "type": "rectangle",
+              "id": "tCS0m",
+              "x": 32,
+              "y": 80,
+              "width": 438,
+              "height": 110,
+              "fill": "#22303D",
+              "cornerRadius": 10
+            },
+            {
+              "type": "text",
+              "id": "fdNI7",
+              "x": 52,
+              "y": 94,
+              "name": "01   找到记录",
+              "fill": "#8EE9CB",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 23,
+              "fontWeight": "normal",
+              "content": "01   找到记录"
+            },
+            {
+              "type": "text",
+              "id": "yKT4U",
+              "x": 52,
+              "y": 137,
+              "name": "展开工具或输入关键词",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 19,
+              "fontWeight": "normal",
+              "content": "展开工具或输入关键词"
+            },
+            {
+              "type": "text",
+              "id": "G7cg4e",
+              "x": 487,
+              "y": 114,
+              "name": "选中 →",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 18,
+              "fontWeight": "normal",
+              "content": "选中 →"
+            },
+            {
+              "type": "rectangle",
+              "id": "y4vVyF",
+              "x": 567,
+              "y": 80,
+              "width": 438,
+              "height": 110,
+              "fill": "#22303D",
+              "cornerRadius": 10
+            },
+            {
+              "type": "text",
+              "id": "kpFzT",
+              "x": 587,
+              "y": 94,
+              "name": "02   只读预览",
+              "fill": "#8EE9CB",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 23,
+              "fontWeight": "normal",
+              "content": "02   只读预览"
+            },
+            {
+              "type": "text",
+              "id": "JpJnO",
+              "x": 587,
+              "y": 137,
+              "name": "返回可恢复上次位置",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 19,
+              "fontWeight": "normal",
+              "content": "返回可恢复上次位置"
+            },
+            {
+              "type": "text",
+              "id": "IW0oT",
+              "x": 1022,
+              "y": 114,
+              "name": "切换 →",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 18,
+              "fontWeight": "normal",
+              "content": "切换 →"
+            },
+            {
+              "type": "rectangle",
+              "id": "hLxYj",
+              "x": 1102,
+              "y": 80,
+              "width": 438,
+              "height": 110,
+              "fill": "#22303D",
+              "cornerRadius": 10
+            },
+            {
+              "type": "text",
+              "id": "KW53b",
+              "x": 1122,
+              "y": 94,
+              "name": "03   确认目标分支",
+              "fill": "#8EE9CB",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 23,
+              "fontWeight": "normal",
+              "content": "03   确认目标分支"
+            },
+            {
+              "type": "text",
+              "id": "ZvY80",
+              "x": 1122,
+              "y": 137,
+              "name": "取消回预览，草稿保留",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 19,
+              "fontWeight": "normal",
+              "content": "取消回预览，草稿保留"
+            },
+            {
+              "type": "text",
+              "id": "tSQap",
+              "x": 1557,
+              "y": 114,
+              "name": "确认 →",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 18,
+              "fontWeight": "normal",
+              "content": "确认 →"
+            },
+            {
+              "type": "rectangle",
+              "id": "sqbSO",
+              "x": 1637,
+              "y": 80,
+              "width": 438,
+              "height": 110,
+              "fill": "#22303D",
+              "cornerRadius": 10
+            },
+            {
+              "type": "text",
+              "id": "L40z8",
+              "x": 1657,
+              "y": 94,
+              "name": "04   切换结果",
+              "fill": "#8EE9CB",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 23,
+              "fontWeight": "normal",
+              "content": "04   切换结果"
+            },
+            {
+              "type": "text",
+              "id": "OToBL",
+              "x": 1657,
+              "y": 137,
+              "name": "失败留在原分支，可重试",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 19,
+              "fontWeight": "normal",
+              "content": "失败留在原分支，可重试"
+            },
+            {
+              "type": "text",
+              "id": "sRcNI",
+              "x": 32,
+              "y": 218,
+              "name": "A    分支浏览     /     适合沿上下文追查原因，左右键展开与折叠",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 22,
+              "fontWeight": "normal",
+              "content": "A    分支浏览     /     适合沿上下文追查原因，左右键展开与折叠"
+            },
+            {
+              "type": "text",
+              "id": "fwprB",
+              "x": 1102,
+              "y": 218,
+              "name": "B    搜索优先     /     适合已知关键词，结果按时间倒序排列",
+              "fill": "#DDE6F4",
+              "fontFamily": "Microsoft YaHei",
+              "fontSize": 22,
+              "fontWeight": "normal",
+              "content": "B    搜索优先     /     适合已知关键词，结果按时间倒序排列"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fileToken": "0711cbcd-9356-40d5-bf8e-9e11c17f663b"
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话树 A/B 回归测试</title>
+<style>
+body { font: 16px/1.6 system-ui; margin: 2rem auto; max-width: 1100px; padding: 0 1rem }
+iframe { border: 1px solid #aaa; height: 850px }
+section { overflow: auto }
+.pass { color: #087443 } .fail { color: #b42318 }
+</style>
+<h1>会话树 A/B 回归测试</h1>
+<p>通过本地 HTTP 服务打开本页。刷新重测。通过条件为 A、B 共 14 项全部通过，且无加载或脚本错误。</p>
+<strong role="status" id="result">测试中…</strong>
+<ol id="log"></ol>
+<script>
+const result = document.getElementById('result');
+let passed = 0, failed = 0;
+function check(ok, label) {
+  const line = document.createElement('li');
+  line.className = ok ? 'pass' : 'fail';
+  line.textContent = (ok ? '通过 ' : '失败 ') + label;
+  document.getElementById('log').append(line);
+  if (ok) passed++; else failed++;
+}
+async function run(mode) {
+  const frame = document.createElement('iframe');
+  frame.title = '方案 ' + mode;
+  frame.width = '1024';
+  const section = document.createElement('section');
+  document.body.append(section);
+  const compact = mode === 'B';
+  const test = (ok, label) => check(ok, mode + ' · ' + label);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('加载超时')), 10000);
+    frame.onload = () => { clearTimeout(timer); resolve(); };
+    frame.src = './session-tree.html' + (compact ? '#search' : '');
+    section.append(frame);
+  });
+  const doc = frame.contentDocument;
+  const win = frame.contentWindow;
+  win.addEventListener('error', e => test(false, e.message));
+  const $ = id => doc.getElementById(id);
+  const click = id => $(id).click();
+  const input = (id, value) => {
+    $(id).value = value;
+    $(id).dispatchEvent(new win.Event('input', { bubbles: true }));
+  };
+  const active = () => $('active').textContent;
+  const initial = active();
+  const draft = '保留这段草稿 / ' + mode;
+  input('draft', draft);
+  if (compact) {
+    test(doc.querySelector('main.compact') && $('node-err') && !doc.querySelector('.twist') &&
+      $('node-err').getAttribute('aria-level') === '1', '搜索优先模式平铺子项');
+  } else {
+    const toggle = () => $('node-tools').querySelector('.twist').click();
+    const collapsed = !$('node-err');
+    toggle();
+    const expanded = $('node-err') && $('node-tools').getAttribute('aria-expanded') === 'true';
+    toggle();
+    test(collapsed && expanded && !$('node-err') && $('node-tools').getAttribute('aria-expanded') === 'false', '展开并折叠工具调用');
+  }
+  input('q', 'zz-no-such-session-3049');
+  const empty = $('tree').textContent.includes('没有匹配项') && !$('tree').querySelector('.item') &&
+    $('go').hidden && $('preview').textContent.includes('等待选择');
+  click('clear');
+  test(empty && !$('q').value && $('node-local'), '无匹配时清空预览并隐藏切换，清除后恢复');
+  click('node-local');
+  click('go');
+  const asked = $('modal').open && $('ask').textContent.includes('原生 ConPTY') && initial.includes('Herdr');
+  click('cancel');
+  test(asked && !$('modal').open && active() === initial, '取消确认后仍在原分支');
+  click('fail'); click('go'); click('confirm');
+  test(!$('modal').open && active() === initial && $('status').textContent.includes('仍在原分支') &&
+    $('go').textContent.includes('重试') && $('draft').value === draft, '失败后保留分支与草稿并提供重试');
+  click('go');
+  const retry = $('modal').open;
+  click('confirm');
+  test(retry && !$('modal').open && active().includes('原生 ConPTY') && $('draft').value === draft && $('go').hidden,
+    '重试确认后切换成功且草稿不变');
+  const preview = $('preview').textContent;
+  click('add'); click('add');
+  const unread = !$('latest').hidden && $('latest').textContent.includes('2 条新消息') && $('preview').textContent === preview;
+  click('latest');
+  test(unread && $('latest').hidden && $('preview').textContent.includes('更新记录 2'), '未读累积且不抢预览，跳至最新后清零');
+  frame.width = '375';
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const aside = doc.querySelector('aside').getBoundingClientRect();
+  const article = doc.querySelector('article').getBoundingClientRect();
+  test(win.innerWidth === 375 && aside.height > 0 && article.height > 0 && article.top >= aside.bottom - 1 &&
+    doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1, '375px 下列表与预览纵向排列，页面无横向溢出');
+}
+(async () => {
+  for (const mode of ['A', 'B']) {
+    try { await run(mode); }
+    catch (error) { check(false, mode + ' 中断 · ' + error.message); }
+  }
+  result.className = passed === 14 && !failed ? 'pass' : 'fail';
+  result.textContent = `${passed}/14 通过，${failed} 项失败或中断`;
+})();
+</script>
+</html>
