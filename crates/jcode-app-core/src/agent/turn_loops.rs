@@ -253,7 +253,7 @@ impl Agent {
                                 &mut network_recovery,
                                 &reason,
                                 &err_chain,
-                                false,
+                                crate::network_retry::RecoveryMode::Network,
                                 print_output,
                                 false,
                             )
@@ -361,13 +361,13 @@ impl Agent {
                             retry_after_compaction = true;
                             break;
                         }
-                        if let Some(reason) = self.stream_interruption(&e) {
+                        if let Some((reason, mode)) = self.stream_interruption(&e) {
                             match self
                                 .wait_for_network_recovery_blocking(
                                     &mut network_recovery,
                                     &reason,
                                     &err_str,
-                                    false,
+                                    mode,
                                     print_output,
                                     !text_content.is_empty(),
                                 )
@@ -877,7 +877,7 @@ impl Agent {
                         &mut network_recovery,
                         "stream ended unexpectedly without message completion",
                         "stream EOF before message_end",
-                        true,
+                        crate::network_retry::RecoveryMode::OfflineOnly,
                         print_output,
                         !text_content.is_empty(),
                     )

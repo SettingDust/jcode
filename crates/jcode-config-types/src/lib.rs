@@ -1301,6 +1301,8 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
+    /// Retry an explicitly interrupted provider reply before any tool executes.
+    pub auto_continue: bool,
     /// Opt in to automatic todo quality reviews (weak-point digests, confidence,
     /// spike, ownership, long-session). Requires auto-poke. Default: false.
     pub todo_gate_digest: bool,
@@ -1331,6 +1333,7 @@ impl Default for FeatureConfig {
             swarm: true,
             mermaid: true,
             auto_poke: true,
+            auto_continue: true,
             todo_gate_digest: false,
             todo_gate_diagnostics: false,
             message_timestamps: true,

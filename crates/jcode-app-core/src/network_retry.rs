@@ -33,6 +33,15 @@ pub struct NetworkWaitPlan {
     pub listener_summary: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryMode {
+    /// Ambiguous EOF requires evidence of a local outage.
+    OfflineOnly,
+    Network,
+    /// The upstream responded. Never enter the unbounded offline wait.
+    InterruptedReply,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NetworkRecoveryTracker {
     online_retries: u32,
@@ -150,10 +159,22 @@ pub mod test_hooks {
     }
 }
 
+/// The caller must also fence executed work and provider-owned turns.
+pub fn interrupted_reply_retry(error: &anyhow::Error) -> bool {
+    error.is::<jcode_provider_core::transport::InterruptedReply>()
+        && error.chain().len() == 1
+        && crate::config::config().features.auto_continue
+}
+
 pub fn classify_network_interruption(error: &(dyn std::error::Error + 'static)) -> Option<String> {
     let mut parts = Vec::new();
     let mut current = Some(error);
     while let Some(err) = current {
+        // A wrapped or disabled provider interruption must not get another
+        // chance via a transport phrase in its enclosing diagnostic.
+        if err.is::<jcode_provider_core::transport::InterruptedReply>() {
+            return None;
+        }
         parts.push(network_diagnostic(&err.to_string())?);
         current = err.source();
     }
@@ -468,12 +489,12 @@ impl NetworkRecoveryTracker {
     ///   `MAX_ONLINE_NETWORK_RETRIES` consecutive retries with short backoff
     ///   (`1s`, `2s`, `4s`) to ride out brief Wi-Fi roams or stale pooled sockets
     ///   before returning `OnlineRetryBudgetExhausted`.
-    /// - When `offline_only` is true (e.g. an ambiguous empty EOF with no error
+    /// - In `OfflineOnly` mode (e.g. an ambiguous empty EOF with no error
     ///   string), returns `OnlineRetryBudgetExhausted` immediately if we appear
     ///   online instead of retrying.
     pub async fn wait_for_recovery<CF, NF, KF>(
         &mut self,
-        offline_only: bool,
+        mode: RecoveryMode,
         mut cancel_fut: CF,
         mut on_notice: NF,
         keepalive_interval: Duration,
@@ -496,7 +517,7 @@ impl NetworkRecoveryTracker {
             }
         };
 
-        let initially_online = {
+        let initially_online = mode == RecoveryMode::InterruptedReply || {
             #[cfg(test)]
             {
                 (test_hooks.probe)()
@@ -569,7 +590,7 @@ impl NetworkRecoveryTracker {
             }
         }
 
-        if offline_only {
+        if mode == RecoveryMode::OfflineOnly {
             return NetworkRecoveryOutcome::OnlineRetryBudgetExhausted {
                 max: MAX_ONLINE_NETWORK_RETRIES,
             };
@@ -963,7 +984,7 @@ mod tests {
             assert_eq!(
                 tracker
                     .wait_for_recovery(
-                        false,
+                        RecoveryMode::Network,
                         std::future::pending(),
                         |n| notices.push(n),
                         Duration::from_secs(10),
@@ -978,7 +999,7 @@ mod tests {
             assert_eq!(
                 tracker
                     .wait_for_recovery(
-                        false,
+                        RecoveryMode::Network,
                         std::future::pending(),
                         |n| notices.push(n),
                         Duration::from_secs(10),
@@ -993,7 +1014,7 @@ mod tests {
             assert_eq!(
                 tracker
                     .wait_for_recovery(
-                        false,
+                        RecoveryMode::Network,
                         std::future::pending(),
                         |n| notices.push(n),
                         Duration::from_secs(10),
@@ -1013,7 +1034,7 @@ mod tests {
                 assert_eq!(
                     tracker
                         .wait_for_recovery(
-                            false,
+                            RecoveryMode::Network,
                             std::future::pending(),
                             |_| {},
                             Duration::from_secs(10),
@@ -1029,7 +1050,7 @@ mod tests {
             assert_eq!(
                 tracker
                     .wait_for_recovery(
-                        false,
+                        RecoveryMode::Network,
                         std::future::pending(),
                         |_| {},
                         Duration::from_secs(10),
@@ -1068,7 +1089,13 @@ mod tests {
             let cancel_fut = cancel_for_wait.notified();
             tokio::pin!(cancel_fut);
             tracker
-                .wait_for_recovery(false, cancel_fut, |_| {}, Duration::from_secs(10), || {})
+                .wait_for_recovery(
+                    RecoveryMode::Network,
+                    cancel_fut,
+                    |_| {},
+                    Duration::from_secs(10),
+                    || {},
+                )
                 .await
         }));
 

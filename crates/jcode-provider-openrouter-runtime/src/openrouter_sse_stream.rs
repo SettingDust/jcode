@@ -691,6 +691,10 @@ async fn stream_response(
         };
         let event = match next {
             Ok(Some(Ok(event))) => event,
+            // Preserve the typed interruption through attempt accounting.
+            Ok(Some(Err(e))) if e.is::<jcode_provider_core::transport::InterruptedReply>() => {
+                return Err(e);
+            }
             Ok(Some(Err(e))) => anyhow::bail!(
                 "OpenAI-compatible stream error\n  endpoint: {}\n  model: {}\n  auth: {}\n  error: {:#}",
                 url,
@@ -778,6 +782,9 @@ impl std::error::Error for AzureResponseFailure {
 }
 
 fn retryable_stream_failure(error: &anyhow::Error) -> bool {
+    if error.is::<jcode_provider_core::transport::InterruptedReply>() {
+        return false; // The owning agent controls this budget and cancellation.
+    }
     let lower = format!("{error:#}").to_ascii_lowercase();
     if jcode_provider_core::recovery::turn_stop_lowercase(&lower).is_some() {
         return false;

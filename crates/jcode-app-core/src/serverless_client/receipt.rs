@@ -243,7 +243,7 @@ async fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detai
 async fn wait_if_offline(progress: Option<&ProgressSender>) -> bool {
     let mut tracker = NetworkRecoveryTracker::new();
     let wait = tracker.wait_for_recovery(
-        true,
+        crate::network_retry::RecoveryMode::OfflineOnly,
         std::future::pending(), // lookup_result cancels this whole future on Stop
         |_| {
             // This synchronous hook can skip a transient status under pressure.

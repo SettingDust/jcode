@@ -1,6 +1,6 @@
 use super::*;
 use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
-use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+use jcode_provider_core::transport::{InterruptedReply, TenantOpenAIHttpsEof};
 
 #[derive(Clone)]
 enum MockCallScript {
@@ -9,6 +9,7 @@ enum MockCallScript {
     StreamErrorAfterPartial { partial: String, error: String },
     StreamEventError { message: String },
     TenantEof(Vec<StreamEvent>, Option<&'static str>),
+    Interrupted(Vec<StreamEvent>),
     SuccessText(String),
 }
 
@@ -55,6 +56,12 @@ impl Provider for ScriptedNetworkProvider {
                 Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
             }
             MockCallScript::ConnectError(err) => Err(anyhow::anyhow!(err)),
+            MockCallScript::Interrupted(events) => {
+                let error = anyhow::Error::new(InterruptedReply);
+                Ok(Box::pin(futures::stream::iter(
+                    events.into_iter().map(Ok).chain([Err(error)]),
+                )))
+            }
             MockCallScript::TenantEof(events, context) => {
                 let mut error = anyhow::Error::new(TenantOpenAIHttpsEof);
                 if let Some(context) = context {
@@ -421,11 +428,88 @@ async fn both_agent_loops_keep_omitted_response_history_incomplete() -> Result<(
 }
 
 #[tokio::test]
+async fn interrupted_reply_rolls_back_and_bounds_retries_in_both_loops() -> Result<()> {
+    assert_eq!(crate::network_retry::MAX_ONLINE_NETWORK_RETRIES, 3);
+    check_draft_recovery(MockCallScript::Interrupted).await
+}
+
+#[tokio::test]
 async fn tenant_https_eof_rolls_back_only_the_current_draft_in_both_loops() -> Result<()> {
+    check_draft_recovery(|events| MockCallScript::TenantEof(events, None)).await
+}
+
+#[tokio::test]
+async fn interrupted_reply_does_not_replay_a_completed_tool_round() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountTool(Arc<AtomicUsize>);
+    #[async_trait]
+    impl crate::tool::Tool for CountTool {
+        fn name(&self) -> &str {
+            "count_once"
+        }
+        fn description(&self) -> &str {
+            "Count executions"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: crate::tool::ToolContext,
+        ) -> Result<ToolOutput> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::new("counted"))
+        }
+    }
+
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     for streaming in [false, true] {
-        let draft =
-            MockCallScript::TenantEof(vec![StreamEvent::TextDelta("truncated".into())], None);
+        let executions = Arc::new(AtomicUsize::new(0));
+        let registry = Registry::empty();
+        registry
+            .register("count_once".into(), Arc::new(CountTool(executions.clone())))
+            .await;
+        let provider = ScriptedNetworkProvider::new(vec![
+            MockCallScript::Events(vec![
+                StreamEvent::ToolUseStart {
+                    id: "once".into(),
+                    name: "count_once".into(),
+                },
+                StreamEvent::ToolInputDelta("{}".into()),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("tool_use".into()),
+                },
+            ]),
+            MockCallScript::Interrupted(vec![
+                StreamEvent::ToolUseStart {
+                    id: "partial".into(),
+                    name: "count_once".into(),
+                },
+                StreamEvent::ToolInputDelta("{\"arg\":".into()),
+            ]),
+            MockCallScript::Interrupted(vec![]),
+            MockCallScript::SuccessText("done".into()),
+        ]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), registry);
+        run_script(&mut agent, streaming).await?;
+        assert_eq!(*calls.lock().unwrap(), 4);
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+        let results = agent.session.messages.iter().flat_map(|m| &m.content).filter(|block| {
+            matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "once")
+        });
+        assert_eq!(results.count(), 1);
+    }
+    Ok(())
+}
+
+async fn check_draft_recovery(failure: fn(Vec<StreamEvent>) -> MockCallScript) -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        let draft = failure(vec![StreamEvent::TextDelta("truncated".into())]);
         let provider = ScriptedNetworkProvider::new(vec![
             draft.clone(),
             MockCallScript::SuccessText("clean answer".into()),
@@ -481,7 +565,8 @@ async fn tenant_https_eof_rolls_back_only_the_current_draft_in_both_loops() -> R
 }
 
 #[tokio::test]
-async fn tenant_https_eof_cannot_override_ownership_or_execution_fences() -> Result<()> {
+async fn tenant_https_eof_and_interrupted_reply_cannot_override_ownership_or_execution_fences()
+-> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     for streaming in [false, true] {
         let draft = StreamEvent::TextDelta("truncated".into());
@@ -493,6 +578,28 @@ async fn tenant_https_eof_cannot_override_ownership_or_execution_fences() -> Res
         };
         let local = |script| (false, false, script);
         for (relay, internal_tools, script) in [
+            (
+                true,
+                false,
+                MockCallScript::Interrupted(vec![draft.clone()]),
+            ),
+            (
+                false,
+                true,
+                MockCallScript::Interrupted(vec![draft.clone()]),
+            ),
+            local(MockCallScript::Interrupted(vec![
+                draft.clone(),
+                StreamEvent::ToolResult {
+                    tool_use_id: "already-ran".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                },
+            ])),
+            local(untyped(InterruptedReply.to_string())),
+            local(MockCallScript::StreamEventError {
+                message: InterruptedReply.to_string(),
+            }),
             (true, false, eof(None)),
             (false, true, eof(None)),
             local(after(StreamEvent::MessageEnd { stop_reason: None })),
@@ -849,6 +956,42 @@ async fn streaming_turn_recovers_from_stream_event_error_mid_turn() {
     }
     assert_eq!(*calls.lock().unwrap(), 2);
     assert_eq!(text, "resumed after stream event error");
+}
+
+#[tokio::test]
+async fn interrupted_reply_cancels_during_online_backoff() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Interrupted(vec![
+        StreamEvent::TextDelta("draft".into()),
+    ])]);
+    let calls = provider.calls.clone();
+    let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+    let shutdown = agent.graceful_shutdown_signal();
+    let mut hooks = TestNetworkHooks::from_probe_sequence(vec![false]);
+    hooks.probe = Arc::new(|| panic!("interrupted replies should skip offline detection"));
+    hooks.online_backoff = std::time::Duration::from_secs(60);
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let cancel = async move {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, ServerEvent::ConnectionPhase { phase } if phase.starts_with("retrying"))
+            {
+                shutdown.fire();
+                return;
+            }
+        }
+        panic!("stream closed before online retry");
+    };
+    let turn = with_test_network_hooks(
+        hooks,
+        agent.run_once_streaming_mpsc("cancel me", Vec::new(), None, tx),
+    );
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(turn, cancel)
+    })
+    .await?;
+    result?;
+    assert_eq!(*calls.lock().unwrap(), 1);
+    Ok(())
 }
 
 #[tokio::test]

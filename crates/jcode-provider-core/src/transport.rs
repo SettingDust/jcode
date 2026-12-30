@@ -12,6 +12,23 @@ use std::time::Duration;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
+/// A compatible Responses endpoint explicitly rejected the current draft.
+/// Only this type, never its display string, grants the agent a retry decision.
+#[derive(Debug)]
+pub struct InterruptedReply;
+
+impl InterruptedReply {
+    pub const MESSAGE: &'static str = "the reply ended before it was complete";
+}
+
+impl std::fmt::Display for InterruptedReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "server_error: {}", Self::MESSAGE)
+    }
+}
+
+impl std::error::Error for InterruptedReply {}
+
 /// Only the tenant Responses transport can attest to a clean HTTP EOF
 /// during a draft. Its display text is diagnostic, never replay permission.
 #[derive(Debug)]

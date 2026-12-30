@@ -282,12 +282,23 @@ impl Agent {
         item
     }
 
-    pub(super) fn stream_interruption(&self, error: &anyhow::Error) -> Option<String> {
+    pub(super) fn stream_interruption(
+        &self,
+        error: &anyhow::Error,
+    ) -> Option<(String, crate::network_retry::RecoveryMode)> {
+        use crate::network_retry::RecoveryMode;
+        if crate::network_retry::interrupted_reply_retry(error) {
+            // prepare_stream_item wraps any error after tool execution or MessageEnd.
+            return (!self.provider.owns_agent_loop()
+                && !self.provider.relays_remote_agent_activity()
+                && !self.provider.handles_tools_internally())
+            .then(|| (error.to_string(), RecoveryMode::InterruptedReply));
+        }
         // Only the in-process tenant transport can attest to a draft EOF.
         // Any context, including prepare_stream_item's execution fence, wins.
         if error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>() {
             return (error.chain().len() == 1 && !self.provider.relays_remote_agent_activity())
-                .then(|| error.to_string());
+                .then(|| (error.to_string(), RecoveryMode::Network));
         }
         if error
             .downcast_ref::<StreamError>()
@@ -296,6 +307,7 @@ impl Agent {
             return None;
         }
         crate::network_retry::classify_network_interruption(error.as_ref())
+            .map(|reason| (reason, RecoveryMode::Network))
     }
 }
 

@@ -325,7 +325,7 @@ impl Agent {
                                                 &mut network_recovery,
                                                 &reason,
                                                 &err_chain,
-                                                false,
+                                                crate::network_retry::RecoveryMode::Network,
                                                 false,
                                                 &event_tx,
                                             )
@@ -489,7 +489,7 @@ impl Agent {
                                 &mut network_recovery,
                                 "stream ended unexpectedly without message completion",
                                 "stream EOF before message_end",
-                                true,
+                                crate::network_retry::RecoveryMode::OfflineOnly,
                                 has_partial_output,
                                 &event_tx,
                             )
@@ -571,7 +571,7 @@ impl Agent {
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
                         }
-                        if let Some(reason) = self.stream_interruption(&e) {
+                        if let Some((reason, mode)) = self.stream_interruption(&e) {
                             let has_partial_output = !text_content.is_empty()
                                 || !tool_calls.is_empty()
                                 || !streaming_tools.is_empty()
@@ -583,7 +583,7 @@ impl Agent {
                                     &mut network_recovery,
                                     &reason,
                                     &err_str,
-                                    false,
+                                    mode,
                                     has_partial_output,
                                     &event_tx,
                                 )

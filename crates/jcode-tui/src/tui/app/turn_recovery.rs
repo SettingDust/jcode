@@ -138,16 +138,20 @@ impl Attempt {
         {
             return Err(error);
         }
-        let offline_only = error
+        use network_retry::RecoveryMode;
+        let mode = if network_retry::interrupted_reply_retry(&error) {
+            RecoveryMode::InterruptedReply
+        } else if error
             .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof);
-        if !offline_only && network_retry::classify_network_interruption(error.as_ref()).is_none() {
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
+        {
+            RecoveryMode::OfflineOnly
+        } else if network_retry::classify_network_interruption(error.as_ref()).is_some() {
+            RecoveryMode::Network
+        } else {
             return Err(error);
-        }
-        Ok(Recovery {
-            error,
-            offline_only,
-        })
+        };
+        Ok(Recovery { error, mode })
     }
 
     /// Only unreceipted calls from a complete, valid inference may be run.
@@ -219,7 +223,7 @@ impl Attempt {
 }
 
 pub(super) struct Recovery {
-    pub(super) offline_only: bool,
+    pub(super) mode: network_retry::RecoveryMode,
     error: anyhow::Error,
 }
 

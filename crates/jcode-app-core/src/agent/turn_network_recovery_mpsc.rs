@@ -20,7 +20,7 @@ impl Agent {
         tracker: &mut crate::network_retry::NetworkRecoveryTracker,
         reason: &str,
         error_detail: &str,
-        offline_only: bool,
+        mode: crate::network_retry::RecoveryMode,
         has_partial_output: bool,
         event_tx: &crate::stream_batching::BatchingSender,
     ) -> NetworkRecoveryAction {
@@ -38,7 +38,7 @@ impl Agent {
 
         let outcome = tracker
             .wait_for_recovery(
-                offline_only,
+                mode,
                 cancel_fut,
                 |notice| {
                     if has_partial_output && !rollback_emitted {
@@ -73,7 +73,7 @@ impl Agent {
                             delay_secs,
                         } => {
                             logging::warn(&format!(
-                                "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
+                                "Transient stream error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
                                 session_id, reason, error_detail, delay_secs, attempt, max
                             ));
                             send_recovery_event(event_tx, ServerEvent::ConnectionPhase {
@@ -82,7 +82,7 @@ impl Agent {
                             });
                             send_recovery_event(event_tx, ServerEvent::StatusDetail {
                                 detail: format!(
-                                    "Connection interrupted; retrying in {}s ({}/{})",
+                                    "Reply interrupted; retrying in {}s ({}/{})",
                                     delay_secs, attempt, max
                                 ),
                             });
@@ -122,7 +122,7 @@ impl Agent {
             }
             NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
                 logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
+                    "Retrying turn for {} after transient stream error ({}/{})",
                     self.session.id, attempt, max
                 ));
                 if event_tx

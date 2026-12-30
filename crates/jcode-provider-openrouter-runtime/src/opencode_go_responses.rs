@@ -190,6 +190,7 @@ pub(crate) struct ResponsesStream {
     tools: HashMap<String, ToolState>,
     thinking: bool,
     ended: bool,
+    interrupted: bool,
 }
 
 impl ResponsesStream {
@@ -204,6 +205,7 @@ impl ResponsesStream {
             tools: HashMap::new(),
             thinking: false,
             ended: false,
+            interrupted: false,
         }
     }
 
@@ -364,11 +366,17 @@ impl ResponsesStream {
                 }
                 let (message, retry_after_secs) =
                     jcode_provider_openai::stream::extract_error_with_retry(&value);
-                self.pending.push(StreamEvent::Error {
-                    message,
-                    retry_after_secs,
-                });
                 self.ended = true;
+                if retry_after_secs.is_none()
+                    && jcode_provider_openai::stream::is_incomplete_response_error(&value)
+                {
+                    self.interrupted = true;
+                } else {
+                    self.pending.push(StreamEvent::Error {
+                        message,
+                        retry_after_secs,
+                    });
+                }
             }
             _ => {}
         }
@@ -399,6 +407,9 @@ impl ResponsesStream {
         if !self.pending.is_empty() {
             return Some(self.pending.remove(0));
         }
+        if self.ended {
+            return None;
+        }
         while let Some((pos, separator_len)) = [
             self.buffer
                 .windows(2)
@@ -425,6 +436,9 @@ impl ResponsesStream {
                 continue;
             }
             self.parse_event(&data);
+            if self.interrupted && self.pending.is_empty() {
+                return None;
+            }
             if !self.pending.is_empty() {
                 return Some(self.pending.remove(0));
             }
@@ -481,6 +495,11 @@ impl Stream for ResponsesStream {
             if let Some(event) = self.next_event() {
                 return Poll::Ready(Some(Ok(event)));
             }
+            if std::mem::take(&mut self.interrupted) {
+                return Poll::Ready(Some(Err(
+                    jcode_provider_core::transport::InterruptedReply.into()
+                )));
+            }
             if self.ended {
                 return Poll::Ready(None);
             }
@@ -495,6 +514,9 @@ impl Stream for ResponsesStream {
                     if !self.buffer.is_empty() {
                         let tail = std::mem::take(&mut self.buffer);
                         self.parse_event(String::from_utf8_lossy(&tail).trim());
+                        if self.interrupted {
+                            continue;
+                        }
                         if !self.pending.is_empty() {
                             return Poll::Ready(Some(Ok(self.pending.remove(0))));
                         }
@@ -549,6 +571,53 @@ mod tests {
 
     use super::*;
     use futures::StreamExt;
+
+    #[tokio::test]
+    async fn interrupted_reply_requires_a_structured_unfenced_failure() {
+        use jcode_provider_core::transport::InterruptedReply;
+        let message = "the reply ended before it was complete";
+        for (error, retry) in [
+            (
+                serde_json::json!({"type":"server_error","message":message}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"server_error","message":"Krill: the reply ended before it was complete"}),
+                true,
+            ),
+            (
+                serde_json::json!({"code":"server_error","message":message}),
+                true,
+            ),
+            (
+                serde_json::json!({"type":"server_error","message":"unrelated failure"}),
+                false,
+            ),
+            (
+                serde_json::json!({"message":InterruptedReply.to_string()}),
+                false,
+            ),
+            (
+                serde_json::json!({"type":"server_error","message":message,"retry_after":2}),
+                false,
+            ),
+            (
+                serde_json::json!({"type":"server_error","message":message,"details":[{"cause":"tool outcome unknown: missing receipt"}]}),
+                false,
+            ),
+        ] {
+            let frame = serde_json::json!({"type":"response.failed","response":{"error":error}});
+            let data = format!("data: {frame}\n\n");
+            let mut stream = ResponsesStream::new(futures::stream::iter([Ok(Bytes::from(data))]));
+            let result = stream.next().await.unwrap();
+            if retry {
+                assert!(result.unwrap_err().is::<InterruptedReply>());
+            } else {
+                assert!(matches!(result, Ok(StreamEvent::Error { .. })), "{frame}");
+            }
+            assert!(stream.next().await.is_none());
+        }
+    }
 
     #[test]
     fn queued_payload_is_moved_without_reallocating_and_preserves_order() {

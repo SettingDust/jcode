@@ -289,7 +289,7 @@ impl App {
                                 drop(stream);
                                 let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
                                 let wait = network_recovery.wait_for_recovery(
-                                    recovery.offline_only,
+                                    recovery.mode,
                                     futures::future::pending(),
                                     move |notice| { let _ = tx.send(notice); },
                                     Duration::from_secs(20),

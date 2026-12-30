@@ -35,6 +35,34 @@ pub fn extract_error_with_retry(frame: &Value) -> (String, Option<u64>) {
     }
 }
 
+/// Recognize a provider-reported incomplete response from its structured
+/// error body. Provider names may prefix the human message, so they are not
+/// part of the classification.
+pub fn is_incomplete_response_error(frame: &Value) -> bool {
+    let response = &frame["response"];
+    let error = [&response["error"], &frame["error"]]
+        .into_iter()
+        .find(|error| !error.is_null())
+        .unwrap_or(frame);
+    let server_error = error["type"] == "server_error" || error["code"] == "server_error";
+    if !server_error || error["retry_after"].is_number() || response["retry_after"].is_number() {
+        return false;
+    }
+    let Some(message) = error["message"].as_str() else {
+        return false;
+    };
+    let body = error.to_string().to_ascii_lowercase();
+    if body.contains("tool outcome unknown")
+        || body.contains("missing receipt")
+        || body.contains("not replayable")
+    {
+        return false;
+    }
+    let message = message.to_ascii_lowercase();
+    message.contains("reply ended before it was complete")
+        || message.contains("response ended before it was complete")
+}
+
 fn format_stream_error(response: &Value, error: &Value) -> (String, Option<u64>) {
     let message = error
         .get("message")

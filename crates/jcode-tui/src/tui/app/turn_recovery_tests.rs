@@ -426,12 +426,28 @@ fn connect_stream_errors_and_eof_have_one_recovery_policy() {
     ] {
         let failure = inference.accept(Some(item), &mut ids).unwrap_err();
         let plan = inference.recovery(failure).unwrap();
-        assert!(!plan.offline_only);
+        assert_eq!(plan.mode, crate::network_retry::RecoveryMode::Network);
         let error = plan
             .retry(NetworkRecoveryOutcome::OnlineRetryBudgetExhausted { max: 3 })
             .unwrap_err();
         assert!(error.to_string().contains("connection reset by peer"));
     }
+    use jcode_provider_core::transport::InterruptedReply;
+    let plan = inference.recovery(InterruptedReply.into()).unwrap();
+    assert_eq!(
+        plan.mode,
+        crate::network_retry::RecoveryMode::InterruptedReply
+    );
+    assert!(
+        inference
+            .recovery(anyhow::Error::msg(InterruptedReply.to_string()))
+            .is_err()
+    );
+    assert!(
+        inference
+            .recovery(anyhow::Error::new(InterruptedReply).context("connection reset"))
+            .is_err()
+    );
     let limited = StreamEvent::Error {
         message: "connection reset".into(),
         retry_after_secs: Some(7),
@@ -443,7 +459,7 @@ fn connect_stream_errors_and_eof_have_one_recovery_policy() {
         .unwrap();
     let failure = inference.accept(None, &mut ids).unwrap_err();
     let plan = inference.recovery(failure).unwrap();
-    assert!(plan.offline_only);
+    assert_eq!(plan.mode, crate::network_retry::RecoveryMode::OfflineOnly);
     assert_eq!(
         plan.retry(NetworkRecoveryOutcome::RestoredAfterOffline)
             .unwrap(),

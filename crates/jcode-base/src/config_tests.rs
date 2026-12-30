@@ -141,6 +141,14 @@ fn mermaid_environment_override_uses_standard_boolean_values() {
 }
 
 #[test]
+fn auto_continue_defaults_on_and_is_independent_of_auto_poke() {
+    assert!(Config::default().features.auto_continue);
+    let cfg: Config = toml::from_str("[features]\nauto_continue = false\n").unwrap();
+    assert!(!cfg.features.auto_continue);
+    assert!(cfg.features.auto_poke);
+}
+
+#[test]
 fn auto_poke_feature_defaults_on_and_parses_false() {
     assert!(Config::default().features.auto_poke);
 

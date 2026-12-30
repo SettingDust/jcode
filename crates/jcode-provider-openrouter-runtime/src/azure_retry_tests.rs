@@ -35,6 +35,8 @@ impl Server {
                     }
                     Err(error) => panic!("accept: {error}"),
                 };
+                // Winsock can inherit nonblocking mode from the listener.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
@@ -93,6 +95,10 @@ impl Drop for Server {
 }
 
 fn run_azure(base: String) -> Vec<Result<StreamEvent>> {
+    run_responses(base, true)
+}
+
+fn run_responses(base: String, azure: bool) -> Vec<Result<StreamEvent>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -110,11 +116,11 @@ fn run_azure(base: String) -> Vec<Result<StreamEvent>> {
                 false,
                 "azure-retry-test".into(),
                 serde_json::json!({"model":"deployment", "input":[], "stream":true}),
-                true,
+                azure,
                 tx,
                 Arc::new(Mutex::new(None)),
                 "deployment".into(),
-                false,
+                !azure,
                 None,
             ),
         )
@@ -293,5 +299,26 @@ fn azure_unknown_failure_does_not_inherit_stream_error_retry_heuristic() {
     assert!(
         jcode_provider_core::retry_after::retry_after_from_error(&error).unwrap()
             <= jcode_provider_core::retry_after::MAX_RETRY_AFTER
+    );
+}
+
+#[test]
+fn compatible_interrupted_reply_reaches_agent_without_an_internal_retry() {
+    let body = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"草稿\"}\n\n",
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"the reply ended before it was complete\"}}}\n\n",
+    );
+    let server = Server::new(vec![body.into()]);
+    let mut events = run_responses(server.base.clone(), false);
+    assert_eq!(server.finish().len(), 1);
+    let error = events.pop().unwrap().unwrap_err();
+    assert!(
+        error.is::<jcode_provider_core::transport::InterruptedReply>(),
+        "{error:#}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "草稿"))
     );
 }

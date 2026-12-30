@@ -7,7 +7,7 @@ impl Agent {
         tracker: &mut crate::network_retry::NetworkRecoveryTracker,
         reason: &str,
         error_detail: &str,
-        offline_only: bool,
+        mode: crate::network_retry::RecoveryMode,
         print_output: bool,
         had_printed_text: bool,
     ) -> NetworkRecoveryAction {
@@ -25,7 +25,7 @@ impl Agent {
 
         let outcome = tracker
             .wait_for_recovery(
-                offline_only,
+                mode,
                 cancel_fut,
                 |notice| match notice {
                     NetworkWaitNotice::Offline { listener_summary } => {
@@ -57,24 +57,24 @@ impl Agent {
                         delay_secs,
                     } => {
                         logging::warn(&format!(
-                            "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
+                            "Transient stream error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
                             session_id, reason, error_detail, delay_secs, attempt, max
                         ));
                         Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                             session_id: session_id.clone(),
-                            status: format!("retrying connection ({}/{})", attempt, max),
+                            status: format!("retrying request ({}/{})", attempt, max),
                             model: Some(model.clone()),
                         }));
                         if print_output && !printed_notice {
                             printed_notice = true;
                             if had_printed_text {
                                 eprintln!(
-                                    "\n[connection interrupted; retrying in {}s ({}/{})...]",
+                                    "\n[reply interrupted; retrying in {}s ({}/{})...]",
                                     delay_secs, attempt, max
                                 );
                             } else {
                                 eprintln!(
-                                    "[connection interrupted; retrying in {}s ({}/{})...]",
+                                    "[reply interrupted; retrying in {}s ({}/{})...]",
                                     delay_secs, attempt, max
                                 );
                             }
@@ -99,7 +99,7 @@ impl Agent {
             }
             NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
                 logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
+                    "Retrying turn for {} after transient stream error ({}/{})",
                     self.session.id, attempt, max
                 ));
                 NetworkRecoveryAction::Retry
