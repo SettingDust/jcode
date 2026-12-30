@@ -73,7 +73,8 @@ test('projected Todo uses Core order, keeps plan numbers and restores reading',a
   feed.todoSummary=['c','a','b'];
   const titles=()=>texts.filter(x=>/^任务[1-4]$/.test(x));
   render();assert.deepEqual(titles(),['任务3','任务1','任务2']);
-  assert.equal(texts[texts.indexOf('任务3')-1],'03');
+  const start=texts.indexOf('任务摘要  ⌃');
+  assert.deepEqual(texts.slice(start+1,start+10),['●','03','任务3','✓','01','任务1','○','02','任务2']);
   const scroll=state.events;
   await click('fold');assert.deepEqual(titles(),[]);await click('fold');
   await click('all-tasks');assert.deepEqual(titles(),['任务1','任务2','任务3','任务4']);
@@ -83,6 +84,26 @@ test('projected Todo uses Core order, keeps plan numbers and restores reading',a
   assert.deepEqual(titles(),['任务3','任务1','任务4']);
   await click('clear');assert.deepEqual(titles(),['任务3','任务1','任务2']);
   feed.todoSummary=[];render();assert.deepEqual(titles(),[]);
+});
+test('compact summary retains only the last completion and signals confirmation when folded',async()=>{
+  const {feed,texts,tooltips,render,click,hasButton,callsForTasks,hovered}=fixture();
+  feed.projection=[];
+  feed.todoSummary=['a'];
+  const tasks=feed.objectives[0].tasks=Array.from({length:38},(_,i)=>({
+    id:i===35?'a':'t'+i,title:'任务'+(i+1),status:'completed',caption:'完成'
+  }));
+  render();
+  assert.ok(texts.includes('任务摘要  ⌃')&&!hovered.has('timeline-fold'));
+  assert.deepEqual(texts.slice(texts.indexOf('36')-1,texts.indexOf('36')+2),['✓','36','任务36']);
+  assert.ok(!texts.includes('完成')&&tooltips.includes('完成\n任务36'));
+  assert.equal(callsForTasks.filter(([key])=>key==='h').at(-1)[1],24);
+  Object.assign(tasks[35],{status:'needs_review',caption:'待确认'});
+  render();assert.ok(texts.includes('需要确认  ⌃')&&texts.includes('!'));
+  await click('fold');assert.ok(texts.includes('需要确认  ⌄')&&!texts.includes('任务36'));
+  tasks[35].status='completed';tasks[37].status='needs_user';render();
+  assert.ok(texts.includes('需要确认  ⌄'));
+  feed.todoSummary=[];feed.objectives[0].tasks=[];render();
+  assert.ok(!hasButton('fold')&&!hasButton('all-tasks'));
 });
 test('filter preserves plan, reset, history and report period',async()=>{
   const {click,texts}=fixture();

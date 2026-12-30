@@ -377,6 +377,9 @@ fn delivery_rows(content: &str, width: usize) -> Layout {
     }
     (lines, anchor)
 }
+fn is_task_heading(row: &str) -> bool {
+    row.starts_with("◆ 任务摘要  ") || row.starts_with("◆ 需要确认  ")
+}
 #[cfg(test)]
 fn rows(content: &str, width: usize) -> Layout {
     rows_with_owners(content, width, &mut Vec::new())
@@ -408,9 +411,25 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
         {
             result.push(Line::default());
         }
-        if row.starts_with("◆ Todo  ")
-            && (content.contains("时间线\t") || focus_tasks || content.contains("◆ 工作来源"))
+        if is_task_heading(row)
+            && let Some((label, meta)) = row.split_once("  ")
+            && let Some((_, shortcut)) = meta.split_once('\t')
         {
+            result.push(columns(
+                Line::styled(
+                    label.to_owned(),
+                    Style::default()
+                        .fg(if label == "◆ 需要确认" {
+                            warning_color()
+                        } else {
+                            dim_color()
+                        })
+                        .add_modifier(ratatui::style::Modifier::BOLD),
+                ),
+                shortcut,
+                dim_color(),
+                width,
+            ));
             continue;
         }
         if row.starts_with("R 摘要 ") {
@@ -614,7 +633,7 @@ fn rows_with_owners(content: &str, width: usize, owners: &mut Vec<Option<usize>>
             };
             item.spans
                 .insert(0, Span::styled(edge, rail_style(highlighted)));
-            if highlighted {
+            if highlighted || left.starts_with("· \u{f192} ") || left.starts_with("· \u{ea6c} ") {
                 item.style = item.style.add_modifier(ratatui::style::Modifier::BOLD);
             }
             result.push(fit(&item, width));
@@ -785,18 +804,20 @@ pub(super) fn draw(
         .next()
         .and_then(|s| s.strip_prefix("◆ 已完成\t"))
         .filter(|_| view == TimelineView::Live);
-    let tasks = content
+    let task_count = content
         .lines()
-        .find_map(|r| r.strip_prefix("◆ Todo  ")?.split_once('\t'))
-        .map(|(n, _)| format!("P 任务 {n}"));
+        .find(|row| is_task_heading(row))
+        .and_then(|row| row.split_once("  ")?.1.split_once('\t'))
+        .map(|(n, _)| format!("P {n}"));
+    let tasks = task_count.is_some();
     let title_line = columns(
-        Line::from(if tasks.is_some() {
+        Line::from(if tasks {
             format!(" {session}  /  目标")
         } else {
             format!(" {session}")
         }),
         match view {
-            TimelineView::Live if tasks.is_some() => tasks.as_deref().unwrap_or_default(),
+            TimelineView::Live if tasks => task_count.as_deref().unwrap_or_default(),
             TimelineView::Live
                 if content.contains("时间线\t")
                     || content.contains("◆ 工作来源")
@@ -969,15 +990,19 @@ pub(super) fn draw(
         } else if view == TimelineView::Live && content.starts_with("◆ 其他目标任务") {
             "↑↓ 选择任务   Esc 返回"
         } else if view == TimelineView::Live
-            && (content.contains("时间线 ·") || content.contains(" Todo"))
+            && (content.contains("时间线 ·") || tasks || content.contains(" Todo"))
         {
             if content.contains("Space 筛选") {
-                "Tab 切区 ↑↓ 选择 Space 筛选 Enter 折叠/展开"
+                if tasks {
+                    "Tab 返回 ↑↓ 选择 Enter 筛选 Z 折叠/展开"
+                } else {
+                    "Tab 切区 ↑↓ 选择 Space 筛选 Enter 折叠/展开"
+                }
             } else if content.contains("Esc 清除") {
                 "↑↓ 选择  Esc 清除并返回原位  End 最新"
             } else if content.contains("回看中") {
                 "↑↓ 选择  Enter 详情  End 回到当前"
-            } else if !content.contains(" Todo") {
+            } else if !tasks && !content.contains(" Todo") {
                 "↑↓ 选择  Enter 详情  End 最新  R 周期"
             } else {
                 "Tab 切区 ↑↓ 选择 Enter 详情 D 讨论"
@@ -1070,9 +1095,13 @@ fn draw_body(
         && h >= 8
         && start > 0
         && *anchor > start
-        && let Some(todo) = lines[..start]
-            .iter()
-            .find(|line| line.spans.iter().any(|s| s.content.contains(" Todo")))
+        && let Some(todo) = lines[..start].iter().find(|line| {
+            line.spans.iter().any(|s| {
+                s.content.contains(" Todo")
+                    || s.content.starts_with("◆ 任务摘要")
+                    || s.content.starts_with("◆ 需要确认")
+            })
+        })
     {
         visible[0] = todo.clone();
         sticky = true;
@@ -1236,6 +1265,39 @@ mod layout_tests {
         assert!(lines[anchor + 2].to_string().contains("Q 引用"));
         assert_eq!(lines[anchor].style.bg, lines[anchor + 2].style.bg);
         assert!(lines[anchor..].iter().all(|line| line.style.bg.is_none()));
+    }
+    #[test]
+    fn compact_summary_at_42_columns() {
+        let (lines, anchor) = rows(
+            "◆ 需要确认  1/2\tP 收起  Z 折叠\n· \u{eba4} 01 检查\n▸ \u{ea6c} 02 核对\nSpace 筛选",
+            42,
+        );
+        assert!(lines.iter().all(|l| l.width() <= 42));
+        let (running, _) = rows(
+            "◆ 任务摘要  0/1\tP 全部任务\n· \u{f192} 01 这是很长的任务名称需要保证只占一行并且执行中时加粗\n时间线\t标准",
+            42,
+        );
+        assert_eq!(running.len(), 3);
+        assert!(
+            running[1].width() <= 42
+                && running[1]
+                    .style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+        );
+        let heading = lines[0].to_string();
+        assert!(
+            heading.contains("需要确认") && !heading.contains("1/2") && heading.contains("Z 折叠")
+        );
+        assert_eq!(anchor, 2);
+        assert_eq!(lines[1].to_string().trim(), "\u{eba4} 01 检查");
+        assert_eq!(lines[anchor].to_string().trim(), "› \u{ea6c} 02 核对");
+        assert!(
+            lines[anchor]
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
     }
     #[test]
     fn projected_plan_at_42_columns() {

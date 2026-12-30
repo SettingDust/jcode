@@ -431,19 +431,34 @@ export function timeline(panel, data, t, cx,close) {
       if(chosen&&!compact.has(chosen)){compact.delete([...compact].at(-1));compact.add(chosen);}
       plan=s.allTasks?tasks:tasks.filter(task=>compact.has(task));
     }
-    const caption=projected?(s.folded?'Todo  ⌄':'Todo  ⌃'):'Todo';
-    const bar=row().h(34).child(button('fold',caption,()=>s.folded=!s.folded).px(0).text_color(t.foreground).font_semibold().text_size(13));
+    const confirm=tasks.some(waitingForUser)||waitingForUser(goal);
+    const fold=()=>s.folded=!s.folded;
+    const heading=confirm?'需要确认':'任务摘要';
+    const bar=projected?row().h(24).child(click(label(heading+(s.folded?'  ⌄':'  ⌃'),
+      confirm?t.ansi3:s.hot==='fold'?t.foreground:muted).text_size(12).py(3),'fold',fold,false)):
+      row().h(34).child(button('fold','Todo',fold).px(0).text_color(t.foreground).font_semibold().text_size(13));
     if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',()=>{s.allTasks=!s.allTasks;s.folded=false;s.tasks=ScrollHandle.new();}));
     root.child(bar);
     if(!s.folded&&plan.length){
-      const list=v_flex().id('timeline-tasks').flex_none().h(30*Math.min(plan.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
+      const height=projected?24:30;
+      const list=v_flex().id('timeline-tasks').flex_none().h(height*Math.min(plan.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
       for(const task of plan){
         const no=number(task.id);
-        const item=row().h(28).mb(2).px(8).child(label(no,task===chosen?accent:muted).w(26).font_semibold())
-          .child(one(task.title).tooltip(taskHint(task))).child(small(task.caption||(isDone(task)?'完成':isRunning(task)?'进行中':names[task.status]||''),attention(task)?t.ansi3:muted));
+        const item=row().h(height-2).mb(2).px(8);
+        if(projected){
+          const [mark,color]=isDone(task)?['✓',t.ansi2]:isRunning(task)?['●',accent]:
+            attention(task)?['!',t.ansi3]:task.status==='waiting'?['◷',muted]:['○',muted];
+          item.child(label(mark,color).w(12)).child(small(no,task===chosen?accent:muted).w(18))
+            .child(one(task.title,isDone(task)&&task!==chosen?muted:t.foreground)
+              .when(isRunning(task)||waitingForUser(task),e=>e.font_semibold())
+              .tooltip([task.caption||names[task.status],taskHint(task)].filter(Boolean).join('\n')));
+        }else{
+          item.child(label(no,task===chosen?accent:muted).w(26).font_semibold())
+            .child(one(task.title).tooltip(taskHint(task))).child(small(task.caption||(isDone(task)?'完成':isRunning(task)?'进行中':names[task.status]||''),attention(task)?t.ansi3:muted));
+        }
         list.child(taskRow(item,task,task===chosen,()=>{back();if(task===chosen)clear();else focus(task.id);}));
       }
-      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(projected?6:plan.length===2?26:16));
+      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(projected?2:plan.length===2?26:16));
     }
     root.child(line());
   }

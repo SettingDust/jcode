@@ -275,21 +275,44 @@ mod tests {
             b.render()
                 .lines()
                 .filter_map(|row| {
-                    let (title, _) = row.split_once('\t')?;
-                    title.contains(" 任务").then(|| title.to_owned())
+                    let title = row.split('\t').next().unwrap();
+                    (title.starts_with(['·', '▸']) && title.contains(" 任务"))
+                        .then(|| title.to_owned())
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(rows(&b), ["· 03 任务c", "· 01 任务a", "· 02 任务b"]);
-        b.expanded_tracks = true;
         assert_eq!(
             rows(&b),
-            ["· 01 任务a", "· 02 任务b", "· 03 任务c", "· 04 任务d"]
+            [
+                "· \u{f192} 03 任务c",
+                "· \u{eba4} 01 任务a",
+                "· \u{eabc} 02 任务b"
+            ]
+        );
+        b.expanded_tracks = true;
+        assert!(b.render().contains("任务a\t完成"));
+        assert_eq!(
+            rows(&b),
+            [
+                "· \u{eba4} 01 任务a",
+                "· \u{eabc} 02 任务b",
+                "· \u{f192} 03 任务c",
+                "· \u{eba4} 04 任务d"
+            ]
         );
         b.filter_task(Some("d".into()));
-        assert_eq!(rows(&b), ["· 03 任务c", "· 01 任务a", "▸ 04 任务d"]);
-        b.folded = true;
-        assert_eq!(rows(&b), ["▸ 04 任务d"]);
+        assert_eq!(
+            rows(&b),
+            [
+                "· \u{f192} 03 任务c",
+                "· \u{eba4} 01 任务a",
+                "▸ \u{eba4} 04 任务d"
+            ]
+        );
+        b.toggle_fold();
+        assert_eq!(rows(&b), ["▸ \u{eba4} 04 任务d"]);
+        b.toggle_fold();
+        assert_eq!(rows(&b).len(), 3);
     }
     #[test]
     fn completed_plan_retains_fold_and_task_identity() {
@@ -309,7 +332,7 @@ mod tests {
         b.feed.nodes[1].at = 1;
         let s = b.render();
         assert!(
-            s.contains("Todo  15/15")
+            s.contains("任务摘要  15/15")
                 && s.contains("P 全部任务")
                 && s.contains("任务14")
                 && s.contains("时间线")
@@ -335,7 +358,7 @@ mod tests {
         b.refresh(other);
         assert!(!b.folded);
         b.refresh(original);
-        assert!(b.folded && b.render().contains("Todo  14/14"));
+        assert!(b.folded && b.render().contains("任务摘要  14/14"));
     }
     #[test]
     fn review_and_tasks_without_nodes() {
@@ -482,8 +505,14 @@ mod tests {
             });
         }
         let text = b.render();
-        assert!(text.contains("需要你") && text.contains("Squirrel") && text.contains("另有 4 项"));
+        assert!(
+            text.contains("需要确认  0/6")
+                && !text.contains("Squirrel")
+                && text.contains("另有 4 项")
+        );
         assert_eq!(text.matches("任务0").count(), 1);
+        b.feed.objectives[0].tasks[0].status = "needs_review".into();
+        assert!(b.render().contains("需要确认  0/6"));
         assert!(!text.contains("任务5") && !text.contains("session_"));
         b.expanded_tracks = true;
         let expanded = b.render();
@@ -627,7 +656,7 @@ mod tests {
         assert!(b.render().contains("other"));
         b.task = Some("t".into());
         let s = b.render();
-        assert!(s.contains("仅任务 01 · 1 项") && s.contains("▸ 01"));
+        assert!(s.contains("仅任务 01 · 1 项") && s.contains("▸ \u{eba4} 01"));
         b.feed.revision = 1;
         assert!(!b.visibility(true));
         b.visibility(false);
@@ -1278,7 +1307,20 @@ impl Browser {
         let selected = self.selected();
         if !tasks.is_empty() {
             let done = tasks.iter().filter(|t| t.status == "completed").count();
-            let _ = writeln!(s, "◆ Todo  {done}/{}\tP 全部任务", tasks.len());
+            let needs_review = tasks.iter().any(|t| intervention(&t.status));
+            let heading = if needs_review || intervention(&goal.status) {
+                "需要确认"
+            } else {
+                "任务摘要"
+            };
+            let shortcut = if self.focus_tasks && self.folded {
+                "P 收起  Z 展开"
+            } else if self.focus_tasks {
+                "P 收起  Z 折叠"
+            } else {
+                "P 全部任务"
+            };
+            let _ = writeln!(s, "◆ {heading}  {done}/{}\t{shortcut}", tasks.len());
             if self.focus_tasks {
                 s.push_str("◆ 按任务筛选\tEsc 返回\n");
             }
@@ -1308,28 +1350,34 @@ impl Browser {
             };
             for &i in &shown {
                 let Some(t) = tasks.get(i) else { continue };
-                let status = match t.status.as_str() {
-                    "completed" => "完成",
-                    "in_progress" if !t.owner.is_empty() => t
-                        .owner
-                        .strip_prefix("session_")
-                        .and_then(|s| s.split_once('_'))
-                        .map_or(t.owner.as_str(), |(name, _)| name),
-                    "in_progress" => "进行中",
-                    "waiting" => "等待中",
-                    "pending" => "待开始",
-                    "failed" => "失败",
-                    st if intervention(st) => "需要你",
-                    _ => &t.status,
-                };
-                let _ = writeln!(
+                let _ = write!(
                     s,
-                    "{} {:02} {}\t{}",
+                    "{} {} {:02} {}",
                     if Some(i) == active { "▸" } else { "·" },
+                    icon(&t.status),
                     i + 1,
-                    line(&t.title),
-                    line(status)
+                    line(&t.title)
                 );
+                if self.focus_tasks || self.expanded_tracks {
+                    let status = match t.status.as_str() {
+                        "completed" => "完成",
+                        "in_progress" if !t.owner.is_empty() => t
+                            .owner
+                            .strip_prefix("session_")
+                            .and_then(|s| s.split_once('_'))
+                            .map_or(t.owner.as_str(), |(name, _)| name),
+                        "in_progress" => "进行中",
+                        "waiting" => "等待中",
+                        "pending" => "待开始",
+                        "failed" => "失败",
+                        "blocked" => "受阻",
+                        "needs_review" => "待确认",
+                        "needs_user" => "需要你",
+                        _ => &t.status,
+                    };
+                    let _ = write!(s, "\t{status}");
+                }
+                s.push('\n');
             }
             let hidden = tasks
                 .iter()
@@ -1345,13 +1393,13 @@ impl Browser {
                 .filter(|(_, t)| intervention(&t.status))
             {
                 if !shown.contains(&i) {
-                    let _ = writeln!(s, "! 需要你 · {:02} {}", i + 1, line(&t.title));
+                    let _ = writeln!(s, "· {} {:02} {}", icon(&t.status), i + 1, line(&t.title));
                 }
                 if !t.reason.is_empty() {
                     let _ = writeln!(s, "! {:02} {}", i + 1, line(&t.reason));
                 }
             }
-            if goal.status != "needs_review" && tasks.iter().any(|t| intervention(&t.status)) {
+            if goal.status != "needs_review" && needs_review {
                 s.push_str("! L 前往主对话\n");
             }
         }
