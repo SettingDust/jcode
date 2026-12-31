@@ -41,35 +41,40 @@ pub(super) fn available(sid: &str) -> bool {
         && !super::remote_exec::sandbox::selected(sid)
 }
 
-// Capture Worker tracking before dispatch, so a late pane can still be retired.
+// Resolve placement before dispatch. The viewer owns its own lifetime.
 fn open_viewer(
     sid: &str,
     shell: background::terminal::Shell,
     cwd: std::path::PathBuf,
     env: Vec<(String, String)>,
     layout: PtyLayout,
+    automatic: bool,
 ) -> tokio::task::JoinHandle<Result<&'static str>> {
-    let tracked = crate::terminal_launch::worker_viewer(sid).or_else(|| {
-        let parent = crate::session::Session::load_startup_stub(sid)
-            .ok()?
-            .parent_id?;
-        Some((parent, crate::terminal_launch::track_worker_pane(sid)))
-    });
-    let (owner, worker) = match tracked {
-        Some((owner, worker)) => (owner, Some(worker)),
-        None => (sid.to_owned(), None),
-    };
+    let owner = crate::terminal_launch::worker_viewer(sid)
+        .map(|(owner, _)| owner)
+        .or_else(|| {
+            crate::session::Session::load_startup_stub(sid)
+                .ok()?
+                .parent_id
+        })
+        .unwrap_or_else(|| sid.to_owned());
     tokio::task::spawn_blocking(move || {
         // Serialize launches separately from the viewer's lifetime lock. A reply
         // from Herdr can arrive before the child has initialized its console.
         let _opening = shell.begin_viewer_open()?;
         if shell.viewer_attached()? {
+            if !automatic {
+                shell.keep_viewer()?;
+            }
             return Ok("Terminal viewer already open");
         }
         ensure!(
             background::terminal::Shell::latest(&shell.task)?.task == shell.task,
             "Terminal task changed"
         );
+        if automatic && shell.receipt_code()?.is_some() {
+            return Ok("Terminal task already finished");
+        }
         crate::terminal_launch::open_herdr_terminal(
             &env,
             &owner,
@@ -77,7 +82,7 @@ fn open_viewer(
             &shell.address,
             &shell.task,
             layout == PtyLayout::Separate,
-            worker,
+            automatic,
         )?;
         for _ in 0..60 {
             std::thread::sleep(Duration::from_millis(50));
@@ -180,7 +185,8 @@ impl Tool for Terminal {
                     "Task ended"
                 );
                 let cwd = ctx.working_dir.clone().unwrap_or(std::env::current_dir()?);
-                let result = open_viewer(sid, shell, cwd, env, cfg.terminal.pty.layout).await??;
+                let result =
+                    open_viewer(sid, shell, cwd, env, cfg.terminal.pty.layout, false).await??;
                 Ok(ToolOutput::new(result.to_owned()))
             }
             "run" => {
@@ -209,8 +215,14 @@ impl Tool for Terminal {
                 {
                     let env = crate::hooks::client_terminal_env();
                     if !env.is_empty() {
-                        let viewer =
-                            open_viewer(sid, shell.clone(), cwd, env, cfg.terminal.pty.layout);
+                        let viewer = open_viewer(
+                            sid,
+                            shell.clone(),
+                            cwd,
+                            env,
+                            cfg.terminal.pty.layout,
+                            true,
+                        );
                         tokio::spawn(async move {
                             if let Err(e) =
                                 viewer.await.map_err(anyhow::Error::from).and_then(|r| r)

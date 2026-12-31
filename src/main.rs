@@ -132,10 +132,11 @@ fn run_main() -> Result<()> {
                 if let Some(home) = args.next().filter(|h| !h.is_empty()) {
                     jcode_env::set_var("JCODE_HOME", home);
                 }
+                let automatic = args.next().is_some_and(|arg| arg == "auto");
                 return tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(pty_view::view(&task.to_string_lossy()));
+                    .block_on(pty_view::view(&task.to_string_lossy(), automatic));
             }
             _ => (),
         }

@@ -64,7 +64,7 @@ pub(super) fn launch(
     cwd: &Path,
     name: &str,
     argv: Vec<String>,
-) -> Result<String> {
+) -> Result<(String, Value)> {
     let parent = source(env).context("Missing Herdr App source")?;
     let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut cmd = command(&listing(env)?, parent, name, cwd, argv)?;
@@ -72,7 +72,7 @@ pub(super) fn launch(
     let child = cmd.spawn()?;
     // Once dispatched the worker may already be processing its assignment.
     // Never let an unconfirmed response cause a second launch.
-    let confirm = || -> Result<String> {
+    let confirm = || -> Result<(String, Value)> {
         let out = child.wait_with_output()?;
         ensure!(out.status.success(), "Core did not confirm worker launch");
         let reply: Value = serde_json::from_slice(&out.stdout)?;
@@ -110,7 +110,7 @@ pub(super) fn launch(
                         .output()?;
                     ensure!(result.status.success(), "Cannot name Worker tab");
                 }
-                return Ok(address.to_owned());
+                return Ok((address.to_owned(), list));
             }
             ensure!(Instant::now() < deadline, "Worker pane was not adopted");
             std::thread::sleep(Duration::from_millis(70));

@@ -96,9 +96,63 @@ fn header(address: &str, status: Status, draft: Option<&Draft>, width: usize) ->
     }
 }
 
-pub async fn view(task: &str) -> Result<()> {
+// Herdr may wrap the process in a persistent PowerShell. Retire only the
+// local pane hosting this viewer, never the PTY that runs the command.
+fn own_pane(list: &serde_json::Value, address: &str) -> Option<String> {
+    if address.is_empty() {
+        return None;
+    }
+    let mut panes = list["spaces"]
+        .as_array()?
+        .iter()
+        .filter(|s| s["machine"].is_null())
+        .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+        .flat_map(|t| t["terminals"].as_array().into_iter().flatten())
+        .filter(|p| p["terminal"] == address);
+    let pane = panes.next()?["pane"].as_str()?;
+    (!pane.is_empty() && panes.next().is_none()).then(|| pane.to_owned())
+}
+
+fn close_own_pane(terminal: &str) -> bool {
+    let Ok(address) = std::env::var("HC_TERMINAL_ID") else {
+        return false;
+    };
+    if address == terminal || std::env::var_os("HERDR_APP_HOME").is_none() {
+        return false;
+    }
+    let app = || jcode_env::command("herdr-app");
+    let Ok(out) = app().arg("ls").stdin(std::process::Stdio::null()).output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(list) = serde_json::from_slice(&out.stdout) else {
+        return false;
+    };
+    let Some(pane) = own_pane(&list, &address) else {
+        return false;
+    };
+    app()
+        .args([
+            "do",
+            "pane.close",
+            &serde_json::json!({"pane":pane}).to_string(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn auto_close(automatic: bool, status: Status, elapsed: Duration) -> bool {
+    automatic && matches!(status, Status::Exited(_)) && elapsed >= Duration::from_secs(3)
+}
+
+pub async fn view(task: &str, mut automatic: bool) -> Result<()> {
     let mut shell = Shell::latest(task)?;
-    let _viewer = shell.claim_viewer()?;
+    let viewer = shell.claim_viewer()?;
+    let mut finished_at = None;
+    let mut attempts = 0;
     terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = stdout();
@@ -118,6 +172,8 @@ pub async fn view(task: &str) -> Result<()> {
                 text.clear();
                 notice.clear();
                 status = Status::Running;
+                finished_at = None;
+                attempts = 0;
                 shell = latest;
             }
             match shell.view().await {
@@ -144,6 +200,25 @@ pub async fn view(task: &str) -> Result<()> {
         if status != Status::Running {
             manual = None;
             notice.clear();
+        }
+        if automatic && matches!(status, Status::Exited(_)) {
+            let elapsed = finished_at
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed();
+            if auto_close(automatic, status, elapsed)
+                && let Ok(_opening) = shell.begin_viewer_open()
+                && Shell::latest(task).is_ok_and(|latest| latest.task == shell.task)
+            {
+                if shell.viewer_requested().unwrap_or(true) {
+                    automatic = false;
+                } else if close_own_pane(&shell.address) || attempts >= 3 {
+                    // Release presence before the next launch checks it.
+                    drop(viewer);
+                    return Ok(());
+                } else {
+                    attempts += 1;
+                }
+            }
         }
         let (cols, rows) = terminal::size()?;
         let width = cols.saturating_sub(1) as usize;
@@ -208,7 +283,10 @@ pub async fn view(task: &str) -> Result<()> {
         }
         if manual.is_none() && matches!(key.code, KeyCode::F(6) | KeyCode::Char(_)) {
             match shell.take() {
-                Ok(m) => manual = Some((m, Draft::default())),
+                Ok(m) => {
+                    automatic = false;
+                    manual = Some((m, Draft::default()));
+                }
                 Err(e) => {
                     notice = e.to_string();
                     continue;
@@ -228,6 +306,27 @@ pub async fn view(task: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_pane_requires_a_unique_local_address() {
+        let mut list = serde_json::json!({"spaces":[{"tabs":[{"terminals":[{"terminal":"t1","pane":"p1"},{"terminal":"t2","pane":"p2"}]}]}]});
+        assert_eq!(own_pane(&list, "t2").as_deref(), Some("p2"));
+        assert!(own_pane(&list, "t3").is_none());
+        list["spaces"][0]["tabs"][0]["terminals"][0]["terminal"] = "t2".into();
+        assert!(own_pane(&list, "t2").is_none());
+        list["spaces"][0]["machine"] = "remote".into();
+        assert!(own_pane(&list, "t2").is_none());
+    }
+    #[test]
+    fn only_automatic_viewers_with_a_settled_exit_close() {
+        for status in [Status::Exited(0), Status::Exited(17)] {
+            assert!(auto_close(true, status, Duration::from_secs(3)));
+            assert!(!auto_close(false, status, Duration::from_secs(60)));
+            assert!(!auto_close(true, status, Duration::from_secs(2)));
+        }
+        for status in [Status::Running, Status::Unknown] {
+            assert!(!auto_close(true, status, Duration::from_secs(60)));
+        }
+    }
     #[test]
     fn failed_submit_requires_check_before_each_retry() {
         let mut draft = Draft::default();
