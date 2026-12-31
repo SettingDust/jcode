@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync(new URL('./timeline.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replaceAll('export function','function');
-function fixture(theme={},clock=Date){
+function fixture(theme={},clock=Date,writeError=false){
   const styles=new Map();
   const hovered=new Set(),tooltips=[],tips=new Map(), timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
@@ -39,7 +39,7 @@ function fixture(theme={},clock=Date){
     Date:clock,div:element,svg:element,h_flex:element,v_flex:element,
     checking:()=>false,current:()=>({address:terminal}),home:()=>'/tmp',
     ScrollHandle:{new:()=>{assert.ok(!rendering);return {scroll_to_item(i){this.index=i;},offset(){return {y:this.y||0};},content_size(){return {height:300};}};}},InputState:{new:()=>{assert.ok(!rendering);return {value:()=> '核对一下'};}},Input:{new:element},
-    writeTextFile:async(path,body)=>calls.push(JSON.parse(body))
+    writeTextFile:async(path,body)=>{if(writeError)throw Error('write');calls.push(JSON.parse(body));}
   });
   const panel={id:'t1',selection:{away:false}};
   const feed={current:'g',objectives:[{id:'g',title:'目标',tasks:[{id:'a',title:'构建',status:'completed'}]},{id:'old',title:'旧目标',tasks:[]}],
@@ -157,7 +157,7 @@ test('blocked work follows Core attention and empty summaries differ from legacy
   delete feed.todoSummary;delete feed.todoAttention;render();
   await click('all-tasks');assert.equal(state.previewTask,'c');
 });
-test('compact summary retains only the last completion and signals confirmation when folded',async()=>{
+test('compact summary hides completed rows and signals confirmation when folded',async()=>{
   const {feed,texts,tooltips,render,click,hasButton,callsForTasks,hovered}=fixture();
   feed.projection=[];
   feed.todoSummary=['a'];
@@ -165,10 +165,7 @@ test('compact summary retains only the last completion and signals confirmation 
     id:i===35?'a':'t'+i,title:'任务'+(i+1),status:'completed',caption:'完成'
   }));
   render();
-  assert.ok(texts.includes('任务摘要  ⌃')&&!hovered.has('timeline-fold'));
-  assert.deepEqual(texts.slice(texts.indexOf('36')-1,texts.indexOf('36')+2),['✓','36','任务36']);
-  assert.ok(!texts.includes('完成')&&tooltips.includes('完成\n任务36'));
-  assert.equal(callsForTasks.filter(([key])=>key==='h').at(-1)[1],24);
+  assert.ok(!hasButton('fold')&&hasButton('all-tasks')&&!texts.includes('任务36'));
   Object.assign(tasks[35],{status:'needs_review',caption:'待确认'});
   render();assert.ok(texts.includes('需要确认  ⌃')&&texts.includes('!'));
   await click('fold');assert.ok(texts.includes('需要确认  ⌄')&&!texts.includes('任务36'));
@@ -475,11 +472,11 @@ test('compact history retains the task link and reveals evidence without moving 
   past.status='needs_review';render();assert.ok(texts.includes('◆')&&texts.includes('待确认'));
 });
 
-test('completed summary uses one row, preserving the full picker and empty progress guidance',async()=>{
+test('completed summary uses the header, preserving the full picker and empty progress guidance',async()=>{
   const {feed,render,texts,click}=fixture();
   feed.objectives[0].tasks.push({id:'b',title:'复验',status:'completed'});
   Object.assign(feed,{projection:[],todoSummary:['b','a']});
-  render();assert.ok(texts.includes('复验')&&!texts.includes('构建')&&texts.includes('✓ 已完成'));
+  render();assert.ok(!texts.includes('复验')&&!texts.includes('构建')&&texts.includes('任务  2/2  ›'));
   assert.ok(texts.includes('当前目标还没有公开进展'));
   await click('all-tasks');assert.ok(texts.includes('构建')&&texts.includes('复验'));
 });
@@ -1161,4 +1158,46 @@ test('report display removes paired bold before splitting and clipping without r
   await click('raw');assert.ok(texts.includes(text));
   await click('quote-summary-legacy');assert.ok(texts.includes(text));
   assert.deepEqual(calls,[{session:'s',node:'legacy',action:'quote',text:''}]);
+});
+
+test('completed goal retains the picker and reveals reopened tasks',async()=>{
+  const {feed,render,click,hasButton,state}=fixture();
+  Object.assign(feed,{projection:[],todoSummary:['a']});
+  feed.objectives[0].status='completed';render();
+  assert.ok(!hasButton('fold')&&hasButton('all-tasks')&&!hasButton('taska'));
+  feed.objectives[0].tasks[0].status='in_progress';render();assert.ok(hasButton('taska'));
+  await click('all-tasks');assert.ok(hasButton('apply-filter'));
+});
+test('day headings preserve row indices and overview titles give way to full conclusions',async()=>{
+  const {feed,render,click,texts,state,truncated}=fixture();
+  feed.nodes.forEach((n,i)=>n.at=new Date(2026,1,7-i,12).getTime()/1000);
+  feed.projection=feed.nodes.map(({id})=>({id,level:'overview'}));
+  const headline='跨平台超长名称的集成检查已恢复';
+  Object.assign(feed.projection[2],{headline,overview_title:'集成检查已恢复'});render();
+  assert.ok(['2月6日','2月5日','集成检查已恢复'].every(t=>texts.includes(t)));
+  await click('linked');assert.ok(texts.includes(headline)&&!truncated.has(headline));
+  await click('level-standard');assert.equal(state.events.index,2);assert.ok(texts.includes(headline));
+});
+test('delivery deduplicates scope and summary, while hover retains host status colors',()=>{
+  const {feed,render,texts,state,styles}=fixture({hover:'wash',ansi6:'done',ansi1:'error',ansi3:'warning'});
+  const n=feed.nodes[2];n.kind='result';state.hovered=n.id;
+  const entry={id:n.id,level:'overview',headline:'本地构建',summary:'本地构建',delivery:{scope:'本地构建',deployment:'deployed'}};
+  feed.projection=[entry];render();
+  const color=()=>styles.get('work-halo-linked').bg;
+  assert.equal(styles.get('arrival-linked').bg,'wash');assert.equal(color(),'done');
+  assert.equal(texts.filter(x=>x==='本地构建').length,1);
+  entry.display_status='completed';n.status='blocked';render();assert.equal(color(),'warning');
+  entry.attention='failure';render();assert.equal(color(),'error');assert.ok(texts.includes('失败'));
+  delete n.status;delete entry.attention;entry.delivery={verified:true};entry.display_status='rolled_back';render();
+  assert.ok(texts.includes('已回滚')&&!texts.includes('已部署'));
+  delete entry.display_status;render();assert.ok(!texts.includes('已完成')&&!texts.includes('已部署'));
+});
+test('quote distinguishes request, rejected context and failed write without claiming insertion',async()=>{
+  for(const mode of ['request','left','error']){
+    const {feed,render,click,leave,texts,calls,state}=fixture({},Date,mode==='error');
+    feed.projection=[{id:'linked',level:'overview'}];state.hovered='linked';render();
+    if(mode==='left')leave();await click('quote-linked');
+    assert.equal(calls.length,mode==='request'?1:0);
+    assert.ok(texts.includes({request:'已请求追加到主输入栏',left:'引用请求未发送，请稍后重试',error:'引用请求未写入，请稍后重试'}[mode]));
+  }
 });

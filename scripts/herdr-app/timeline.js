@@ -296,6 +296,7 @@ export function catchUp(s,feed){
     if(featured||(!short&&changed.size))s.pendingBrief={count:changed.size,important:featured?[{...featured}]:[],
       before:featured?.history?.findLast(v=>v.seq<=s.seen&&(start==null||v.at<=start)),
       action:[...changed].some(id=>entries.get(id)?.attention==='action'),
+      entry:featured&&{...entries.get(featured.id)},
       delivery:deliveryParts(entries.get(featured?.id)?.delivery).text,
       headline:entries.get(featured?.id)?.headline,summary:entries.get(featured?.id)?.summary,
       start,end,cutoff:feed.revision};
@@ -384,14 +385,17 @@ export function timeline(panel, data, t, cx,close) {
     submit(id,'open','',cx);
   };
   const quoteNode=(id,cx)=>submit(id,'quote','',cx);
-  const notifyQuote=(text,cx)=>{
-    const toast=s.toast={text};
+  const notifyQuote=(text,cx,failed=false)=>{
+    const toast=s.toast={text,failed};
     cx.timer.after(2000,cx=>{if(s.toast===toast){s.toast=null;cx.notify();}});
   };
   const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);};
   const submit=(node,action,text,cx)=>{
     const id=panel.id;
-    if(checking() || id!==current()?.address || !session || s.busy || (action==='ask'&&!text.trim()))return;
+    if(checking() || id!==current()?.address || !session || s.busy || (action==='ask'&&!text.trim())){
+      if(action==='quote')notifyQuote('引用请求未发送，请稍后重试',cx,true);
+      return;
+    }
     s.busy=true;s.notice='';
     cx.spawn(async cx=>{
       try {
@@ -399,7 +403,7 @@ export function timeline(panel, data, t, cx,close) {
         if(action==='quote')notifyQuote('已请求追加到主输入栏',cx);
         else if(node===s.node)s.notice=action==='ask'?'正在请求讨论':'';
       }catch{
-        if(action==='quote')notifyQuote('引用未写入，请稍后重试',cx);
+        if(action==='quote')notifyQuote('引用请求未写入，请稍后重试',cx,true);
         else s.notice='请求未写入，请稍后重试';
       }
       finally{s.busy=false;cx.notify();}
@@ -469,12 +473,12 @@ export function timeline(panel, data, t, cx,close) {
     return root.child(label('来源已移出历史',muted)).child(button('back','‹ 返回',back));
   }
   const finish=()=>{
-    if(s.toast)root.child(label(s.toast.text,t.ansi6).absolute().bottom(46).left(8).bg(t.surface).p(8).rounded(6));
+    if(s.toast)root.child(label(s.toast.text,s.toast.failed?t.ansi1:t.foreground).absolute().bottom(46).left(8).bg(t.surface).p(8).rounded(6));
     return root;
   };
   // Keep the plan independent of the filtered or paginated event list.
   const plan=homeTasks(s,taskView);
-  if(plan){
+  if(plan&&!(projected&&done===tasks.length&&!chosen&&!feed.todoAttention&&!waitingForUser(goal))){
     const confirm=projected&&typeof feed.todoAttention==='boolean'?feed.todoAttention:
       tasks.some(waitingForUser)||waitingForUser(goal);
     const heading=confirm?'需要确认':'任务摘要';
@@ -693,7 +697,16 @@ export function timeline(panel, data, t, cx,close) {
 
   const work=new Map((mixed?feed.nodes:nodes).map(n=>[n.id,n]));
   const entries=feed.projection?.filter(e=>work.has(e.id))||[];
-  const urgent=new Set(entries.filter(e=>e.attention==='action'||e.attention==='failure').map(e=>e.id));
+  const presentation=(n,entry)=>{
+    const effective=n.status||entry?.display_status;
+    const failed=effective==='failed'||entry?.attention==='failure';
+    const alert=failed||attention({status:effective})||effective==='rolled_back'||entry?.attention==='action';
+    const doneRow=!alert&&(effective==='completed'||(!effective&&(entry?.delivery?.deployment==='deployed'||entry?.attention==='recovery')));
+    const shape=failed?'failed':alert?'waiting':isRunning(n)?'active':doneRow?'done':'ring';
+    const color=failed?t.ansi1:alert?t.ansi3:isRunning(n)?accent:doneRow?t.ansi6:muted;
+    const warning=failed?'失败':effective==='rolled_back'?'已回滚':attention({status:effective})?names[effective]:'待确认';
+    return {effective,alert,doneRow,shape,color,warning};
+  };
   const visible=entries.filter(e=>chosen||levels.indexOf(e.level)<=levels.indexOf(level));
   if(!visible.length&&level==='overview'){
     const fallback=entries.find(e=>e.level==='standard');
@@ -756,14 +769,16 @@ export function timeline(panel, data, t, cx,close) {
       titleBar.child(button('catch-up','×',()=>s.brief=null).tooltip('关闭回顾'));
       const card=v_flex().flex_none().px(8).gap(6).pb(12);
       card.child(label(brief.count+' 项工作有变化').text_size(18).font_semibold());
-      if(brief.action)card.child(label('需要你确认',t.ansi3));
-      else if(featured&&isDone(featured)&&brief.count===1)card.child(label('已完成',t.ansi6));
+      const view=featured&&presentation(featured,brief.entry);
+      if(view?.alert)card.child(label(view.warning,view.color));
+      else if(brief.action)card.child(label('需要你确认',t.ansi3));
+      else if(view?.doneRow&&brief.count===1)card.child(label('已完成',t.ansi6));
       if(featured){
         const before=brief.before;
         if(before)card.child(v_flex().relative().ml(-8).pl(34).min_h(54).gap(3).child(rail(muted,true))
           .child(small('离开时  /  '+time(brief.start??before.at))).child(label(before.title,muted).text_size(14)));
-        const step=v_flex().relative().ml(-8).pl(34).gap(4).child(rail(t.ansi6,false))
-          .child(label('现在  /  '+time(featured.at),t.ansi6)).child(label(brief.headline||featured.title).text_size(15).font_semibold());
+        const step=v_flex().relative().ml(-8).pl(34).gap(4).child(rail(view.color,false,view.shape))
+          .child(label('现在  /  '+time(featured.at),view.color)).child(label(brief.headline||featured.title).text_size(15).font_semibold());
         for(const text of new Set([brief.delivery,brief.summary||detailOf(featured)]))if(text&&text!==(brief.headline||featured.title))step.child(label(text,muted).text_size(13));
         step.child(button('changes','定位到这项工作  ↓',cx=>{
           const needed=Math.max(levels.indexOf(level),levels.indexOf(projectedRows.get(featured.id)?.level));
@@ -799,27 +814,29 @@ export function timeline(panel, data, t, cx,close) {
         if(!open)animate(n.id,cx);
       };
       const block=v_flex().flex_none();
-      if(i===(brief?0:1))block.child(label(brief?'其他工作':'较早的工作',muted).text_size(12).font_semibold().pt(10).pb(6).pl(8));
+      // Keep headings inside the work item so scroll indices stay stable.
+      const previous=rows[i-1]||featured;
+      const crossed=previous&&new Date(previous.at*1000).toDateString()!==new Date(n.at*1000).toDateString();
+      const section=crossed?day(n.at):i===(brief?0:1)?brief?'其他工作':'较早的工作':'';
+      if(section)block.child(label(section,muted).text_size(12).font_semibold().pt(10).pb(6).pl(8));
       const down=s.pressed===n.id;
       const lit=open||hot||down;
-      const failed=n.status==='failed'||entry.attention==='failure';
-      const alert=failed||attention(n)||urgent.has(n.id);
-      const shape=failed?'failed':alert?'waiting':isRunning(n)?'active':isDone(n)?'done':'ring';
-      const color=failed?t.ansi1:alert?t.ansi3:isRunning(n)?accent:isDone(n)?t.ansi6:muted;
+      const {effective,alert,doneRow,shape,color,warning}=presentation(n,entry);
       const track=rail(color,!main&&i+1<rows.length,shape);
-      const glow=(el,key,opacity)=>motion(el.id('work-'+key+'-'+n.id).bg(accent).opacity(lit?opacity:0),'opacity',down?70:120);
+      const glow=(el,key,opacity)=>motion(el.id('work-'+key+'-'+n.id).bg(alert||doneRow?color:accent).opacity(lit?opacity:0),'opacity',down?70:120);
       track.child(glow(div().absolute().left(4).top(0).bottom(0).w(2),'line',down ? 1 : open ? .65 : .35));
       track.child(glow(div().absolute().left(-4).top(2).size(18).rounded(9),'halo',down ? .36:.18));
       track.child(glow(div().absolute().top(6).size(10).rounded(5),'dot',alert?0:1));
       const compact=level==='overview'&&!main&&!alert&&!isRunning(n)&&!open;
-      const card=v_flex().relative().flex_none().gap(4).pl(31).pr(8).pb(10).min_h(compact?44:54).child(track);
+      const card=v_flex().relative().flex_none().gap(4).pl(31).pr(8).pb(10).min_h(compact?44:54).rounded(6).when(hot||down,e=>e.bg(t.hover)).child(track);
       const meta=row().h(20).child(small(time(n.at),lit?accent:muted).tooltip(day(n.at)+' '+time(n.at)));
       const parts=deliveryParts(!brief&&release?.id===n.id?delivery:null);
-      const status=parts.status||n.caption||names[n.status];
-      const inline=compact&&!parts.status;
-      const title=entry.headline??(entry.rank==null?checkTitle(n,n.title):n.title);
-      if(inline)meta.child(one(title).text_size(14).font_semibold().when(title.length>10,e=>e.tooltip(title)));
-      else if(status)meta.child(one(status,parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:color).text_size(12).font_semibold().tooltip(status));
+      const status=alert?warning:parts.status||n.caption||names[effective];
+      const shortTitle=level==='overview'&&!open&&entry.overview_title;
+      const title=shortTitle||entry.headline||(entry.rank==null?checkTitle(n,n.title):n.title);
+      const inline=compact&&!parts.status&&!parts.scope&&[...title].length<=10;
+      if(inline)meta.child(one(title).text_size(14).font_semibold().when(!!shortTitle,e=>e.tooltip(entry.headline||n.title)));
+      else if(status)meta.child(one(status,alert?color:parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:color).text_size(12).font_semibold().tooltip(status));
       else meta.child(space());
       const ids=n.task_ids.filter(id=>local(n)&&number(id));
       if(ids.length&&ids.length<=(inline?1:3)){
@@ -832,22 +849,36 @@ export function timeline(panel, data, t, cx,close) {
       const summary=entry.summary||detailOf(n);
       if(inline)meta.child(arrow);
       const body=v_flex().flex_none().gap(2).child(meta);
-      if(!inline)body.child(row().child(label(title,alert?color:t.foreground).text_size(main?16:14).font_semibold().flex_1().min_w(0))
+      if(!inline)body.child(row().child(label(title,alert?color:t.foreground).text_size(main?16:14).when(compact||!!shortTitle,e=>e.tooltip(entry.headline||n.title)).font_semibold().flex_1().min_w(0))
         .child(arrow));
-      if(parts.scope)body.child(label(parts.scope,t.ansi6));
-      if(!inline&&summary&&summary!==title)body.child(label(summary,muted).text_size(13));
+      const shown=new Set([title,status]);
+      if(alert&&parts.status&&!shown.has(parts.status)){
+        body.child(small(parts.status));shown.add(parts.status);
+      }
+      if(parts.scope&&!shown.has(parts.scope)&&title!==parts.text){
+        body.child(label(parts.scope,muted).text_size(13));shown.add(parts.scope);
+      }
+      if(!compact&&summary&&!shown.has(summary)&&summary!==parts.text){
+        body.child(label(summary,muted).text_size(13));shown.add(summary);
+      }
       card.child(motion(click(body,n.id,toggle,false).opacity(down ? .72:1),'opacity',down?70:120));
       if(open){
         const start=s.reveal?.key===n.id;
         const proof=v_flex().id('proof-body-'+n.id).relative().flex_none().gap(5).pt(2).top(start?8:0).opacity(start ? .2:1);
         motion(motion(proof,'top',160),'opacity',160);
-        if(main)proof.child(divider());
+        proof.child(divider());
+        if(n.history?.length)proof.child(small('变更记录').font_semibold());
         for(const v of n.history||[]){
           proof.child(row().items_start().child(small(time(v.at)).w(48)).child(label(v.title,muted).flex_1().text_size(13)));
           if(detailOf(v)&&detailOf(v)!==v.title)proof.child(small(detailOf(v)).pl(54));
         }
-        if(n.history?.length||n.title!==title)proof.child(row().items_start().child(small(time(n.at)).w(48)).child(label(n.title,isDone(n)?t.ansi6:t.foreground).flex_1().text_size(13)));
-        for(const text of new Set([detailOf(n),n.metric,n.verification,n.evidence]))if(text&&text!==summary&&text!==title&&text!==n.title)proof.child(label(text).text_size(13));
+        if(n.history?.length||!shown.has(n.title))proof.child(row().items_start().child(small(time(n.at)).w(48)).child(label(n.title,alert||doneRow?color:t.foreground).flex_1().text_size(13)));
+        shown.add(n.title);
+        for(const [name,text] of [['详情',detailOf(n)],['指标',n.metric],['验证',n.verification],['依据',n.evidence]]){
+          if(!text||shown.has(text)||text===parts.text)continue;
+          shown.add(text);
+          proof.child(small(name).font_semibold()).child(label(text).text_size(13));
+        }
         proof.child(row().child(button('toggle-'+n.id,'收起 ↑',toggle)).child(space()).child(button('proof-'+n.id,'查看来源',cx=>openNode(n.id,cx))).child(space()).child(quote()));
         card.child(proof);
       }

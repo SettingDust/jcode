@@ -19,6 +19,10 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub overview_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
@@ -44,6 +48,54 @@ fn headline(n: &Node) -> Option<String> {
         return Some(format!("{verdict} · {name}"));
     }
     plain(&n.title)
+}
+
+// Shorten only an independent result clause. Do not lose a qualification,
+// a negative verdict or a second outcome in order to fit a narrow column.
+fn overview_title(n: &Node, title: &str) -> Option<String> {
+    if n.kind != "result"
+        || title.chars().count() <= 16
+        || !matches!(n.status.as_str(), "" | "completed")
+    {
+        return None;
+    }
+    let (first, rest) = title.split_once(['，', '。', '；'])?;
+    let first = first.trim();
+    // Preserve independent clauses, in particular caveats. Only omit an
+    // explanation if the title already states the outcome on its own.
+    if first.chars().count() < 5 || !first.contains('已') {
+        return None;
+    }
+    static EXPLANATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:支持|包括|例如|保留|可通过|优先处理|覆盖|详见|新增)[^，。；]+[。]?$")
+            .unwrap()
+    });
+    static QUALIFIER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"[未不无仅待需但尚仍暂]|失败|回滚|限制|阻塞|中断|异常|除外|部分|跳过|取消|风险|错误|警告|超时|缺失|[a-zA-Z]"
+    ).unwrap()
+    });
+    let rest = rest.trim();
+    (EXPLANATION.is_match(rest) && !QUALIFIER.is_match(rest)).then(|| first.to_owned())
+}
+
+// Only fill gaps in the display. Never rewrite a source node, its history,
+// or the delivery facts associated with a specific revision.
+fn display_status(n: &Node, attention: Option<&str>) -> Option<&'static str> {
+    if !n.status.is_empty() {
+        return None;
+    }
+    match attention {
+        Some("failure") => Some("failed"),
+        Some("action") => Some("needs_review"),
+        Some("recovery") => Some("completed"),
+        Some("result") => match n.delivery.as_ref()?.deployment {
+            Some(super::Deployment::Deployed) => Some("completed"),
+            Some(super::Deployment::RolledBack) => Some("rolled_back"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl Node {
@@ -232,6 +284,8 @@ impl Feed {
             } else {
                 "standard"
             };
+            let headline = headline(n);
+            let short = overview_title(n, headline.as_deref().unwrap_or(&n.title));
             rows.push((
                 (n.at, n.seq),
                 Row {
@@ -242,13 +296,34 @@ impl Feed {
                     delivery: n.delivery.clone(),
                     rank,
                     origin,
-                    headline: headline(n),
+                    headline,
+                    overview_title: short,
+                    display_status: display_status(n, attention),
                     summary: plain(&n.detail),
                 },
             ));
         }
         rows.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
-        rows.into_iter().map(|(_, row)| row).collect()
+        // Parallel work can share an opening clause. Never shorten two
+        // different titles to the same visible result.
+        let mut counts = HashMap::new();
+        for (_, row) in &rows {
+            if let Some(short) = &row.overview_title {
+                *counts.entry(short.clone()).or_insert(0usize) += 1;
+            }
+        }
+        rows.into_iter()
+            .map(|(_, mut row)| {
+                if row
+                    .overview_title
+                    .as_ref()
+                    .is_some_and(|s| counts[s] > 1 || titles.contains_key(s.as_str()))
+                {
+                    row.overview_title = None;
+                }
+                row
+            })
+            .collect()
     }
 }
 
@@ -256,6 +331,82 @@ impl Feed {
 mod tests {
     use super::*;
     use crate::timeline_feed::{Objective, Task};
+    #[test]
+    fn overview_titles_keep_limits_parallel_identity_and_original_sources() {
+        let title = "原生会话树已更新，支持返回原位置和多分支浏览";
+        let mut f = Feed::default();
+        let n = Node {
+            id: "task-a".into(),
+            seq: 1,
+            title: title.into(),
+            kind: "result".into(),
+            ..Default::default()
+        };
+        f.nodes.push(n.clone());
+        let row = f.projection().remove(0);
+        assert_eq!(row.overview_title.as_deref(), Some("原生会话树已更新"));
+        assert_eq!(row.headline, None);
+        assert_eq!(f.source("task-a@1").unwrap().title, title);
+        for suffix in [
+            "支持切换但尚未部署",
+            "需要重启后才会生效",
+            "包括失败后仍未恢复的记录",
+            "旧版本只读，回滚中",
+        ] {
+            f.nodes[0].title = format!("原生会话树已更新，{suffix}");
+            assert_eq!(f.projection()[0].overview_title, None);
+        }
+        f.nodes[0] = n.clone();
+        f.nodes.push(Node {
+            id: "task-b".into(),
+            seq: 2,
+            title: "原生会话树已更新，支持浏览多层的折叠记录".into(),
+            ..n
+        });
+        let rows = f.projection();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.overview_title.is_none()));
+    }
+
+    #[test]
+    fn display_status_uses_current_delivery_without_overriding_explicit_facts() {
+        use super::super::Deployment::*;
+        let node = Node {
+            kind: "result".into(),
+            ..Default::default()
+        };
+        for (deployment, expected) in [
+            (None, None),
+            (Some(NotDeployed), None),
+            (Some(RolledBack), Some("rolled_back")),
+            (Some(Deployed), Some("completed")),
+        ] {
+            let mut f = Feed::default();
+            f.nodes.push(Node {
+                delivery: Some(Delivery {
+                    scope: "本机".into(),
+                    committed: true,
+                    verified: true,
+                    deployment,
+                }),
+                ..node.clone()
+            });
+            assert_eq!(f.projection()[0].display_status, expected);
+            assert!(f.nodes[0].status.is_empty());
+            for explicit in ["failed", "needs_review", "in_progress", "blocked"] {
+                f.nodes[0].status = explicit.into();
+                assert!(f.projection()[0].display_status.is_none());
+            }
+        }
+        let n = Node {
+            kind: "verification".into(),
+            title: "`check` 未通过".into(),
+            ..Default::default()
+        };
+        assert_eq!(display_status(&n, Some("failure")), Some("failed"));
+        assert_eq!(display_status(&n, Some("recovery")), Some("completed"));
+    }
+
     #[test]
     fn replay_hides_only_unchanged_completions_and_preserves_sources() {
         let mut feed = Feed {

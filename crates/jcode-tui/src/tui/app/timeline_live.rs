@@ -37,6 +37,8 @@ struct Entry {
     delivery: Option<crate::timeline_feed::Delivery>,
     rank: u8,
     headline: Option<String>,
+    overview_title: Option<String>,
+    display_status: Option<&'static str>,
     summary: Option<String>,
     index: usize,
     level: &'static str,
@@ -71,6 +73,7 @@ pub(super) struct Browser {
     task_scroll: Option<(usize, bool)>,
     source_scroll: Option<(usize, bool)>,
     expanded_tracks: bool,
+    show_completed: bool,
     folded_goals: std::collections::HashSet<String>,
     frozen: Option<Vec<(Node, Option<Entry>)>>,
     level: Level,
@@ -414,7 +417,7 @@ mod tests {
         assert!(
             s.contains("任务摘要  15/15")
                 && s.contains("P 全部任务")
-                && s.contains("任务14")
+                && !s.contains("任务14")
                 && s.contains("时间线")
         );
         assert!(!s.contains("任务13"));
@@ -423,8 +426,12 @@ mod tests {
             s.split_once("时间线").unwrap().0,
             b.render().split_once("时间线").unwrap().0
         );
-        b.expanded_tracks = true;
+        assert!(b.task_panel_key(KeyCode::Char('p')));
         assert!(b.render().contains("任务13"));
+        assert!(b.task_panel_key(KeyCode::Esc));
+        assert!(!b.render().contains("任务14"));
+        assert!(b.task_panel_key(KeyCode::Char('z')));
+        assert!(b.render().contains("任务14"));
         b.cursor = 0;
         b.filter_task(Some("14".into()));
         let mut f = b.feed.clone();
@@ -516,6 +523,42 @@ mod tests {
         b.cursor = 0;
         assert!(b.render().contains("旧事件"));
         assert!(!b.render().contains("上一目标"));
+    }
+    #[test]
+    fn overview_only_shortens_collapsed_titles_and_respects_source_status() {
+        let mut b = sample();
+        b.reproject();
+        let row = b.projection.as_mut().unwrap().first_mut().unwrap();
+        row.level = "overview";
+        row.headline = Some("原有完整标题".into());
+        row.overview_title = Some("简短结论".into());
+        row.display_status = Some("rolled_back");
+        let index = row.index;
+        assert!(b.render().contains("简短结论"));
+        assert!(b.render().contains("\trolled_back\n"));
+        b.feed.nodes[index].status = "failed".into();
+        b.open = true;
+        let opened = b.render();
+        assert!(opened.contains("原有完整标题") && opened.contains("\tfailed\n"));
+        b.open = false;
+        b.level = Level::Standard;
+        assert!(b.render().contains("原有完整标题"));
+    }
+    #[test]
+    fn history_dates_follow_local_midnight_and_ignore_same_day_rows() {
+        use chrono::TimeZone;
+        let mut b = sample();
+        let midnight = chrono::Local
+            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp();
+        for (node, offset) in b.feed.nodes.iter_mut().zip([-2, -1, 0]) {
+            node.at = midnight + offset;
+        }
+        let text = b.render();
+        assert_eq!(text.matches("─ 2025-12-31").count(), 1);
+        assert!(!text.contains("─ 2026-01-01"));
     }
     #[test]
     fn session_order_uses_seconds_not_goal_or_kind() {
@@ -1091,6 +1134,7 @@ impl Browser {
         if !tasks.iter().any(|t| Some(&t.id) == self.task.as_ref()) {
             self.task = None;
         }
+        self.show_completed &= !tasks.is_empty() && tasks.iter().all(|t| t.status == "completed");
         self.focus_tasks &= !tasks.is_empty();
         self.expanded_tracks &= !tasks.is_empty();
         self.task_index = self.task_position(if self.focus_tasks {
@@ -1130,6 +1174,8 @@ impl Browser {
                     Some(Entry {
                         rank: row.rank,
                         headline: row.headline,
+                        overview_title: row.overview_title,
+                        display_status: row.display_status,
                         summary: row.summary,
                         attention: row.attention,
                         delivery: row.delivery,
@@ -1253,7 +1299,16 @@ impl Browser {
             KeyCode::Home if self.focus_tasks => self.task_index = self.task_position(None),
             KeyCode::Char('z' | 'Z') => {
                 self.focus_tasks = false;
-                self.toggle_fold();
+                if self.feed.objective().is_some_and(|goal| {
+                    goal.tasks
+                        .iter()
+                        .all(|t| matches!(t.status.as_str(), "completed" | "cancelled"))
+                }) && self.task.is_none()
+                {
+                    self.show_completed = !self.show_completed;
+                } else {
+                    self.toggle_fold();
+                }
             }
             KeyCode::Esc if self.focus_tasks => self.focus_tasks = false,
             _ => return false,
@@ -1496,10 +1551,15 @@ impl Browser {
             } else {
                 tasks.iter().position(|t| Some(&t.id) == self.task.as_ref())
             };
+            let done = tasks.iter().filter(|t| t.status == "completed").count();
+            let complete = done == tasks.len() && active.is_none();
+            let collapsed = complete && !self.show_completed;
             let shown: Vec<usize> = if self.focus_tasks || self.expanded_tracks {
                 (0..tasks.len()).collect()
+            } else if collapsed {
+                Vec::new()
             } else {
-                let limit = if self.folded { 1 } else { 3 };
+                let limit = if self.folded && !complete { 1 } else { 3 };
                 let mut indices: Vec<_> = self
                     .feed
                     .todo_summary(goal)
@@ -1517,11 +1577,11 @@ impl Browser {
             };
             let plan = crate::tui::TimelineTasks {
                 first_line: s.lines().count(),
-                done: tasks.iter().filter(|t| t.status == "completed").count(),
+                done,
                 total: tasks.len(),
                 attention: goal.todo_attention(),
                 picker: self.focus_tasks,
-                folded: self.folded,
+                folded: if complete { collapsed } else { self.folded },
                 rows: shown
                     .iter()
                     .map(|&i| {
@@ -1658,23 +1718,47 @@ impl Browser {
             }
         }
 
-        if self.nodes().next().is_none() {
+        let mut entries = self.entries().peekable();
+        if entries.peek().is_none() {
             s.push_str("│ 暂无对应进展\n");
         }
-        let visible: Vec<_> = self
-            .entries()
+        let local_day = |at| {
+            chrono::DateTime::from_timestamp(at, 0)
+                .map(|d| d.with_timezone(&chrono::Local).date_naive())
+        };
+        let mut day = entries.peek().and_then(|(n, _)| local_day(n.at));
+        let visible = entries
             .enumerate()
             .skip(self.cursor.saturating_sub(2))
-            .take(15)
-            .collect();
+            .take(15);
         for (i, (n, entry)) in visible {
             let labels = entry.map_or("", |e| e.labels.as_str());
             if !self.brief.is_empty() && self.review_id.as_ref() == Some(&n.id) {
                 continue;
             }
-            let title = entry.and_then(|e| e.headline.as_ref()).unwrap_or(&n.title);
-            let detail = entry.and_then(|e| e.summary.as_ref()).unwrap_or(&n.detail);
             let active = !self.focus_tasks && self.cursor == i && self.brief.is_empty();
+            let expanded = active && self.open;
+            let title = entry
+                .and_then(|e| {
+                    if self.level == Level::Overview && !expanded && self.brief.is_empty() {
+                        e.overview_title.as_ref().or(e.headline.as_ref())
+                    } else {
+                        e.headline.as_ref()
+                    }
+                })
+                .unwrap_or(&n.title);
+            let detail = entry.and_then(|e| e.summary.as_ref()).unwrap_or(&n.detail);
+            if let Some(date) = local_day(n.at)
+                && day != Some(date)
+            {
+                let _ = writeln!(s, "─ {date}");
+                day = Some(date);
+            }
+            let status = if n.status.is_empty() {
+                entry.and_then(|e| e.display_status).unwrap_or_default()
+            } else {
+                &n.status
+            };
             let time = clock(n.at);
 
             let _ = writeln!(
@@ -1688,15 +1772,19 @@ impl Browser {
                 } else {
                     String::new()
                 },
-                line(&n.status)
+                line(status)
             );
-            let expanded = active && self.open;
             if i > 0 && !expanded && self.level == Level::Overview && self.brief.is_empty() {
                 continue;
             }
 
             let mut seen = vec![title];
-            for value in [&n.metric, detail, &n.verification, &n.evidence] {
+            let values = if self.level == Level::Standard && !expanded {
+                [detail, &n.metric, &n.verification, &n.evidence]
+            } else {
+                [&n.metric, detail, &n.verification, &n.evidence]
+            };
+            for value in values {
                 if value.is_empty() || seen.contains(&value) {
                     continue;
                 }

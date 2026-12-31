@@ -86,7 +86,7 @@ fn publish_work_rows(body: Rect, visible: &mut [Line<'static>], owners: Vec<Opti
             {
                 edge.style = edge.style.fg(header_icon_color());
                 let stamp = match edge.content.as_ref() {
-                    "○ " => spans.next(),
+                    "  " => spans.next(),
                     " " => spans.nth(1), // Skip the status mark on compact rows.
                     _ => None,
                 };
@@ -176,7 +176,7 @@ fn work_columns(mut left: Line<'static>, right: &str, color: Color, width: usize
     {
         let budget = available.saturating_sub(total - title.width());
         let text = title.content.as_ref();
-        let tail_budget = budget.saturating_sub(4).min(16);
+        let tail_budget = budget.saturating_sub(3).min(16);
         let mut tail = text.len();
         for (i, _) in text.grapheme_indices(true).rev() {
             if text[i..].width() > tail_budget {
@@ -195,6 +195,16 @@ fn work_columns(mut left: Line<'static>, right: &str, color: Color, width: usize
             "受阻",
             "超时",
             "未通过",
+            "已部署",
+            "未部署",
+            "回滚",
+            "回退",
+            "恢复",
+            "已生效",
+            "未生效",
+            "已完成",
+            "待确认",
+            "未完成",
             "fail",
             "pass",
             "error",
@@ -444,6 +454,11 @@ fn rows_with_owners(
         }
         if let Some(tasks) = plan {
             if index + skip == tasks.first_line {
+                let shortcut = if width < 30 && !tasks.picker {
+                    "P 全部任务"
+                } else {
+                    tasks.shortcut()
+                };
                 result.push(columns(
                     Line::styled(
                         tasks.heading(),
@@ -455,7 +470,7 @@ fn rows_with_owners(
                             })
                             .add_modifier(ratatui::style::Modifier::BOLD),
                     ),
-                    tasks.shortcut(),
+                    shortcut,
                     dim_color(),
                     width,
                 ));
@@ -489,6 +504,21 @@ fn rows_with_owners(
                 result.push(fit(&item, width));
                 continue;
             }
+        }
+        if let Some(date) = row.strip_prefix("─ ")
+            && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+        {
+            let heading = if history {
+                date.to_owned()
+            } else {
+                format!("较早的工作 · {date}")
+            };
+            history = true;
+            result.push(fit(
+                &Line::styled(heading, Style::default().fg(dim_color())),
+                width,
+            ));
+            continue;
         }
         if row.starts_with("R 摘要 ") {
             continue;
@@ -614,6 +644,7 @@ fn rows_with_owners(
                         let (mark, state, color) = match status {
                             "completed" => ("✓", "已完成", success_color()),
                             "failed" => ("×", "失败", error_color()),
+                            "rolled_back" => ("↶", "已回滚", warning_color()),
                             "blocked" => ("!", "受阻", warning_color()),
                             "needs_review" | "needs_user" => ("!", "待确认", warning_color()),
                             "waiting" => ("○", "等待中", warning_color()),
@@ -645,6 +676,15 @@ fn rows_with_owners(
                                 Style::default()
                             },
                         ));
+                        // Keep enough room for a conclusion even with multiple task labels.
+                        let compact_label;
+                        let label = if index > 0 && width < 36 {
+                            compact_label =
+                                fit(&Line::from(label), width.saturating_sub(21)).to_string();
+                            compact_label.as_str()
+                        } else {
+                            label
+                        };
                         result.push(work_columns(
                             Line::from(spans),
                             label,
@@ -731,7 +771,7 @@ fn rows_with_owners(
             };
             if work {
                 let symbol = if matches!(left, "▶" | "▷") {
-                    if highlighted { "● " } else { "○ " }
+                    if highlighted { "› " } else { "  " }
                 } else {
                     "│ "
                 };
@@ -1339,8 +1379,8 @@ mod layout_tests {
         assert_eq!(layout.owners[0], None);
         let next = lines.len() - 2;
         assert!(next > 4);
-        assert!(lines[*anchor].to_string().starts_with('●'));
-        assert!(lines[next].to_string().starts_with('○'));
+        assert!(lines[*anchor].to_string().starts_with('›'));
+        assert!(lines[next].to_string().starts_with(' '));
         for i in *anchor + 1..next {
             assert!(lines[i].to_string().starts_with('│'));
             assert_eq!(lines[i].spans[0].style.fg, Some(accent_color()));
@@ -1377,9 +1417,30 @@ mod layout_tests {
         assert_eq!(HOVER.with(|hover| hover.get()), None);
     }
     #[test]
-    fn live_compact_history_at_42_columns() {
+    fn history_focus_does_not_change_status_or_date_ownership() {
+        for width in [26, 42, 80] {
+            for edge in ["▶", "▷"] {
+                let content = format!(
+                    "时间线\t标准\n─ 2025-12-31\n{edge}\t23:58\t{}已回滚\t01 02\t1\trolled_back\n▹ 说明保留",
+                    "服务部署".repeat(12)
+                );
+                let view = layout(&content, width);
+                let lines = &view.rows.0;
+                assert!(lines.iter().all(|line| line.width() <= width));
+                assert!(lines[1].to_string().contains("2025-12-31"));
+                assert_eq!(view.owners[1], None);
+                assert_eq!(view.owners[2], Some(1));
+                assert_eq!(lines[2].to_string().starts_with('›'), edge == "▶");
+                assert_eq!(lines[2].spans[1].style.fg, Some(warning_color()));
+                assert!(lines[2].to_string().contains("已回滚"));
+                assert!(lines[3].to_string().contains("说明保留"));
+            }
+        }
+    }
+    #[test]
+    fn live_compact_history_at_multiple_widths() {
         let content = "时间线\t概览\n▷\t09:11\t共享服务仍在运行旧版\t\t0\tin_progress\n▿ 四个入口已更新，连接旧服务的会话仍在使用旧版会话树。\n▶\t09:08\t终端复验超长中文标题需要保留最后的结论未通过\t01\t1\tfailed\n▷\t09:08\t完成安装\t\t2\tcompleted";
-        for width in [42, 26] {
+        for width in [26, 42, 80] {
             let view = layout(content, width);
             let (lines, anchor) = &view.rows;
             assert!(lines.iter().all(|l| l.width() <= width));
