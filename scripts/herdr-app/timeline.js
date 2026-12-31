@@ -120,14 +120,14 @@ function readingPosition(s){
   const {events,limit,selected,expanded,foldOverrides}=s;
   return {events,limit,selected,expanded,foldOverrides};
 }
-function activateGoal(s,id,folded=false){
+function activateGoal(s,id){
   s.levelAnchor=s.restoreAt=s.levelPositions=null;
   s.views ||= new Map();
   if(s.activeGoal!=null){
     const {folded,task,allTasks}=s;
     s.views.set(s.activeGoal,{folded,task,allTasks});
   }
-  Object.assign(s,{folded,task:null,allTasks:false},s.views.get(id));
+  Object.assign(s,{folded:false,task:null,allTasks:false},s.views.get(id));
   s.activeGoal=id;s.brief=null;s.limit=30;s.goalsOpen=false;s.frozen=null;s.parents=[];s.periodOpen=false;
   s.node=s.hovered=s.selected=s.expanded=s.inlineReport=s.returnTo=null;
   s.taskPicker=s.previewTask=s.foldOverrides=s.reveal=s.toast=null;
@@ -260,7 +260,7 @@ export function prepareTimeline(s,feed,cx){
     }
   }
   if(feed)s.lastRevision=feed.revision;
-  if(!s.events||s.activeGoal!==id)activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);
+  if(!s.events||s.activeGoal!==id)activateGoal(s,id);
   if(feed&&!s.periodOpen&&s.frozen==null)s.readingFeed={...feed,nodes:feed.nodes.slice(),reports:feed.reports?.slice(),sources:feed.sources&&{...feed.sources},projection:feed.projection?.slice()};
 }
 function deliveryParts(value){
@@ -325,6 +325,15 @@ export function timeline(panel, data, t, cx,close) {
 
   const others=mixed&&!projected?feed.nodes.filter(n=>!local(n)&&(relevant(n)||n.kind==='delegation')).reverse():[];
 
+  // Match the Pencil palette to the host's light/dark surface. Leave opaque theme tokens alone.
+  const rgb=/^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(t.surface);
+  if(projected&&rgb){
+    const [r,g,b]=rgb[1].match(/../g).map(x=>parseInt(x,16));
+    const light=299*r+587*g+114*b>=128000;
+    t={...t,...(light?
+      {surface:'#F1F3F9',foreground:'#202A44',muted:'#55627C',border:'#CDD3E0',accent:'#6044B2',selected:'#E0E3F1',hover:'#E0E3F1',ansi6:'#006E66',ansi3:'#885200',ansi1:'#AD263D'}:
+      {surface:'#1D2131',foreground:'#EEF2FF',muted:'#ADB7D0',border:'#3A4157',accent:'#C4B8FF',selected:'#343A53',hover:'#343A53',ansi6:'#70E2D2',ansi3:'#FFCA81',ansi1:'#FF959D'})};
+  }
   const state=goal?.status;
   const accent=t.accent??t.ansi4, muted=t.muted;
   const label = (text,color=t.foreground)=>div().text_color(color).child(text);
@@ -350,7 +359,7 @@ export function timeline(panel, data, t, cx,close) {
     });
   const button=(id,name,fn)=>click(label(name,accent).px(4).py(4).text_size(12),id,fn);
   const choice=(el,id,active,fn)=>click(el,id,fn,!active).when(active,e=>e.bg(t.selected));
-  const segment=(id,name,active,fn)=>choice(h_flex().justify_center().items_center().px(8).py(6).child(label(name,active?accent:muted).text_size(12)),id,active,()=>{
+  const segment=(id,name,active,fn)=>choice(h_flex().justify_center().items_center().px(8).py(6).child(label(name,active?accent:muted).text_size(projected?14:12)),id,active,()=>{
     if(!active)fn();
   }).when(active,e=>e.font_semibold());
   const taskRow=(item,task,active,fn)=>choice(item,'task'+task.id,active,fn)
@@ -363,7 +372,7 @@ export function timeline(panel, data, t, cx,close) {
       .tooltip('引用到主输入栏');
     return motion(hit.opacity(!visible?0:s.pressed===key ? .6 : 1),'opacity',90);
   };
-  const root=v_flex().flex_1().min_h(0).gap(0).mx(7);
+  const root=v_flex().flex_1().min_h(0).gap(0).mx(7).when(projected,e=>e.mx(-9).px(13).bg(t.surface));
   const entering=!!s.node;
   const animate=(key,cx)=>{
     if(s.reduce)return;
@@ -389,7 +398,7 @@ export function timeline(panel, data, t, cx,close) {
     const toast=s.toast={text,failed};
     cx.timer.after(2000,cx=>{if(s.toast===toast){s.toast=null;cx.notify();}});
   };
-  const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);};
+  const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id);};
   const submit=(node,action,text,cx)=>{
     const id=panel.id;
     if(checking() || id!==current()?.address || !session || s.busy || (action==='ask'&&!text.trim())){
@@ -441,7 +450,7 @@ export function timeline(panel, data, t, cx,close) {
     s.jumpSummary=reports.find(r=>r.minutes===period&&r.start<=s.anchor&&s.anchor<r.end)?.id;
   });
   const countText=done+' / '+tasks.length;
-  const line=()=>divider().mx(-16);
+  const line=()=>divider().mx(projected?-13:-16);
   const space=()=>div().flex_1();
   const marked=(el,color)=>el.relative().px(8)
     .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(color));
@@ -449,17 +458,23 @@ export function timeline(panel, data, t, cx,close) {
   const draft=selected&&s.drafts?.get(s.node);
   const back=()=>{s.node=null;s.notice='';};
   const {picker,focus,clear,now,fold,toggleAll,preview:previewTask,followTag}=taskControls(s,taskView);
+  const plan=homeTasks(s,taskView);
+  const showPlan=plan&&!(projected&&done===tasks.length&&!chosen&&!feed.todoAttention&&!waitingForUser(goal));
+  const confirm=projected&&typeof feed.todoAttention==='boolean'?feed.todoAttention:
+    tasks.some(waitingForUser)||waitingForUser(goal);
   const header=row().h(projected?38:33);
   if(projected&&!s.periodOpen&&!s.node){
-    header.child(click(one((feed.label&&feed.label!==title?feed.label:'时间线')+'    /    目标 ⌄',muted).text_size(12).py(4),'goals',()=>s.goalsOpen=!s.goalsOpen));
-    if(tasks.length)header.child(button('all-tasks','任务  '+done+'/'+tasks.length+'  ›',picker));
+    header.child(click(one((feed.label&&feed.label!==title?feed.label:'时间线')+'    /    目标 ⌄',muted).text_size(13).font_semibold().py(4),'goals',()=>s.goalsOpen=!s.goalsOpen));
+    if(showPlan&&!confirm)header.child(button('fold',s.folded?'⌄':'⌃',fold).text_size(15).text_color(muted)
+      .tooltip(s.folded?'展开任务摘要':'收起任务摘要'));
+    if(tasks.length)header.child(button('all-tasks','任务  '+done+'/'+tasks.length+'  ›',picker).text_size(13).font_semibold());
   }else{
     header.child(one(feed.label||'Timeline').font_semibold().text_size(13));
     if(!s.periodOpen&&!s.node)header.child(button('goals','目标 ⌄',()=>s.goalsOpen=!s.goalsOpen));
   }
-  if(close)header.child(button('close','×',close).text_color(muted).tooltip('关闭侧栏'));
-  root.child(header).child(row().h(projected?38:30).pb(6).child(one(title).font_semibold().text_size(projected?17:14).tooltip(title))
-    .child(label((projected&&isDone(goal||{})?'✓ ':'')+(goal?.caption||names[state]||''),attention(goal||{})?t.ansi3:isDone(goal||{})?t.ansi6:accent))).child(line());
+  if(close)header.child(button('close','×',close).text_color(muted).text_size(projected?16:12).tooltip('关闭侧栏'));
+  root.child(header).child(row().h(projected?40:30).pb(6).child(one(title).font_semibold().text_size(projected?18:14).tooltip(title))
+    .child(label((projected&&isDone(goal||{})?'✓ ':'')+(goal?.caption||names[state]||''),attention(goal||{})?t.ansi3:isDone(goal||{})?t.ansi6:projected?muted:accent).when(projected,e=>e.text_size(13).font_semibold().pr(6)))).child(line());
   if(s.goalsOpen){
     const list=scroll(s.tasks);
     for(const o of feed.objectives.slice().reverse()){
@@ -477,26 +492,22 @@ export function timeline(panel, data, t, cx,close) {
     return root;
   };
   // Keep the plan independent of the filtered or paginated event list.
-  const plan=homeTasks(s,taskView);
-  if(plan&&!(projected&&done===tasks.length&&!chosen&&!feed.todoAttention&&!waitingForUser(goal))){
-    const confirm=projected&&typeof feed.todoAttention==='boolean'?feed.todoAttention:
-      tasks.some(waitingForUser)||waitingForUser(goal);
-    const heading=confirm?'需要确认':'任务摘要';
-    const bar=projected?row().h(24).child(click(label(heading+(s.folded?'  ⌄':'  ⌃'),
-      confirm?t.ansi3:s.hot==='fold'?t.foreground:muted).text_size(12).py(3),'fold',fold,false)):
+  if(showPlan&&(!projected||confirm||!s.folded)){
+    const bar=projected&&!confirm?div().flex_none().h(15):projected?row().h(24).child(click(label('需要确认'+(s.folded?'  ⌄':'  ⌃'),
+      t.ansi3).text_size(12).py(3),'fold',fold,false)):
       row().h(34).child(button('fold','Todo',fold).px(0).text_color(t.foreground).font_semibold().text_size(13));
     if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',toggleAll));
     const complete=projected&&done===tasks.length;
-    if(complete)bar.child(small('✓ 已完成',t.ansi6));
+    if(complete&&confirm)bar.child(small('✓ 已完成',t.ansi6));
     root.child(bar);
     if(!s.folded&&plan.length){
       if(projected&&!complete){
-        const progress=div().flex_none().h(3).mb(5).bg(t.border).rounded(2);
-        if(done)progress.child(div().h(3).w((100*done/tasks.length)+'%').rounded(2).bg(confirm?t.ansi3:accent));
+        const progress=div().flex_none().h(4).mb(9).bg(t.border).rounded(2);
+        if(done)progress.child(div().h(4).w((100*done/tasks.length)+'%').rounded(2).bg(confirm||state==='blocked'?t.ansi3:accent));
         root.child(progress);
       }
       const summaryTasks=complete?[chosen||plan[0]]:plan;
-      const height=projected?24:30;
+      const height=projected?29:30;
       const list=v_flex().id('timeline-tasks').flex_none().h(height*Math.min(summaryTasks.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
       for(const task of summaryTasks){
         const no=number(task.id);
@@ -504,8 +515,9 @@ export function timeline(panel, data, t, cx,close) {
         if(projected){
           const [mark,color]=isDone(task)?['✓',t.ansi2]:isRunning(task)?['●',accent]:
             attention(task)?['!',t.ansi3]:task.status==='waiting'?['◷',muted]:['○',muted];
-          item.child(label(mark,color).w(12)).child(small(no,task===chosen?accent:muted).w(18))
-            .child(one(task.title,isDone(task)&&task!==chosen?muted:t.foreground)
+          const ink=attention(task)?t.ansi3:isRunning(task)||task===chosen?accent:muted;
+          item.child(label(mark,color).w(14)).child(label(no,ink).text_size(14).w(20))
+            .child(one(task.title,ink).text_size(14)
               .when(isRunning(task)||waitingForUser(task),e=>e.font_semibold())
               .tooltip([task.caption||names[task.status],taskHint(task)].filter(Boolean).join('\n')));
         }else{
@@ -514,7 +526,7 @@ export function timeline(panel, data, t, cx,close) {
         }
         list.child(taskRow(item,task,task===chosen,()=>{back();if(task===chosen)clear();else focus(task.id);}));
       }
-      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(projected?2:plan.length===2?26:16));
+      root.child(v_flex().flex_none().mx(-8).child(list)).child(div().flex_none().h(projected?14:plan.length===2?26:16));
     }
     root.child(line());
   }
@@ -588,7 +600,7 @@ export function timeline(panel, data, t, cx,close) {
 
     if(projected&&!historical){
       const filter=chosen?button('clear-footer',chosen.title+'  ×',clear):tasks.length?button('filter','全部工作  ⌄',picker):small('全部工作');
-      bottom.child(row().h(37).child(filter.flex_1().min_w(0).truncate().text_color(muted).when(!!chosen,e=>e.tooltip(chosen.title))).child(reportButton()));
+      bottom.child(row().h(43).child(filter.text_size(13).px(0).flex_1().min_w(0).truncate().text_color(muted).when(!!chosen,e=>e.tooltip(chosen.title))).child(reportButton().text_size(13).px(0)));
       return bottom;
     }
     const name=historical?'返回当前 ↑':chosen?'查看最新匹配 ↑':unseen?'查看更新 ↑':'回到最新 ↑';
@@ -668,7 +680,7 @@ export function timeline(panel, data, t, cx,close) {
     root.child(list);
     footer();return finish();
   }
-  const tools=row().h(projected?44:40);
+  const tools=row().h(projected?44:40).when(projected,e=>e.mx(-5).gap(0));
   if(!projected)tools.child(one('时间线').text_size(13).font_semibold());
   levels.forEach((key,i)=>{
     const tab=segment('level-'+key,['概览','标准','详细'][i],level===key,()=>{
@@ -690,7 +702,7 @@ export function timeline(panel, data, t, cx,close) {
       if(projected)s.foldOverrides=s.expanded=null;
       if(anchor)s.levelAnchor=anchor;
     }).w(48).px(10);
-    if(projected)tab.flex_1();
+    if(projected)tab.flex_1().h(30).py(0).rounded(6);
     tools.child(tab);
   });
   if(!projected)root.child(tools).child(divider());
@@ -761,7 +773,7 @@ export function timeline(panel, data, t, cx,close) {
       footer();return finish();
     }
     const brief=s.brief,featured=brief?.important[0];
-    const list=scroll(s.events).gap(0);
+    const list=scroll(s.events).gap(0).pt(12);
     const titleBar=row().h(40);
     if(brief){
       titleBar.child(one('离开期间').text_size(15).font_semibold());
@@ -818,24 +830,33 @@ export function timeline(panel, data, t, cx,close) {
       const previous=rows[i-1]||featured;
       const crossed=previous&&new Date(previous.at*1000).toDateString()!==new Date(n.at*1000).toDateString();
       const section=crossed?day(n.at):i===(brief?0:1)?brief?'其他工作':'较早的工作':'';
-      if(section)block.child(label(section,muted).text_size(12).font_semibold().pt(10).pb(6).pl(8));
+      if(section)block.child(label(section,muted).text_size(12).font_semibold().pt(10).pb(12).pl(8));
       const down=s.pressed===n.id;
       const lit=open||hot||down;
       const {effective,alert,doneRow,shape,color,warning}=presentation(n,entry);
-      const track=rail(color,!main&&i+1<rows.length,shape);
+      // Each row draws its own halves so differing node heights never leave a gap.
+      const next=rows[i+1];
+      const connects=next&&new Date(next.at*1000).toDateString()===new Date(n.at*1000).toDateString();
+      const track=rail(color,false,shape);
       const glow=(el,key,opacity)=>motion(el.id('work-'+key+'-'+n.id).bg(alert||doneRow?color:accent).opacity(lit?opacity:0),'opacity',down?70:120);
       track.child(glow(div().absolute().left(4).top(0).bottom(0).w(2),'line',down ? 1 : open ? .65 : .35));
       track.child(glow(div().absolute().left(-4).top(2).size(18).rounded(9),'halo',down ? .36:.18));
       track.child(glow(div().absolute().top(6).size(10).rounded(5),'dot',alert?0:1));
       const compact=level==='overview'&&!main&&!alert&&!isRunning(n)&&!open;
-      const card=v_flex().relative().flex_none().gap(4).pl(31).pr(8).pb(10).min_h(compact?44:54).rounded(6).when(hot||down,e=>e.bg(t.hover)).child(track);
-      const meta=row().h(20).child(small(time(n.at),lit?accent:muted).tooltip(day(n.at)+' '+time(n.at)));
+      const card=v_flex().relative().flex_none().gap(4).pl(32).pr(8).pb(10).min_h(compact?44:54).rounded(6).when(hot||down,e=>e.bg(t.hover));
+      const meta=row().h(20).child(label(time(n.at),main||alert?color:lit?accent:muted).text_size(12).when(compact,e=>e.w(44)).when(main,e=>e.font_semibold()).tooltip(day(n.at)+' '+time(n.at)));
       const parts=deliveryParts(!brief&&release?.id===n.id?delivery:null);
       const status=alert?warning:parts.status||n.caption||names[effective];
       const shortTitle=level==='overview'&&!open&&entry.overview_title;
       const title=shortTitle||entry.headline||(entry.rank==null?checkTitle(n,n.title):n.title);
-      const inline=compact&&!parts.status&&!parts.scope&&[...title].length<=10;
-      if(inline)meta.child(one(title).text_size(14).font_semibold().when(!!shortTitle,e=>e.tooltip(entry.headline||n.title)));
+      // Keep short history rows aligned with the 44 px track. Longer conclusions wrap below the time.
+      const inline=compact&&!parts.status&&!parts.scope&&[...title].length<=12;
+      if(inline){
+        meta.child(one(title).text_size(14).font_semibold()
+          .when(!!shortTitle||[...title].length>10,e=>e.tooltip(entry.headline||n.title)));
+        meta.h(42);
+        track.top(10);card.pb(2);
+      }
       else if(status)meta.child(one(status,alert?color:parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:color).text_size(12).font_semibold().tooltip(status));
       else meta.child(space());
       const ids=n.task_ids.filter(id=>local(n)&&number(id));
@@ -844,24 +865,27 @@ export function timeline(panel, data, t, cx,close) {
       }else if(!inline&&badge(n))meta.child(small(badge(n)).max_w(80).truncate().tooltip(badge(n)));
       const quote=(visible=true)=>quoteIcon(n.id,cx=>quoteNode(n.id,cx),visible);
       if(!open)meta.child(quote(hot));
-      const arrow=label(open?'⌃':'›',lit?accent:muted).id('work-arrow-'+n.id).relative().left(down?3:hot&&!open?2:0);
+      const arrow=label(open?'⌃':'›',lit?accent:muted).text_size(17).w(12).id('work-arrow-'+n.id).relative().left(down?3:hot&&!open?2:0);
       motion(arrow,'left',down?70:120);
       const summary=entry.summary||detailOf(n);
       if(inline)meta.child(arrow);
-      const body=v_flex().flex_none().gap(2).child(meta);
-      if(!inline)body.child(row().child(label(title,alert?color:t.foreground).text_size(main?16:14).when(compact||!!shortTitle,e=>e.tooltip(entry.headline||n.title)).font_semibold().flex_1().min_w(0))
+      const body=v_flex().flex_none().gap(main?4:2).child(meta);
+      if(!inline)body.child(row().items_start().child(label(title,alert?color:t.foreground).text_size(main?16:14).when(compact||!!shortTitle,e=>e.tooltip(entry.headline||n.title)).font_semibold().flex_1().min_w(0))
         .child(arrow));
       const shown=new Set([title,status]);
       if(alert&&parts.status&&!shown.has(parts.status)){
         body.child(small(parts.status));shown.add(parts.status);
       }
-      if(parts.scope&&!shown.has(parts.scope)&&title!==parts.text){
-        body.child(label(parts.scope,muted).text_size(13));shown.add(parts.scope);
-      }
       if(!compact&&summary&&!shown.has(summary)&&summary!==parts.text){
         body.child(label(summary,muted).text_size(13));shown.add(summary);
       }
-      card.child(motion(click(body,n.id,toggle,false).opacity(down ? .72:1),'opacity',down?70:120));
+      if(parts.scope&&!shown.has(parts.scope)&&title!==parts.text){
+        body.child(label(parts.scope,muted).text_size(12));shown.add(parts.scope);
+      }
+      const center=inline?21:11;
+      if(!main&&!section)card.child(div().absolute().left(12).top(0).h(center).w(1).bg(t.border));
+      if(!main&&connects)card.child(div().absolute().left(12).top(center).bottom(0).w(1).bg(t.border));
+      card.child(track).child(motion(click(body,n.id,toggle,false).opacity(down ? .72:1),'opacity',down?70:120));
       if(open){
         const start=s.reveal?.key===n.id;
         const proof=v_flex().id('proof-body-'+n.id).relative().flex_none().gap(5).pt(2).top(start?8:0).opacity(start ? .2:1);

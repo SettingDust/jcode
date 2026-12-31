@@ -71,7 +71,7 @@ test('long deliveries keep only linked completed tasks and preserve their origin
 });
 
 test('projected Todo uses Core order, keeps plan numbers and restores reading',async()=>{
-  const {feed,render,texts,click,state}=fixture();
+  const {feed,render,texts,click,state,hasButton,tooltips}=fixture();
   feed.objectives[0].tasks=['completed','pending','in_progress','completed'].map((status,i)=>({
     id:'abcd'[i],title:'任务'+(i+1),status
   }));
@@ -79,8 +79,10 @@ test('projected Todo uses Core order, keeps plan numbers and restores reading',a
   feed.todoSummary=['c','a','b'];
   const titles=()=>texts.filter(x=>/^任务[1-4]$/.test(x));
   render();assert.deepEqual(titles(),['任务3','任务1','任务2']);
-  const start=texts.indexOf('任务摘要  ⌃');
-  assert.deepEqual(texts.slice(start+1,start+10),['●','03','任务3','✓','01','任务1','○','02','任务2']);
+  assert.ok(hasButton('fold')&&tooltips.includes('收起任务摘要'));
+  assert.ok(!texts.includes('任务摘要  ⌃'));
+  const start=texts.indexOf('任务3')-2;
+  assert.deepEqual(texts.slice(start,start+9),['●','03','任务3','✓','01','任务1','○','02','任务2']);
   const scroll=state.events;
   await click('fold');assert.deepEqual(titles(),[]);await click('fold');
   await click('all-tasks');assert.deepEqual(titles(),['任务1','任务2','任务3','任务4']);
@@ -144,11 +146,36 @@ test('legacy preview skips unrelated work and replacing a filter retains the ori
   assert.equal(state.selected,'linked');assert.equal(state.expanded,'linked');
   assert.equal(state.limit,60);assert.equal(state.level,'standard');
 });
+test('projected blocked goal keeps progress and task selection across header folding',async()=>{
+  for(const [surface,selected] of [['#ffffff','#E0E3F1'],['#111111','#343A53']]){
+    const {feed,render,click,texts,styles,tooltips,hasButton}=fixture({surface});
+    Object.assign(feed.objectives[0],{status:'blocked',tasks:['completed','blocked','pending'].map((status,i)=>({
+      id:'abc'[i],title:'步骤'+i,status
+    }))});
+    feed.projection=[];render();assert.ok(!hasButton('taskb'));
+    Object.assign(feed,{todoSummary:['b','c'],todoAttention:false});
+    render();
+    assert.ok(hasButton('taskb')&&hasButton('taskc')&&texts.includes('步骤1'));
+    const progress='任务  1/3  ›';
+    assert.ok(texts.includes(progress)&&texts.includes('依赖中'));
+    assert.equal(texts[texts.indexOf(progress)-1],'⌃');
+    await click('taskb');
+    assert.equal(styles.get('timeline-taskb').bg,selected);
+    await click('fold');
+    assert.ok(!hasButton('taskb')&&tooltips.includes('展开任务摘要'));
+    assert.ok(texts.includes(progress)&&texts.includes('依赖中'));
+    assert.equal(texts[texts.indexOf(progress)-1],'⌄');
+    await click('fold');
+    assert.ok(hasButton('taskb')&&tooltips.includes('收起任务摘要'));
+    assert.equal(styles.get('timeline-taskb').bg,selected);
+  }
+});
 test('blocked work follows Core attention and empty summaries differ from legacy snapshots',async()=>{
   const {feed,state,texts,render,click}=fixture();
   feed.objectives[0].tasks=['cancelled','pending','blocked'].map((status,i)=>({id:'abc'[i],title:'任务'+i,status}));
   Object.assign(feed,{projection:[],todoSummary:['c','b'],todoAttention:false});
-  render();assert.ok(texts.includes('任务摘要  ⌃')&&texts.includes('!'));
+  render();assert.ok(texts.includes('⌃')&&texts.includes('!'));
+  assert.ok(!texts.includes('需要确认  ⌃'));
   await click('all-tasks');assert.equal(state.previewTask,'c');await click('cancel-filter');
   feed.todoAttention=true;render();assert.ok(texts.includes('需要确认  ⌃'));
   await click('fold');assert.ok(texts.includes('需要确认  ⌄'));
@@ -883,13 +910,13 @@ test('Pencil task picker previews a completed task before applying its filter',a
   await click('clear');assert.ok(texts.includes('成果21'));
 });
 
-test('overview fallback follows the filtered objective, preserves independent IDs and starts folded',async()=>{
+test('overview fallback follows the filtered objective, preserves independent IDs and hides missing summaries',async()=>{
   const {feed,state,render,click,texts,hasButton}=fixture();
   feed.nodes[0].task_ids=['a'];
   feed.nodes[2].title=feed.nodes[1].title='同一分钟的进展';
   feed.projection=[{id:'old',level:'overview',labels:[]},{id:'other',level:'standard',labels:[]},{id:'linked',level:'standard',labels:['01']}];
   delete state.events;delete state.activeGoal;render();
-  assert.equal(state.level,'overview');assert.ok(state.folded&&!hasButton('taska'));
+  assert.equal(state.level,'overview');assert.ok(!hasButton('taska'));
   await click('filter');await click('taska');await click('apply-filter');
   assert.ok(hasButton('linked')&&!hasButton('other')&&!hasButton('old'));
   assert.equal(texts.filter(t=>t==='同一分钟的进展').length,1);
