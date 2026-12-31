@@ -27,6 +27,11 @@ function snapDistance(start, size, edges) {
 }
 
 // Only explicit completion can use the success mark. Decode old and new snapshots alike.
+const workerIconColors = {
+  'circle-dot': 'ansi2', 'circle-check': 'ansi2', clock: 'ansi3',
+  'circle-stop': 'accent', 'circle-minus': 'accent', 'circle-help': 'ansi4',
+};
+
 function workerState(worker) {
   const status = String(worker.status ?? '').trim().toLowerCase().replace(/[- ]/g,'_');
   const reason = worker.reason?.trim();
@@ -406,8 +411,9 @@ export default class Workers extends View {
       page.forEach(({symbol,color,caption,title,detail,tip,height:rowHeight},index) => {
         const i = first+index;
         const busy = symbol === 'spinner';
+        const tint = t[workerIconColors[symbol] || color] ?? t[color];
         const mark = busy || symbol === 'clock' || symbol === 'circle-check'
-          ? glyph(symbol).text_color(t[color]) : icon(symbol,t[color]);
+          ? glyph(symbol).text_color(tint) : icon(symbol,tint);
         const line = h_flex().h(detail ? 20 : 26).items_center().gap(4)
           .child(text(title, color==='muted' || symbol==='circle-check' ? t.muted : t.foreground).min_w(0).flex_1().truncate());
         if (caption) line.child(text(caption,busy ? t.muted : t[color],11).flex_none());

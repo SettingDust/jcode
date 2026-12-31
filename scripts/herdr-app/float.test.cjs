@@ -19,6 +19,7 @@ function element() {
         if (method === 'child') node.children.push(args[0]);
         if (method === 'transition') node.style.transitions.push(args);
         if (method === 'opacity') node.style.opacity = args[0];
+        if (method === 'text_color') node.style.color = args[0];
         if (method === 'spin') node.style.spin = args[0];
         if (method === 'left' || method === 'top') node.style[method] = args[0];
         if (method === 'w') node.style.width = args[0];
@@ -53,7 +54,7 @@ function harness(zoom = 1, activePanel = null) {
     const Workers = vm.runInNewContext(`${source}\nWorkers`, {
       View: class {}, div: element, h_flex: element, v_flex: element,
       svg(path) { const el = element(); el.style.svg = path; return el; },
-      theme: () => ({}), checking: () => false,
+      theme: () => ({ansi2:'green',ansi3:'amber',accent:'purple',muted:'gray'}), checking: () => false,
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
@@ -102,6 +103,7 @@ function harness(zoom = 1, activePanel = null) {
     return {
       render, has: text => strings.has(text), bound: id => nodes.has(id),
       style: id => nodes.get(id).style,
+      iconColor: id => nodes.get(id).children[0].style.color,
       firstIcon: id => nodes.get(id).children[0].style.svg,
       pageIcon: () => nodes.get('workers-more').children.at(-1).children.at(-1).style.svg,
       spinner: id => nodes.get(id).children[0].style.spin,
@@ -229,6 +231,13 @@ test('only explicit success uses a check, only running rows spin', () => {
   }
   assert.equal(state({status:'completed'}).symbol,'circle-check');
   assert.equal(state({status:'working'}).symbol,'spinner');
+});
+
+test('worker SVGs distinguish ready, waiting and stopped with theme colors', async () => {
+  const app=harness();
+  app.update({workerTasks:['ready','waiting','ready','stopped'].map(status=>({status,task:status}))});
+  const {stack}=await app.start();
+  assert.deepEqual([0,1,2,3].map(i=>stack.iconColor('worker-'+i)),['green','amber','green','purple']);
 });
 
 test('worker rows always mount SVG assets, including idle and unrecognized states', async () => {
