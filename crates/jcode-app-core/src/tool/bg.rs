@@ -29,7 +29,7 @@ const DEFAULT_WAIT_SECONDS: u64 = 60;
 const MAX_WAIT_SECONDS: u64 = 60 * 60;
 const DEFAULT_TAIL_LINES: usize = 80;
 const DEFAULT_WAIT_PREVIEW_LINES: usize = 40;
-const MAX_OUTPUT_BYTES: usize = 50_000;
+use super::output_spill;
 
 pub struct BgTool;
 
@@ -339,28 +339,38 @@ fn tail_lines(output: &str, lines: usize) -> String {
     if lines == 0 {
         return String::new();
     }
-    let collected: Vec<&str> = output.lines().rev().take(lines).collect();
-    collected.into_iter().rev().collect::<Vec<_>>().join("\n")
+    let start = output
+        .strip_suffix('\n')
+        .unwrap_or(output)
+        .rmatch_indices('\n')
+        .nth(lines - 1)
+        .map_or(0, |(i, _)| i + 1);
+    output[start..].to_owned()
 }
 
-fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
-    if let Some(lines) = tail {
-        let tailed = tail_lines(output, lines);
-        let truncated = tailed.len() < output.len();
-        return (tailed, truncated);
+fn output_preview(
+    output: &str,
+    tail: Option<usize>,
+    path: std::path::PathBuf,
+    meta: &mut Value,
+    mode: output_spill::Preview,
+) -> String {
+    if tail == Some(0) {
+        meta["truncated"] = json!(!output.is_empty());
+        return String::new();
     }
-
-    if output.len() > MAX_OUTPUT_BYTES {
-        (
-            format!(
-                "{}...\n\n(Output truncated. Use `read` tool on the output file for full content, or `bg action=\"tail\"` for recent lines.)",
-                crate::util::truncate_str(output, MAX_OUTPUT_BYTES)
-            ),
-            true,
-        )
-    } else {
-        (output.to_string(), false)
+    if output_spill::oversized(output, mode) {
+        return output_spill::render(
+            output,
+            meta,
+            std::path::absolute(path).map_err(Into::into),
+            tail,
+            mode,
+        );
     }
+    let shown = tail.map_or_else(|| output.to_owned(), |n| tail_lines(output, n));
+    meta["truncated"] = json!(shown.len() < output.len());
+    shown
 }
 
 const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
@@ -625,7 +635,19 @@ impl BgTool {
                         task_id
                     ),
                 };
-                let (rendered, truncated) = output_preview(&output, tail);
+                let mut metadata = json!({"task_id":task_id,"task":status.as_ref().map(|task| task_metadata(manager,task)),"tail_lines":tail,"output_bytes":output.len()});
+                let rendered = output_preview(
+                    &output,
+                    tail,
+                    manager.output_path_for(&task_id),
+                    &mut metadata,
+                    output_spill::Preview::for_task(
+                        status
+                            .as_ref()
+                            .is_some_and(|t| t.status == BackgroundTaskStatus::Running),
+                        false,
+                    ),
+                );
                 let rendered = if let Some(notice) = notice {
                     // Adopted tasks store the transport error in lieu of stdout.
                     // Keep any actual partial output, but not that synthetic reply.
@@ -658,13 +680,7 @@ impl BgTool {
                 };
                 Ok(ToolOutput::new(rendered)
                     .with_title(format!("bg {} {}", action, task_id))
-                    .with_metadata(json!({
-                        "task_id": task_id,
-                        "task": status.as_ref().map(|task| task_metadata(manager, task)),
-                        "tail_lines": tail,
-                        "truncated": truncated,
-                        "output_bytes": output.len(),
-                    })))
+                    .with_metadata(metadata))
             }
 
             "cancel" => {
@@ -900,7 +916,18 @@ impl BgTool {
                                     .or(params.lines)
                                     .unwrap_or(DEFAULT_WAIT_PREVIEW_LINES),
                             );
-                            let (preview, truncated) = output_preview(&full_output, tail);
+                            preview_meta =
+                                json!({"tail_lines":tail,"output_bytes":full_output.len()});
+                            let preview = output_preview(
+                                &full_output,
+                                tail,
+                                manager.output_path_for(&task.task_id),
+                                &mut preview_meta,
+                                output_spill::Preview::for_task(
+                                    task.status == BackgroundTaskStatus::Running,
+                                    true,
+                                ),
+                            );
                             if !preview.trim().is_empty() {
                                 output.push_str("\nOutput preview:\n```text\n");
                                 output.push_str(&preview);
@@ -909,11 +936,6 @@ impl BgTool {
                                 }
                                 output.push_str("```\n");
                             }
-                            preview_meta = json!({
-                                "tail_lines": tail,
-                                "truncated": truncated,
-                                "output_bytes": full_output.len(),
-                            });
                         }
 
                         Ok(ToolOutput::new(output)
@@ -967,6 +989,69 @@ mod ownership_tests;
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
+
+    #[test]
+    fn tail_preserves_line_endings_and_zero_suppresses_preview() {
+        for text in ["a\n", "a\r\n", "a", ""] {
+            let mut meta = json!({});
+            assert_eq!(
+                output_preview(
+                    text,
+                    Some(1),
+                    "task.log".into(),
+                    &mut meta,
+                    output_spill::Preview::Finished
+                ),
+                text
+            );
+            assert_eq!(meta["truncated"], false);
+        }
+        assert_eq!(tail_lines("a\nb\n", 1), "b\n");
+        for size in [0, 1, 60000] {
+            let mut meta = json!({});
+            assert!(
+                output_preview(
+                    &"a".repeat(size),
+                    Some(0),
+                    "task.log".into(),
+                    &mut meta,
+                    output_spill::Preview::Finished
+                )
+                .is_empty()
+            );
+            assert_eq!(meta["truncated"], size > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_and_direct_output_use_distinct_byte_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+        let sid = "budget_single_line";
+        let task = manager
+            .spawn("test", sid, |path| async move {
+                tokio::fs::write(path, "x".repeat(20 * 1024)).await?;
+                Ok(background::TaskResult::completed(Some(0)))
+            })
+            .await;
+        let wait = BgTool::execute_with_manager(
+            &manager,
+            json!({"action":"wait","task_id":task.task_id,"include_output_preview":true,"intent":"Check wait preview budget"}),
+            ctx(sid),
+        )
+        .await?;
+        assert!(wait.output.contains("Output truncated"));
+        let bytes = wait.output.matches('x').count();
+        assert!((15 * 1024..16 * 1024).contains(&bytes));
+        let read = BgTool::execute_with_manager(
+            &manager,
+            json!({"action":"output","task_id":task.task_id,"intent":"Check direct output budget"}),
+            ctx(sid),
+        )
+        .await?;
+        assert!(read.output.ends_with(&"x".repeat(20 * 1024)));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn multi_wait_metadata_tracks_only_blocking_lifetime() {

@@ -1,13 +1,66 @@
 #[cfg(any(windows, unix))]
 use super::build_shell_command;
-use super::format_command_output;
+#[tokio::test]
+async fn command_receipt_preserves_file_and_exit_code() {
+    let _lock = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+    let input = format!("{}é", "a".repeat(super::MAX_OUTPUT_LEN - 1));
+    let rpc = super::command_receipt(input.clone(), Some(0), false).await;
+    assert!(rpc.output.contains("output truncated") && !dir.path().join("tool-output").exists());
+    let result = super::command_receipt(input.clone(), Some(7), true).await;
+    let meta = result.metadata.unwrap();
+    assert_eq!(meta["exit_code"], 7);
+    assert!(result.output.ends_with("é\n\nExit code: 7"));
+    let path = meta["output_file"].as_str().unwrap();
+    assert!(result.output.contains(path));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), input);
+}
 
-#[test]
-fn format_command_output_truncates_on_utf8_boundary() {
-    let input = format!("{}é", "a".repeat(29_999));
-    let output = format_command_output(input, None);
-    assert!(output.ends_with("\n... (output truncated)"));
-    assert!(output.starts_with(&"a".repeat(29_999)));
+#[tokio::test]
+async fn bash_long_output_reads_back_omitted_line() -> anyhow::Result<()> {
+    use crate::tool::{Tool, ToolContext, ToolExecutionMode, read::ReadTool};
+    let _lock = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+    let ctx = ToolContext {
+        session_id: "test_spill".into(),
+        message_id: "m".into(),
+        tool_call_id: "c".into(),
+        working_dir: Some(dir.path().into()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: ToolExecutionMode::Direct,
+    };
+    let rows = (1..=5000)
+        .map(|n| format!("line-{n:04}\n"))
+        .collect::<String>();
+    std::fs::write(dir.path().join("sample.txt"), &rows)?;
+    #[cfg(not(windows))]
+    let command = "cat sample.txt";
+    #[cfg(windows)]
+    let command = if super::fastsh_path().is_none() {
+        "type sample.txt"
+    } else {
+        "cat sample.txt"
+    };
+    let result = super::BashTool::new()
+        .execute(
+            serde_json::json!({"command":command,"intent":"Check long command output"}),
+            ctx.clone(),
+        )
+        .await?;
+    assert!(
+        result.output.contains("line-0001")
+            && result.output.contains("line-5000")
+            && !result.output.contains("line-2500")
+    );
+    let meta = result.metadata.unwrap();
+    let path = meta["output_file"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(path)?, rows);
+    let read=ReadTool::new().execute(serde_json::json!({"file_path":path,"start_line":2500,"limit":1,"intent":"Read missing line"}),ctx).await?;
+    assert!(read.output.contains("line-2500") && !read.output.contains("line-2501"));
+    Ok(())
 }
 
 #[cfg(windows)]

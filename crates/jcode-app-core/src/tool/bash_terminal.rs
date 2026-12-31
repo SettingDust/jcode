@@ -165,7 +165,7 @@ pub(super) async fn run(
     }
     text.push_str(&String::from_utf8_lossy(&stderr));
     let (mut notice, metadata) = match end {
-        End::Exit(code) => return Ok(command_receipt(text, code).with_title(title)),
+        End::Exit(code) => return Ok(command_receipt(text, code, false).await.with_title(title)),
         #[cfg(windows)]
         End::TimedOut => (
             format!(

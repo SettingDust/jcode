@@ -228,15 +228,23 @@ impl Tool for Terminal {
                 } else if running {
                     String::new()
                 } else {
-                    manager.output(id).await.unwrap_or_default()
+                    manager
+                        .output(id)
+                        .await
+                        .unwrap_or_else(|| "[terminal output unavailable]".into())
                 };
-                let result = json!({"state":state,"terminal_id":shell.address,"task_id":id,"exit_code":task.exit_code,"error":task.error,"background":running});
-                Ok(ToolOutput::new(format!(
-                    "{result}\n{}",
-                    crate::util::truncate_str(&text, 30000)
-                ))
-                .with_metadata(result)
-                .with_execution_status(outcome))
+                let mut metadata = json!({"state":state,"terminal_id":shell.address,"task_id":id,"exit_code":task.exit_code,"error":task.error,"background":running});
+
+                let preview = super::output_spill::preview(
+                    text,
+                    &mut metadata,
+                    (!running).then(|| manager.output_path_for(id)),
+                    super::output_spill::Preview::for_task(running, false),
+                )
+                .await;
+                Ok(ToolOutput::new(format!("{metadata}\n{preview}"))
+                    .with_metadata(metadata)
+                    .with_execution_status(outcome))
             }
             "input" => {
                 let shell = manager.terminal_for(sid, &id).await?;
@@ -257,11 +265,17 @@ impl Tool for Terminal {
                     ensure!(!id.is_empty(), "read requires task_id");
                     if let Ok(shell) = manager.terminal_for(sid, &id).await {
                         let text = shell.read().await?;
-                        return Ok(ToolOutput::new(format!(
-                            "Running {id}\n{}",
-                            crate::util::truncate_str(&text, 30000)
-                        ))
-                        .with_execution_status(ExecutionStatus::Unconfirmed));
+                        let mut metadata = json!({"task_id": id,"running":true});
+                        let preview = super::output_spill::preview(
+                            text,
+                            &mut metadata,
+                            None,
+                            super::output_spill::Preview::Running,
+                        )
+                        .await;
+                        return Ok(ToolOutput::new(format!("Running {id}\n{}", preview))
+                            .with_metadata(metadata)
+                            .with_execution_status(ExecutionStatus::Unconfirmed));
                     }
                     input["action"] = json!("output");
                 }
@@ -351,6 +365,36 @@ mod tests {
         );
         let text = invoke(json!({"action":"read","task_id":id})).await?.output;
         assert!(text.contains("42"), "{text}");
+        let long = invoke(json!({"action":"run","command":"1..2500 | ForEach-Object { 'spill-row-' + $_ }","wait_ms":30000})).await?;
+        let meta = long.metadata.context("missing spill metadata")?;
+        let path = meta["output_file"].as_str().context("missing log")?;
+        assert!(long.output.contains("spill-row-1\n") && long.output.contains("spill-row-2500"));
+        assert!(!long.output.contains("spill-row-800"));
+        let saved = std::fs::read_to_string(path)?;
+        assert_eq!(saved.lines().count(), 2500);
+        assert_eq!(saved.lines().nth(799), Some("spill-row-800"));
+        let read = invoke(json!({"action":"read","task_id":meta["task_id"]})).await?;
+        assert_eq!(read.metadata.unwrap()["output_file"], path);
+        let wait = invoke(
+            json!({"action":"wait","task_id":meta["task_id"],"include_output_preview":true}),
+        )
+        .await?;
+        assert!(wait.output.contains(path) && wait.output.contains("spill-row-2500"));
+        // Core can evict rows even when --lines requests a larger history.
+        let large = invoke(json!({"action":"run","command":"1..5000 | ForEach-Object { 'large-row-' + $_ }","wait_ms":30000})).await?;
+        let meta = large.metadata.context("missing large output receipt")?;
+        let log =
+            std::fs::read_to_string(meta["output_file"].as_str().context("missing large log")?)?;
+        if meta["capture_truncated"] == true {
+            assert!(
+                log.starts_with("[earlier output truncated]")
+                    && large.output.contains("Partial capture")
+            );
+        } else {
+            assert_eq!(log.lines().count(), 5000);
+            assert_eq!(log.lines().nth(2499), Some("large-row-2500"));
+        }
+        assert!(log.trim_end().ends_with("large-row-5000"));
         let next =
             invoke(json!({"action":"run","command":"cmd /c exit 7","wait_ms":10000})).await?;
         assert_eq!(

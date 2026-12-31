@@ -58,6 +58,13 @@ async fn hc(args: &[&str]) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&out.stdout)?)
 }
+const HISTORY_LINES: usize = 10_000;
+
+async fn read_screen(address: &str) -> Result<Value> {
+    let lines = HISTORY_LINES.to_string();
+    hc(&["read", address, "--json", "--lines", &lines]).await
+}
+
 impl Shell {
     /// A persistent shell may stay live after its current command has exited.
     pub fn receipt_code(&self) -> Result<Option<i32>> {
@@ -182,7 +189,7 @@ impl Shell {
     }
     pub async fn view(&self) -> Result<String> {
         ensure!(self.live().await?, "Terminal ended");
-        let screen = hc(&["read", &self.address, "--json", "--lines", "2000"]).await?;
+        let screen = read_screen(&self.address).await?;
         Ok(excerpt(
             screen["text"].as_str().unwrap_or_default(),
             &self.task,
@@ -485,8 +492,7 @@ impl BackgroundTaskManager {
             if !ours {
                 break;
             }
-            let Ok(screen) = hc(&["read", &shell.address, "--json", "--lines", "2000"]).await
-            else {
+            let Ok(screen) = read_screen(&shell.address).await else {
                 break;
             };
             text = excerpt(

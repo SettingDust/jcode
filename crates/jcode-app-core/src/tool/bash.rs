@@ -24,7 +24,8 @@ use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command as TokioCommand;
 
-const MAX_OUTPUT_LEN: usize = 30000;
+use super::output_spill;
+use output_spill::LIMIT as MAX_OUTPUT_LEN;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
 pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
 /// Worker-enforced maximum for a negotiated, gateway-owned Bash call.
@@ -808,37 +809,36 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
     cmd
 }
 
-fn format_command_output(mut output: String, exit_code: Option<i32>) -> String {
-    if output.len() > MAX_OUTPUT_LEN {
-        output = truncate_str(&output, MAX_OUTPUT_LEN).to_string();
-        output.push_str("\n... (output truncated)");
-    }
-
-    if let Some(code) = exit_code.filter(|code| *code != 0) {
-        output.push_str(&format!("\n\nExit code: {}", code));
-    }
-
-    if output.trim().is_empty() {
-        "Command completed successfully (no output)".to_string()
+// Keep execution status outside the saved command text. Restricted device calls
+// must never disclose or write local spill files.
+async fn command_receipt(output: String, code: Option<i32>, local: bool) -> ToolOutput {
+    let mut meta = json!({"exit_code":code});
+    let mut text = if local {
+        output_spill::preview(output, &mut meta, None, output_spill::Preview::Direct).await
+    } else if output.len() > MAX_OUTPUT_LEN {
+        meta["truncated"] = json!(true);
+        format!(
+            "{}\n... (output truncated)",
+            &output[..output.floor_char_boundary(MAX_OUTPUT_LEN)]
+        )
     } else {
         output
+    };
+    if text.trim().is_empty() {
+        text.clear();
     }
-}
-
-/// Carry the process status separately from arbitrary stdout. In particular,
-/// a successful RPC can have a nonzero exit or have ended on a signal.
-fn command_receipt(output: String, code: Option<i32>) -> ToolOutput {
-    let empty = output.trim().is_empty();
-    let mut text = format_command_output(output, code);
-    if code.is_none() {
-        if empty {
-            text.clear();
-        } else {
-            text.push_str("\n\n");
+    match code {
+        Some(0) if text.is_empty() => text.push_str("Command completed successfully (no output)"),
+        Some(0) => (),
+        Some(n) => text.push_str(&format!("\n\nExit code: {n}")),
+        None => {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str("Command terminated without an exit code.");
         }
-        text.push_str("Command terminated without an exit code.");
     }
-    ToolOutput::new(text).with_metadata(json!({"exit_code": code}))
+    ToolOutput::new(text).with_metadata(meta)
 }
 
 #[cfg(test)]
@@ -1119,12 +1119,14 @@ impl BashTool {
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
 
-        let finish = move |mut stdout: String, stderr: String, code| {
+        let finish = move |mut stdout: String, stderr: String, code| async move {
             if !stdout.is_empty() && !stderr.is_empty() {
                 stdout.push('\n');
             }
             stdout.push_str(&stderr);
-            command_receipt(stdout, code).with_title(title_for_work)
+            command_receipt(stdout, code, !shared)
+                .await
+                .with_title(title_for_work)
         };
 
         if shared {
@@ -1142,7 +1144,7 @@ impl BashTool {
                 let status = child.wait().await;
                 #[cfg(unix)]
                 group.disarm();
-                Ok(finish(stdout, stderr, status?.code()))
+                Ok(finish(stdout, stderr, status?.code()).await)
             };
             return tokio::time::timeout(timeout_duration, work)
                 .await
@@ -1173,7 +1175,7 @@ impl BashTool {
                 let stdout = stdout_task.await.unwrap_or_default();
                 let stderr = stderr_task.await.unwrap_or_default();
 
-                Ok(finish(stdout, stderr, status.code()))
+                Ok(finish(stdout, stderr, status.code()).await)
             });
 
         // Prefer an available exit over any concurrent handoff. Once promoted,
@@ -1280,10 +1282,31 @@ impl BashTool {
             if let Some(status) = child.try_wait()? {
                 let output = tokio::fs::read_to_string(&info.output_file)
                     .await
-                    .unwrap_or_default();
-                let _ = tokio::fs::remove_file(&info.output_file).await;
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "Command exited {:?}, cannot read retained output {}: {e}",
+                            status.code(),
+                            info.output_file.display()
+                        )
+                    })?;
+                let mut receipt = command_receipt(output, status.code(), true)
+                    .await
+                    .with_title(params.title());
+                if let Some(meta) = receipt
+                    .metadata
+                    .as_mut()
+                    .filter(|m| m["output_file_error"].is_string())
+                {
+                    meta["output_file"] = json!(info.output_file);
+                    receipt.output.push_str(&format!(
+                        "\nOriginal task log retained: {}",
+                        info.output_file.display()
+                    ));
+                } else {
+                    let _ = tokio::fs::remove_file(&info.output_file).await;
+                }
                 let _ = tokio::fs::remove_file(&info.status_file).await;
-                return Ok(command_receipt(output, status.code()).with_title(params.title()));
+                return Ok(receipt);
             }
 
             if started.elapsed() >= timeout_duration {
