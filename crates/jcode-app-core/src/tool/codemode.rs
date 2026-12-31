@@ -314,12 +314,13 @@ fn save_store(session_id: &str, store: &Map<String, Value>) {
     }
 }
 
-fn truncate(text: String, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text;
-    }
-    let cut: String = text.chars().take(max).collect();
-    format!("{cut}\n...(truncated; return a smaller value or store() the rest)")
+fn truncate(text: String, max: usize) -> (String, Option<String>) {
+    let Some((end, _)) = text.char_indices().nth(max) else {
+        return (text, None);
+    };
+    let cut = &text[..end];
+    let preview = format!("{cut}\n...(truncated; return a smaller value or store() the rest)");
+    (preview, Some(text))
 }
 
 pub(crate) fn render_report(out: &jcode_codemode::RunOutput) -> String {
@@ -364,7 +365,7 @@ pub(crate) fn render_report(out: &jcode_codemode::RunOutput) -> String {
     }
     footer.push(']');
     report.push_str(&footer);
-    truncate(report, MAX_REPORT_CHARS)
+    report
 }
 
 #[async_trait]
@@ -502,17 +503,42 @@ impl Tool for CodemodeTool {
         if let Some(report) = handoff {
             return Ok(report);
         }
-        let report = render_report(&out);
+        let (report, original) = truncate(render_report(&out), MAX_REPORT_CHARS);
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
             // Nothing happened: surface as a tool error so the model retries.
             anyhow::bail!("{report}");
         }
-        Ok(with_calls(ToolOutput::new(report)).with_title(format!(
+        let mut output = ToolOutput::new(report);
+        if let Some(original) = original {
+            jcode_base::saved_output::attach(&mut output, original, out.logs_truncated).await;
+        }
+        Ok(with_calls(output).with_title(format!(
             "codemode: {} call{}",
             out.tool_calls,
             if out.tool_calls == 1 { "" } else { "s" }
         )))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn report_budget_keeps_formatted_original() {
+    let out = jcode_codemode::RunOutput {
+        logs: vec!["界".repeat(MAX_REPORT_CHARS)],
+        logs_truncated: true,
+        result: Some(json!({"tail": true})),
+        tool_calls: 2,
+        ..Default::default()
+    };
+    let (preview, original) = truncate(render_report(&out), MAX_REPORT_CHARS);
+    let (prefix, _) = preview.split_once("\n...(truncated;").unwrap();
+    assert_eq!(prefix.chars().count(), MAX_REPORT_CHARS);
+    assert!(!preview.contains("tail"));
+    let original = original.unwrap();
+    assert!(original.contains("...(console output truncated)"));
+    assert!(original.contains("result:\n{\n  \"tail\": true\n}"));
+    assert!(original.ends_with("[2 tool calls, 0.0s]"));
+    assert_eq!(truncate("界".into(), 1), ("界".into(), None));
 }
 
 #[cfg(test)]
