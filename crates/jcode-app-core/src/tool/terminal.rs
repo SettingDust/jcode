@@ -84,11 +84,18 @@ fn open_viewer(
             layout == PtyLayout::Separate,
             automatic,
         )?;
-        for _ in 0..60 {
-            std::thread::sleep(Duration::from_millis(50));
+        // Herdr can acknowledge the pane before PowerShell starts the viewer.
+        // Wait longer for an explicit reopen without dispatching a second pane.
+        let timeout = Duration::from_secs(if automatic { 3 } else { 15 });
+        let started = std::time::Instant::now();
+        loop {
             if shell.viewer_attached()? {
                 return Ok("Terminal viewer opened");
             }
+            if started.elapsed() >= timeout {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
         anyhow::bail!(
             "Viewer launch unconfirmed. Check Herdr before retrying; do not rerun the command"
