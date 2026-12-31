@@ -815,3 +815,79 @@ pub mod power {
         check(code, "PowerSetActiveScheme")
     }
 }
+
+/// Wait for a foreground process or a handoff request from it. The caller
+/// retains ownership of both handles throughout the wait.
+pub fn wait_for_handoff(
+    process: &std::os::windows::io::OwnedHandle,
+    event: &std::os::windows::io::OwnedHandle,
+) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{INFINITE, WaitForMultipleObjects},
+    };
+    let handles = [process.as_raw_handle(), event.as_raw_handle()];
+    // SAFETY: both borrowed handles and the array remain live for the call.
+    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
+        WAIT_OBJECT_0 => Ok(false),
+        n if n == WAIT_OBJECT_0 + 1 => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Acquire a waitable process handle while the spawning client still owns it.
+pub fn foreground_process(pid: u32) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    let h = open_process(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, pid)?;
+    let h = std::mem::ManuallyDrop::new(h);
+    // SAFETY: transfer sole ownership of the checked process handle.
+    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(h.0) })
+}
+
+pub fn foreground_exit_code(process: &std::os::windows::io::OwnedHandle) -> io::Result<i32> {
+    use std::os::windows::io::AsRawHandle;
+    let mut code = 0;
+    // SAFETY: valid borrowed handle and writable output.
+    if unsafe {
+        windows_sys::Win32::System::Threading::GetExitCodeProcess(
+            process.as_raw_handle(),
+            &mut code,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(code as i32)
+}
+
+pub fn handoff_event(name: &str, create: bool) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{CreateEventW, EVENT_MODIFY_STATE, OpenEventW};
+    let name = wide_null(Path::new(name));
+    // SAFETY: the name is NUL terminated, null attributes select defaults.
+    let handle = unsafe {
+        if create {
+            CreateEventW(null(), 0, 0, name.as_ptr())
+        } else {
+            OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr())
+        }
+    };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: new, non-null handle with sole ownership.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+pub fn signal_handoff(event: &std::os::windows::io::OwnedHandle) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the event stays open throughout the call.
+    if unsafe { windows_sys::Win32::System::Threading::SetEvent(event.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

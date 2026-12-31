@@ -1,5 +1,70 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn foreground_reloads_keep_only_one_waiter() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const DIR: &str = "JCODE_TEST_RELOAD_DIR";
+    const STEP: &str = "JCODE_TEST_RELOAD_STEP";
+    let next = |dir: &Path, step: usize| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("foreground_reloads_keep_only_one_waiter")
+            .env(DIR, dir)
+            .env(STEP, step.to_string());
+        cmd
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    if let Some(dir) = std::env::var_os(DIR) {
+        let dir = Path::new(&dir);
+        let step: usize = std::env::var(STEP).unwrap().parse().unwrap();
+        std::fs::write(dir.join(step.to_string()), std::process::id().to_string()).unwrap();
+        if step == 5 && std::env::var_os("JCODE_TEST_QUICK_EXIT").is_some() {
+            std::process::exit(41);
+        }
+        if step < 5 {
+            panic!("{}", replace_foreground_process(&mut next(dir, step + 1)));
+        }
+        while !dir.join("release").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(37);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut root = next(dir.path(), 0).spawn().unwrap();
+    while !dir.path().join("5").exists() {
+        assert!(Instant::now() < deadline, "last UI never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut live: Vec<u32> = (1..5)
+        .map(|i| {
+            std::fs::read_to_string(dir.path().join(i.to_string()))
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    let settle = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < settle {
+        live.retain(|&pid| is_process_running(pid));
+        if live.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(root.try_wait().unwrap().is_none(), "shell released early");
+    std::fs::write(dir.path().join("release"), b"").unwrap();
+    assert_eq!(root.wait().unwrap().code(), Some(37));
+    assert!(live.is_empty(), "obsolete clients still alive: {live:?}");
+    let quick = next(dir.path(), 0)
+        .env("JCODE_TEST_QUICK_EXIT", "1")
+        .status()
+        .unwrap();
+    assert_eq!(quick.code(), Some(41));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn is_process_running_excludes_unreaped_zombies() {

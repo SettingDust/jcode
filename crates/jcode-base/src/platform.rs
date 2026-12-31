@@ -357,14 +357,18 @@ fn spawn_replacement_process(
     cmd.spawn()
 }
 
+#[cfg(windows)]
+#[path = "foreground.rs"]
+mod foreground;
+
 /// Keep the foreground shell blocked until the replacement UI has exited.
 /// Daemon replacements must still release their process immediately.
 pub fn replace_foreground_process(cmd: &mut std::process::Command) -> std::io::Error {
     #[cfg(windows)]
     {
         apply_env_overlay_preserving_explicit(cmd);
-        match cmd.status() {
-            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        match foreground::replace(cmd) {
+            Ok(code) => std::process::exit(code),
             Err(err) => err,
         }
     }
