@@ -1145,6 +1145,7 @@ impl Tool for BashTool {
 
         // Check the original command before wrapping or background dispatch.
         destructive_gate::ensure_allowed(&params, &ctx)?;
+        let filter = output_spill::rtk::filter(&params.command);
         #[cfg(not(windows))]
         state_search::ensure_bounded(&params.command, ctx.working_dir.as_deref())?;
 
@@ -1182,6 +1183,11 @@ impl Tool for BashTool {
         // Foreground execution with stdin detection
         let hint = file_edit_hint(&params.command);
         let mut output = self.execute_foreground(&params, &ctx).await?;
+        if let Some(filter) = filter
+            && let Some(meta) = output.metadata.as_mut()
+        {
+            output_spill::rtk::apply(filter, &mut output.output, meta, None).await;
+        }
         if let Some(hint) = hint {
             output.output.push_str("\n\n");
             output.output.push_str(hint);

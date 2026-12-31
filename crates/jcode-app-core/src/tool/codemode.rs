@@ -36,6 +36,10 @@ tokio::task_local! {
     static SCRIPT_CALL: (Arc<Mutex<Dispatch>>, usize);
 }
 
+pub(super) fn in_script() -> bool {
+    SCRIPT_CALL.try_with(|_| ()).is_ok()
+}
+
 /// Apply the shared script budget at the actual built-in wait, after hooks,
 /// action inference and defaults. Outside a script the tool's own limit wins.
 pub(super) fn cap_wait_seconds(seconds: u64) -> u64 {

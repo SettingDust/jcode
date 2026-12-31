@@ -1,4 +1,5 @@
 mod compact;
+pub(super) mod rtk;
 use serde_json::{Value, json};
 use std::{
     fs,

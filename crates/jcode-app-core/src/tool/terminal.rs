@@ -260,12 +260,17 @@ impl Tool for Terminal {
                 } else {
                     let path = manager.output_path_for(id);
                     match super::output_spill::LogSample::read(path.clone()).await {
-                        Ok(log) => log.preview(
-                            path,
-                            &mut metadata,
-                            super::output_spill::Preview::Direct,
-                            None,
-                        ),
+                        Ok(log) => {
+                            use super::output_spill::{Preview, rtk};
+                            let mut text =
+                                log.preview(path.clone(), &mut metadata, Preview::Direct, None);
+                            if state == "completed"
+                                && let Some(filter) = rtk::filter(command)
+                            {
+                                rtk::apply(filter, &mut text, &mut metadata, Some(path)).await;
+                            }
+                            text
+                        }
                         Err(_) => "[terminal output unavailable]".into(),
                     }
                 };
