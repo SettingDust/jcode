@@ -1,3 +1,4 @@
+mod compact;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -85,6 +86,7 @@ pub(super) fn render(
         mode,
         text.len(),
         text.lines().count(),
+        None,
     )
 }
 fn render_counts(
@@ -95,6 +97,7 @@ fn render_counts(
     mode: Preview,
     total: usize,
     lines: usize,
+    highlights: Option<&str>,
 ) -> String {
     let partial = text.starts_with(PARTIAL);
     let label = if partial {
@@ -105,6 +108,7 @@ fn render_counts(
     } else {
         "Full output"
     };
+    let available = saved.is_ok();
     let location = match saved {
         Ok(path) => {
             meta["output_file"] = json!(path.to_string_lossy());
@@ -118,6 +122,38 @@ fn render_counts(
             format!("Output file unavailable: {error}")
         }
     };
+    // Never infer missing lines from a sampled head and tail.
+    let mut digest = None;
+    if !partial
+        && mode != Preview::Running
+        && tail.is_none()
+        && available
+        && meta["capture_truncated"] != true
+        && oversized(text, mode)
+    {
+        if total == text.len() && highlights.is_none() {
+            let mut scan = compact::Scan::for_size(total);
+            scan.push(text.as_bytes());
+            digest = scan.finish();
+        }
+        if let Some(summary) = highlights.or(digest.as_deref()) {
+            let first = &text[..text.floor_char_boundary(1024)];
+            let last = &text[text
+                .ceil_char_boundary(text.len().saturating_sub(2048))
+                .max(first.len())..];
+            let message = format!(
+                "{first}\n\n[Output truncated: {total} bytes, {lines} lines total. {location}]\n{summary}\n[End of output]\n{last}"
+            );
+            if message.len() < mode.bytes().min(total) && message.lines().count() <= MAX_LINES {
+                meta["truncated"] = json!(true);
+                meta["compressed"] = json!(true);
+                meta["total_bytes"] = json!(total);
+                meta["total_lines"] = json!(lines);
+                meta["preview_bytes"] = json!(first.len() + last.len() + summary.len());
+                return message;
+            }
+        }
+    }
     let notice = |n| {
         format!(
             "\n\n[Output truncated: {n} bytes omitted of {total} bytes, {lines} lines total. {location}]\n\n"
@@ -174,6 +210,7 @@ pub(super) struct LogSample {
     pub text: String,
     pub bytes: usize,
     pub lines: usize,
+    pub highlights: Option<String>,
 }
 
 impl LogSample {
@@ -190,6 +227,7 @@ impl LogSample {
             file.take(len).read_to_end(&mut data)?;
             let text = String::from_utf8_lossy(&data).into_owned();
             return Ok(Self {
+                highlights: None,
                 bytes: data.len(),
                 lines: text.lines().count(),
                 text,
@@ -197,11 +235,13 @@ impl LogSample {
         }
         let mut buf = vec![0u8; LIMIT];
         let mut lines = 0;
+        let mut scan = compact::Scan::for_size(usize::try_from(len).unwrap_or(usize::MAX));
         let mut left = len;
         let mut head = String::new();
         while left > 0 {
             let n = left.min(LIMIT as u64) as usize;
             file.read_exact(&mut buf[..n])?;
+            scan.push(&buf[..n]);
             if left == len {
                 head = String::from_utf8_lossy(&buf).into_owned();
             }
@@ -213,6 +253,7 @@ impl LogSample {
         lines += usize::from(buf.last() != Some(&b'\n'));
         head.push_str(&String::from_utf8_lossy(&buf));
         Ok(Self {
+            highlights: scan.finish(),
             text: head,
             lines,
             bytes: len as usize,
@@ -237,6 +278,7 @@ impl LogSample {
             mode,
             self.bytes,
             self.lines,
+            self.highlights.as_deref(),
         )
     }
 }
@@ -345,6 +387,35 @@ mod tests {
         assert_eq!(meta["total_lines"], 50002);
         assert!(shown.starts_with("start") && shown.ends_with("end") && !shown.contains('�'));
     }
+    #[tokio::test]
+    async fn highlights_use_the_original_middle_and_preserve_explicit_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = (0..4000)
+            .map(|i| format!("test module::case_{i} ... ok\n"))
+            .collect::<String>();
+        let data = format!("{rows}test 中文 ... FAILED\n{rows}test result: FAILED\n");
+        let path = save(dir.path(), &data).unwrap();
+        let log = LogSample::read(path.clone()).await.unwrap();
+        assert!(!log.text.contains("中文"));
+        let mut meta = json!({});
+        let shown = log.preview(path.clone(), &mut meta, Preview::Direct, None);
+        assert!(shown.contains("L4001 test 中文 ... FAILED") && shown.len() < 8192);
+        assert_eq!(meta["compressed"], true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), data);
+        for (mode, tail) in [(Preview::Running, None), (Preview::Finished, Some(3))] {
+            let shown = log.preview(path.clone(), &mut json!({}), mode, tail);
+            assert!(!shown.contains("highlights") && shown.ends_with("test result: FAILED\n"));
+        }
+        let shown = render(
+            &data,
+            &mut json!({}),
+            Err(anyhow::anyhow!("no disk")),
+            None,
+            Preview::Direct,
+        );
+        assert!(shown.contains("no disk") && !shown.contains("highlights"));
+    }
+
     #[test]
     fn saved_utf8_and_long_path() {
         let d = tempfile::tempdir().unwrap();

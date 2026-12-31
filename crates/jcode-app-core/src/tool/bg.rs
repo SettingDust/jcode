@@ -1000,7 +1000,8 @@ mod tests {
                     &output_spill::LogSample {
                         text: text.into(),
                         bytes: text.len(),
-                        lines: text.lines().count()
+                        lines: text.lines().count(),
+                        highlights: None,
                     },
                     Some(1),
                     "task.log".into(),
@@ -1019,7 +1020,8 @@ mod tests {
                     &output_spill::LogSample {
                         text: "a".repeat(size),
                         bytes: size,
-                        lines: usize::from(size > 0)
+                        lines: usize::from(size > 0),
+                        highlights: None,
                     },
                     Some(0),
                     "task.log".into(),
