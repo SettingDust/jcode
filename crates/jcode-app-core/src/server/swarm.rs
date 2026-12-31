@@ -1665,7 +1665,18 @@ pub(super) async fn update_member_status_with_report_tldr(
 
 // Attaching a client does not end a turn. Decide under the same write lock
 // that changes the member, including when startup races the subscribe request.
-enum MemberUpdate<'a> {
+pub(super) fn awaiting_visible_start(member: &SwarmMember, joined: Instant) -> bool {
+    member.joined_at == joined
+        && !member.is_headless
+        && member.event_txs.is_empty()
+        && matches!(
+            (member.status.as_str(), member.detail.as_deref()),
+            ("running", Some("startup queued")) | ("spawned", Some("launching client"))
+        )
+}
+
+pub(super) enum MemberUpdate<'a> {
+    StartupExited(Instant),
     Attached,
     Task(&'a str),
 }
@@ -1701,7 +1712,7 @@ pub(super) async fn mark_member_attached(
     clippy::too_many_arguments,
     reason = "member status updates need swarm membership, broadcast state, optional report text, and event history sinks"
 )]
-async fn apply_member_status(
+pub(super) async fn apply_member_status(
     session_id: &str,
     update: MemberUpdate<'_>,
     detail: Option<String>,
@@ -1714,6 +1725,7 @@ async fn apply_member_status(
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) {
     let status = match update {
+        MemberUpdate::StartupExited(_) => "failed",
         MemberUpdate::Attached => "ready",
         MemberUpdate::Task(status) => status,
     };
@@ -1731,7 +1743,13 @@ async fn apply_member_status(
     ) = {
         let mut members = swarm_members.write().await;
         if let Some(member) = members.get_mut(session_id) {
-            if matches!(update, MemberUpdate::Attached) && !can_mark_attached_ready(&member.status) {
+            if let MemberUpdate::StartupExited(joined) = update
+                && !awaiting_visible_start(member, joined)
+            {
+                return;
+            }
+            if matches!(update, MemberUpdate::Attached) && !can_mark_attached_ready(&member.status)
+            {
                 return;
             }
             // The live gallery buffer mixes tool activity and partial prose.

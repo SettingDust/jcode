@@ -24,8 +24,16 @@ fn open_viewer(
     env: Vec<(String, String)>,
     layout: PtyLayout,
 ) -> tokio::task::JoinHandle<Result<&'static str>> {
-    let tracked = crate::terminal_launch::worker_viewer(sid);
-    let session = sid.to_owned();
+    let tracked = crate::terminal_launch::worker_viewer(sid).or_else(|| {
+        let parent = crate::session::Session::load_startup_stub(sid)
+            .ok()?
+            .parent_id?;
+        Some((parent, crate::terminal_launch::track_worker_pane(sid)))
+    });
+    let (owner, worker) = match tracked {
+        Some((owner, worker)) => (owner, Some(worker)),
+        None => (sid.to_owned(), None),
+    };
     tokio::task::spawn_blocking(move || {
         // Serialize launches separately from the viewer's lifetime lock. A reply
         // from Herdr can arrive before the child has initialized its console.
@@ -37,18 +45,6 @@ fn open_viewer(
             background::terminal::Shell::latest(&shell.task)?.task == shell.task,
             "Terminal task changed"
         );
-        let (owner, worker) = match tracked {
-            Some((owner, worker)) => (owner, Some(worker)),
-            None => {
-                let parent = crate::session::Session::load_startup_stub(&session)
-                    .ok()
-                    .and_then(|s| s.parent_id);
-                let worker = parent
-                    .as_ref()
-                    .map(|_| crate::terminal_launch::track_worker_pane(&session));
-                (parent.unwrap_or(session), worker)
-            }
-        };
         crate::terminal_launch::open_herdr_terminal(
             &env,
             &owner,
