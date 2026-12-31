@@ -2573,14 +2573,15 @@ fn handle_server_event_inner(
             });
             if let Some(err) = error {
                 let account_switch_failed = app.pending_account_switch_target.take().is_some();
-                if let Some(prepared) = app.pending_prompt_after_model_switch.take() {
+                // Restore verbatim only into an empty composer. Otherwise use the
+                // normal failover recovery to keep the newer text and remap media.
+                if app.input.is_empty()
+                    && app.pending_images.is_empty()
+                    && let Some(prepared) = app.pending_prompt_after_model_switch.take()
+                {
                     super::input_dispatch::restore_prepared_remote_input(app, prepared);
                 }
-                // A fallback-offer resend cannot go out on the failed switch;
-                // drop it and put the prompt back in the input box instead.
-                if let Some(payload) = app.pending_fallback_resend.take() {
-                    app.restore_failover_payload(payload);
-                }
+                super::restore_unconfirmed_model_switch_prompts(app);
                 app.push_display_message(DisplayMessage::error(
                     crate::tui::app::model_context::model_switch_failure_message(&err, true),
                 ));

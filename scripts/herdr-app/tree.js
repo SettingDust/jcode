@@ -65,10 +65,23 @@ function indexTree(tree, liveStart=Infinity) {
     forks.get(b.parent).push(b);
   }
   function children(parent, path) {
-    for (const b of forks.get(parent) || []) {
+    const siblings = forks.get(parent) || [];
+    // Keep the distinguishing suffix visible when retries start with the same prompt.
+    const titles = siblings.length > 1 ? siblings.map(b=>Array.from(b.entries.length ? preview(b.entries[0]) : '')) : [];
+    let shared = 0;
+    while (titles.length && shared < titles[0].length && titles.every(t=>t[shared] === titles[0][shared])) shared++;
+    for (const [i,b] of siblings.entries()) {
       if (seen.has(b.id)) continue;
       seen.add(b.id);
+      const first = rows.length;
       visit(b.entries, [...path,b]);
+      if (titles.length && rows[first]) {
+        rows[first].branchNumber = i+1;
+        if (shared >= 12 && shared < titles[i].length) {
+          const prefix = titles[i].slice(0,4).join('').trimEnd();
+          rows[first].branchTitle = prefix+'…'+titles[i].slice(shared-4).join('').replace(/^[\s，。、,·]+/,'');
+        }
+      }
     }
   }
   function visit(entries, path) {
@@ -147,6 +160,7 @@ export default class Tree extends View {
     this.input = InputState.new({placeholder:'搜索内容、角色或 #编号'});
     this.input.on('change',(_,cx) => { this.stage = null; this.locate(0); cx.notify(); });
     this.input.on('submit',(_,cx) => { this.locate(1); cx.notify(); });
+    this.writes = new Map();
     this.reset();
     if (checking()) return;
     this.refresh(cx);
@@ -259,21 +273,32 @@ export default class Tree extends View {
       const explicit = action === 'tree' && at && Date.now()-at < 3000 && (changed || this.at !== at);
       if (changed) this.reset();
       this.receipts = !!data?.treeReceipts;
-      if (this.pending) {
-        const ack = [data?.treeRejected,data?.treeAck].find(a => a?.session === this.session && a?.requestId === this.pending.id);
+      const key = JSON.stringify([id,session]);
+      const write = this.writes.get(key);
+      if (changed && write && !write.unknown) this.pending = write;
+      // A read may have its own receipt while a timed-out write remains unresolved.
+      for (const request of new Set([this.pending,write])) {
+        if (!request) continue;
+        const ack = [data?.treeRejected,data?.treeAck].find(a => a?.session === session && a?.requestId === request.id);
         if (ack?.state === 'done' || ack?.state === 'error') {
-          this.pending = null;
+          if (write?.unknown && request.op === 'list' && ack.state === 'done' && !failed && !live && !tree?.error) {
+            write.reviewedRevision = tree?.revision;
+          }
+          if (request === write) this.writes.delete(key);
+          if (this.pending === request) this.pending = null;
           this.receiptError = ack.state === 'error' ? ack.message || '操作失败' : null;
           cx.notify();
-        } else if (Date.now()-this.pending.at > 30000) {
+        } else if (!request.unknown && Date.now()-request.at > 30000) {
           this.pending = null;
+          request.unknown = true;
           this.receiptError = '未收到执行结果，请刷新确认，避免重复操作';
           cx.notify();
-        } else if (ack?.state === 'accepted' && !this.pending.accepted) {
-          this.pending.accepted = true;
+        } else if (ack?.state === 'accepted' && !request.accepted) {
+          request.accepted = true;
           cx.notify();
         }
       }
+      this.write = this.writes.get(key);
       if (explicit) this.pendingNumber = data.treeNumber;
       if (failed && live) {
         tree = changed ? null : this.base;
@@ -359,6 +384,8 @@ export default class Tree extends View {
     if (this.live && op !== 'list' && !detail) return;
     if (checking() || this.pending || this.busy || !session || id !== current()?.address || !/^[\w-]+$/.test(id)) return;
     if (!['detail','list','jump','keep','summary','drop','switch','delete'].includes(op)) return;
+    const mutation = !['detail','list','jump'].includes(op);
+    if (mutation && this.write) return;
     if (op === 'switch' && this.stage !== 'switch') return;
     if (['drop','delete'].includes(op) && this.stage !== 'confirm') return;
     if (op !== 'list' && (!this.rows.includes(row) || (!detail && !!row.branch !== ['switch','delete'].includes(op)))) return;
@@ -375,7 +402,14 @@ export default class Tree extends View {
     } else if (this.receipts) {
       command.requestId = request.id;
       command.expiresAt = request.at + 30000;
+      request.op = op;
       this.pending = request;
+      if (mutation) {
+        request.key = JSON.stringify([id,session]);
+        request.command = command;
+        this.writes.set(request.key,request);
+        this.write = request;
+      }
     }
     this.busy = request;
     this.stage = this.message = this.receiptError = null;
@@ -384,6 +418,8 @@ export default class Tree extends View {
         await writeTextFile(`${home()}/.jcode/herdr-panels/${id}.tree-command.json`,JSON.stringify(command),null);
       } catch {
         if (this.pending === request) this.pending = null;
+        if (this.writes.get(request.key) === request) this.writes.delete(request.key);
+        if (this.write === request) this.write = null;
         if (detail && this.page?.requestId === request.id) this.page = null;
         if ((!detail || this.detailId === command.id) && session === this.session && id === this.id) this.message = '命令文件忙或无法写入，请稍后重试';
       } finally { if (this.busy === request) this.busy = null; cx.notify(); }
@@ -468,7 +504,7 @@ export default class Tree extends View {
   locate(step) {
     const matches = this.matches();
     const i = matches.findIndex(r => r.entry.id === this.selected);
-    this.select(matches[step && i >= 0 ? (i+step+matches.length)%matches.length : 0]);
+    this.select(matches[i >= 0 ? (i+step+matches.length)%matches.length : 0]);
   }
   render(cx) {
     const t = theme(), accent = t.ansi6, danger = t.ansi1;
@@ -494,8 +530,31 @@ export default class Tree extends View {
     if (!agent || agent.address !== this.id) return root.child(text('请选择本地 Jcode 会话',t.muted));
 
     const busy = this.tree?.entries?.length && this.tree.error === '会话正忙，请稍后重试';
+    const write = this.write;
+    const writable = !this.live && !write;
+    if (write?.unknown) {
+      const {op,id,revision} = write.command;
+      const label = {switch:'切换',delete:'删除',keep:'保留分支回溯',summary:'摘要回溯',drop:'舍弃后续回溯'}[op];
+      root.child(text(`${label} ${id}（版本 ${revision}）结果待核对`,danger).py(4));
+      const head = this.tree?.entries.find(e=>e.current);
+      // Never offer manual release against a cached pre-timeout snapshot.
+      const version = this.tree?.revision;
+      const fresh = version && (version !== revision || version === write.reviewedRevision);
+      if (fresh && !this.pending && !this.live && !this.loadFailed && !this.tree.error) {
+        const tree = this.tree;
+        root.child(text(`当前路径末尾 ${head?.id ?? '无当前事件'} · 版本 ${tree.revision}`,t.muted))
+          .child(button('reselect','已核对当前路径，重新选择',()=>{
+            if (this.write !== write || this.tree !== tree || this.pending || this.loadFailed || this.live) return;
+            this.writes.delete(write.key);
+            this.write = this.receiptError = null;
+            this.selectCurrent(true);
+          }));
+      } else if (!this.pending) {
+        root.child(text('请刷新并核对当前路径后再操作',t.muted));
+      }
+    }
     if (this.pending) root.child(text(this.pending.accepted?'正在执行…':'等待会话树响应…',accent).py(6));
-    else if (this.receiptError) root.child(text(this.receiptError,danger).py(6));
+    else if (this.receiptError && !write?.unknown) root.child(text(this.receiptError,danger).py(6));
     else if (busy && !this.message) root.child(text('会话正忙，显示上次加载的记录',t.muted).py(6));
     else if (this.message || this.tree?.error) root.child(text(this.message || this.tree.error,danger).py(6));
     if (!this.tree) return this.message ? root : root.child(text('等待会话树数据…',t.muted));
@@ -582,10 +641,10 @@ export default class Tree extends View {
       const selected = this.detailId === e.id && (!b || expanded);
       const depth = searching ? 0 : Math.min(path.length,5);
       const wholeRow = !selected && !(first && !expanded);
-      const pad = wholeRow ? 3 : 0;
+      const pad = wholeRow || (first && !expanded) ? 3 : 0;
       const height = rowHeight-2*pad, center = height/2;
       const box = v_flex().relative().flex_none().pl(depth*16+20)
-        .when(wholeRow,el=>el.mt(pad).mb(pad).rounded(6));
+        .when(pad,el=>el.mt(pad).mb(pad).rounded(6));
       // Continue the parent rail beside each local history branch.
       for (let level=0;level<depth;level++) {
         if (!level || ends.get(path[level-1]) > index)
@@ -599,17 +658,24 @@ export default class Tree extends View {
       const rail = () => div().absolute().left(depth*16+7.5).w(1).bg(t.border);
       if (!start) box.child(rail().top(-pad).h(center+pad-radius));
       if (last !== index) box.child(rail().top(center+radius).bottom(-pad));
-      if (first) box.child(icon('bend',t.muted).absolute().left(depth*16-8).top(-pad));
-      const mark = first ? click(div().size(16).child(icon(expanded?'down':'right',t.muted)),`fold-${b.id}`,()=>{
+      // Join the parent rail at the row midpoint, including shorter tool rows.
+      if (first) box.child(div().absolute().left(depth*16-8).top(center).w(10).h(1).bg(t.border));
+      const mark = first ? click(div().relative().rounded(4)
+        .child(div().absolute().top(2).left(2).size(12).rounded(3).border_1().border_color(expanded?accent:t.muted))
+        .child(div().absolute().top(8).left(5).w(6).h(1).bg(expanded?accent:t.muted))
+        .when(!expanded,el=>el.child(div().absolute().top(5).left(8).w(1).h(6).bg(t.muted))),`fold-${b.id}`,()=>{
         this.stage=null;
         if (expanded) this.open.delete(b.id); else this.open.add(b.id);
       }) : icon(isCurrent?'current':selected?'selected':row.fork?'fork':kind(e)==='assistant'?'ring':'dot',isCurrent || selected ? accent : isTool(e) ? t.muted : t.foreground);
       const inset = small ? (isTool(e) ? 3 : -2) : 0;
       box.child(mark.size(16-inset*2).absolute().left(depth*16+inset).top(center-8+inset));
       if (first && !expanded) {
-        box.child(click(bar().h(height).bg(t.selected).rounded(5).px(4)
-          .child(text(label(e),t.muted).flex_1().min_w(0).truncate())
-          .child(text(`${b.entries.length} 个事件`,t.muted)),`open-${b.id}`,()=>{
+        const branchName = row.branchNumber ? '分支 '+row.branchNumber : '分支';
+        box.child(click(bar().h(height).rounded(5).px(4).gap(7)
+          .when(!!row.branchNumber,el=>el.child(text(branchName,t.muted).text_size(11).flex_none()))
+          .child(text(row.branchTitle || preview(e)).text_size(13).flex_1().min_w(0).truncate())
+          .child(text(String(b.entries.length),t.muted).text_size(11).rounded(4).bg(t.border).px(5).py(1).flex_none())
+          .tooltip(branchName+' · '+b.entries.length+' 个事件\n'+label(e)),`open-${b.id}`,()=>{
             this.stage=null; this.open.add(b.id);
           }));
       } else {
@@ -697,16 +763,16 @@ export default class Tree extends View {
             if (canJump) menu.child(button('menu-jump','跳到聊天',cx=>this.send('jump',cx,row)));
             if (clipped) menu.child(more());
             if (remote) menu.child(button('menu-read','查看全文',cx=>{cancel(); this.send('detail',cx,row);}));
-            if (!this.live && b) menu.child(button('menu-switch','切换…',()=>{this.stage='switch';}))
+            if (writable && b) menu.child(button('menu-switch','切换…',()=>{this.stage='switch';}))
               .child(button('menu-delete','删除分支…',()=>{this.stage='confirm';},danger));
-            if (!this.live && !b) menu.child(button('menu-rewind',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}));
+            if (writable && !b) menu.child(button('menu-rewind',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}));
             detail.child(menu.child(button('cancel','关闭',cancel,t.muted)));
-          } else if (!this.live && b && this.stage === 'switch') {
+          } else if (writable && b && this.stage === 'switch') {
             detail.child(text('将离开当前路径，切换到此分支末尾（'+b.entries.length+' 个事件）',accent).py(6))
               .child(text('末尾 · '+label(b.entries.at(-1)),t.muted).truncate())
               .child(bar().child(button('cancel','取消',cancel,t.muted))
                 .child(button('confirm-switch','确认切换',cx=>this.send('switch',cx,row))));
-          } else if (!this.live && this.stage) {
+          } else if (writable && this.stage) {
             const {main,branches,count} = scope(tree,row);
             const deleting = this.stage === 'confirm';
             const color = deleting ? danger : accent;
@@ -743,18 +809,18 @@ export default class Tree extends View {
             }
           } else if (b) {
             detail.child(bar().child(text('历史分支 · 只读预览',t.muted)).when(clipped,el=>el.child(more())));
-            if (!this.live) detail.child(bar()
+            if (writable) detail.child(bar()
               .child(button('switch','切换到末尾…',()=>{this.stage='switch';}))
               .child(button('delete','删除分支…',()=>{this.stage='confirm';},danger)));
           } else if (!this.live) {
             const actions = bar().gap(4);
-            const rewind = action('rewind',user?'pencil':'return',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}).px(1).text_size(11);
+            const rewind = writable && action('rewind',user?'pencil':'return',user?'回溯并编辑':'从此处继续',()=>{this.stage='keep';}).px(1).text_size(11);
             if (tool && clipped) actions.child(more());
-            if (!tool) actions.child(rewind);
+            if (rewind && !tool) actions.child(rewind);
             actions.child(div().flex_1());
             if (kind(e) !== 'summary') actions.child(button('jump','跳到聊天',cx=>this.send('jump',cx,row)).px(2).text_size(11));
             if (tool || clipped) actions.child(div().flex_1());
-            if (tool) actions.child(rewind);
+            if (rewind && tool) actions.child(rewind);
             if (!tool && clipped) actions.child(more());
             detail.child(actions);
           } else if (clipped) detail.child(bar().child(more()));

@@ -208,6 +208,24 @@ test('chunk reader rejects missing and stale files, caches only matching session
   assert.equal(paths[1],'/home/.jcode/herdr-panels/tab.tree-r-1.json');
 });
 
+test('collapsed siblings retain distinct endings, full prompts and independent toggles',async()=>{
+  const prompt='绘制熊猫骑独轮车的动画，单 HTML 文件，版本 ';
+  const branches=['甲','乙','乙'].map((suffix,i)=>({id:'b'+i,parent:'main',entries:[
+    {id:'user'+i,role:'user',text:prompt+suffix}]}));
+  const {click,render,texts,tips,icons,view,writes}=await harness(false,{
+    session:'s',revision:'r',entries:[{id:'main',role:'user',text:'开始',current:true}],branches
+  },{treeWatch:true});
+  render();
+  assert.ok(!icons.includes('bend.svg'));
+  for(const name of ['分支 1','分支 2','分支 3'])assert.ok(texts.includes(name));
+  assert.ok(texts.includes('绘制熊猫…版本 甲'));
+  assert.ok(tips.some(t=>t.includes(prompt+'乙')));
+  click('open-b1');assert.deepEqual(render(),['main','user1']);
+  assert.equal(view.selected,'main');
+  click('fold-b1');assert.deepEqual(render(),['main']);
+  assert.equal(writes.length,0);
+});
+
 test('expanded first entry appears once and can manage its branch',async()=>{
   const {view,cx,texts,click,writes}=await harness();
   click('fold-old');
@@ -270,6 +288,9 @@ test('closing search restores selection, filter, expanded branches and scroll ha
   assert.deepEqual(render(),['e5']);
   assert.ok(texts.includes('主线 › old › child'));
   assert.ok(texts.some(s=>s.startsWith('分叉自 #4')));
+  input('note');
+  assert.equal(view.selected,'e5');
+  assert.equal(view.detailId,'e5');
   input('missing event'); render();
   assert.ok(texts.some(t=>t.includes('没有匹配')));
   input('note5'); click('search');
@@ -638,4 +659,66 @@ test('live overlay allows reading truncated base events only and keeps actions d
   data.treeDetail={...writes[0],text:'history',next:null}; treeLive.revision='live2';
   await refresh(); render(); assert.ok(texts.includes('history') && !texts.includes('回溯并编辑'));
   click('full'); render(); assert.ok(!texts.includes('history'));
+});
+
+async function uncertainSwitch() {
+  const h=await harness(true,undefined,{treeReceipts:true,treeWatch:true});
+  h.click('switch','confirm-switch'); await h.flush();
+  h.data.treeAck={session:'s',requestId:h.writes[0].requestId,state:'accepted'};
+  await h.refresh(); h.advance(31001); await h.refresh(); h.render();
+  assert.match(h.view.receiptError,/未收到/);
+  assert.ok(h.texts.some(t=>t.includes('child') && t.includes('结果待核对')));
+  assert.ok(h.texts.some(t=>t.includes('请刷新并核对')));
+  for (const id of ['switch','confirm-switch','delete','reselect']) assert.ok(!h.clicks.has('tree-'+id));
+  return h;
+}
+
+test('unknown switch blocks conflicting writes across reads until late success',async()=>{
+  const h=await uncertainSwitch();
+  const original=h.data.treeAck;
+  h.mouse('entry-e5',1,'right'); h.render();
+  assert.ok(!h.clicks.has('tree-menu-switch') && !h.clicks.has('tree-menu-delete'));
+  h.click('entry-e2'); h.render(); assert.ok(!h.clicks.has('tree-rewind'));
+  for (const op of ['keep','summary','drop','switch','delete']) {
+    h.view.stage=op==='switch'?'switch':'confirm';
+    h.view.send(op,h.cx,h.view.rows.find(r=>r.entry.id===(['switch','delete'].includes(op)?'e5':'e2')));
+  }
+  h.view.stage=null;
+  assert.equal(h.writes.length,1);
+  for (const id of ['jump','reload']) {
+    h.click(id); await h.flush();
+    h.data.treeAck={session:'s',requestId:h.writes.at(-1).requestId,state:'done'};
+    await h.refresh();
+  }
+  assert.deepEqual(h.writes.map(w=>w.op),['switch','jump','list']);
+  h.render(); assert.ok(h.clicks.has('tree-reselect'));
+  assert.ok(!h.texts.some(t=>t.includes('请刷新并核对')));
+  h.click('entry-e5'); h.render(); assert.ok(!h.clicks.has('tree-switch'));
+  h.data.treeAck={...original,state:'done'}; await h.refresh();
+  h.click('switch','confirm-switch'); assert.equal(h.writes.length,4);
+});
+
+test('unknown write survives session changes and a matching rejection releases it',async()=>{
+  const h=await uncertainSwitch();
+  h.data.tree={...h.tree,session:'other'}; await h.refresh();
+  h.click('entry-e2'); h.render(); assert.ok(h.clicks.has('tree-rewind'));
+  h.data.tree=h.tree;
+  h.data.treeRejected={...h.data.treeAck,session:'other',state:'error',message:'busy'};
+  await h.refresh(); h.render(); assert.ok(!h.clicks.has('tree-reselect'));
+  assert.ok(h.texts.some(t=>t.includes('结果待核对')));
+  h.data.treeRejected.session='s'; await h.refresh();
+  assert.equal(h.view.receiptError,'busy');
+  h.click('entry-e2'); h.render(); assert.ok(h.clicks.has('tree-rewind'));
+});
+
+test('revision changes do not settle unknown writes and review requires a fresh selection',async()=>{
+  const h=await uncertainSwitch();
+  h.data.tree={...h.tree,revision:'r2'}; await h.refresh(); h.render();
+  assert.ok(h.texts.some(t=>t.includes('e3') && t.includes('r2')));
+  h.click('reselect'); h.render();
+  assert.equal(h.writes.length,1); assert.equal(h.view.detailId,null);
+  assert.ok(!h.clicks.has('tree-confirm-switch'));
+  h.click('entry-e5','switch','confirm-switch');
+  assert.equal(h.writes[1].revision,'r2');
+  assert.notEqual(h.writes[1].requestId,h.writes[0].requestId);
 });

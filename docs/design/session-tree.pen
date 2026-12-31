@@ -19,13 +19,12 @@
         {
           "type": "browser",
           "id": "uSgsz",
-          "x": 1070,
-          "y": 300,
+          "x": 1063,
+          "y": 280,
           "name": "搜索优先",
           "width": 1040,
           "height": 875,
-          "url": "session-tree.html#search",
-          "scrollY": 100
+          "url": "session-tree.html#search"
         },
         {
           "type": "frame",

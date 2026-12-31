@@ -315,3 +315,89 @@ fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {
     assert!(app.pending_prompt_before_history.is_none());
     assert_eq!(app.input, "new draft");
 }
+
+#[test]
+fn consecutive_enter_during_setup_preserves_first_send_and_second_draft() {
+    use super::super::apply_terminal_event;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+    for wait in ["history", "model", "catalog", "rejected"] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut remote = RemoteConnection::dummy();
+            if wait != "history" {
+                remote.mark_history_loaded();
+            }
+            app.remote_model_switch_in_flight = matches!(wait, "model" | "rejected");
+            app.auth_catalog_refresh_pending = wait == "catalog";
+            let mut terminal = Terminal::new(TestBackend::new(100, 25)).unwrap();
+            for text in ["first", "second"] {
+                app.input = format!("{text} {}", crate::tui::attachment::marker("image/png", 1));
+                app.cursor_pos = app.input.len();
+                app.pending_images.push(("image/png".into(), text.into()));
+                let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                apply_terminal_event(&mut app, &mut terminal, &mut remote, Some(Ok(enter)))
+                    .await
+                    .unwrap();
+                if text == "first" {
+                    assert!(app.input.is_empty(), "{wait}");
+                }
+            }
+            let held = app
+                .pending_prompt_before_history
+                .as_ref()
+                .or(app.pending_prompt_after_model_switch.as_ref())
+                .unwrap();
+            assert!(
+                held.expanded.starts_with("first"),
+                "{wait}: {}",
+                held.expanded
+            );
+            assert_eq!(held.images[0].1, "first");
+            assert!(app.input.starts_with("second"));
+            assert_eq!(app.pending_images[0].1, "second");
+            if wait == "rejected" {
+                handle_server_event(
+                    &mut app,
+                    ServerEvent::ModelChanged {
+                        context_window: None,
+                        id: 0,
+                        model: "test".into(),
+                        provider_name: None,
+                        error: Some("switch failed".into()),
+                        provider_oauth_email: None,
+                        provider_oauth_account_label: None,
+                        resolved_credential: None,
+                        reasoning_effort: None,
+                    },
+                    &mut remote,
+                );
+                assert!(app.input.starts_with("second [image 1]"));
+                assert_eq!(app.pending_images[0].1, "second");
+                assert_eq!(app.pending_images[1].1, "first");
+                assert!(app.pending_prompt_after_model_switch.is_none());
+                assert!(app.current_message_id.is_none());
+                return;
+            }
+            remote.mark_history_loaded();
+            app.remote_model_switch_in_flight = false;
+            app.auth_catalog_refresh_pending = false;
+            process_remote_followups(&mut app, &mut remote).await;
+            process_remote_followups(&mut app, &mut remote).await;
+            assert_eq!(
+                app.display_messages()
+                    .iter()
+                    .filter(|m| m.role == "user")
+                    .count(),
+                1
+            );
+            let sent = app.rate_limit_pending_message.as_ref().unwrap();
+            assert!(sent.content.starts_with("first"));
+            assert_eq!(sent.images[0].1, "first");
+            assert!(app.input.starts_with("second"));
+            assert_eq!(app.pending_images[0].1, "second");
+            assert!(app.queued_messages().is_empty());
+        });
+    }
+}
