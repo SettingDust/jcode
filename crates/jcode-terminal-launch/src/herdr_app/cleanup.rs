@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock};
 #[derive(Default)]
 struct Group {
     owner: Option<String>,
+    host: Option<String>,
     finished: bool,
     panes: Vec<Pane>,
 }
@@ -15,6 +16,7 @@ struct Pane {
     name: String,
     address: String,
 }
+#[derive(Clone)]
 pub struct WorkerPane(Arc<Mutex<Group>>);
 static GROUPS: LazyLock<Mutex<HashMap<String, Arc<Mutex<Group>>>>> =
     LazyLock::new(Default::default);
@@ -34,6 +36,43 @@ pub fn worker_viewer(session: &str) -> Option<(String, WorkerPane)> {
     Some((owner, handle))
 }
 impl WorkerPane {
+    pub(super) fn set_host(&self, address: &str) {
+        self.0.lock().unwrap().host = Some(address.to_owned());
+    }
+
+    /// Only a positive receipt for this child counts. A failed query isn't an exit.
+    pub fn host_exited(&self) -> bool {
+        let (env, address) = {
+            let group = self.0.lock().unwrap();
+            let Some(pane) = group
+                .panes
+                .iter()
+                .find(|p| Some(&p.address) == group.host.as_ref())
+            else {
+                return false;
+            };
+            (pane.env.clone(), pane.address.clone())
+        };
+        let mut cmd = jcode_env::command("hc");
+        apply_client_terminal_env(&mut cmd, &env);
+        let Ok(out) = cmd
+            .args(["get", &address, "--json"])
+            .stdin(Stdio::null())
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(&out.stdout) else {
+            return false;
+        };
+        record["address"] == address
+            && record["state"] == "finished"
+            && source(&env).is_some_and(|parent| record["parent"] == parent)
+    }
+
     pub(super) fn set_owner(&self, owner: &str) {
         self.0.lock().unwrap().owner = Some(owner.to_owned());
     }
@@ -125,9 +164,15 @@ mod tests {
         let launch = track_worker_pane("late");
         launch.set_owner("parent");
         let (owner, late) = worker_viewer("late").unwrap();
-        assert_eq!(owner, "parent");
         close_worker_panes("late");
         let next = track_worker_pane("late");
+        next.set_owner("new-parent");
+        let (current_owner, current) = worker_viewer("late").unwrap();
+        assert_eq!(owner, "parent");
+        assert_eq!(current_owner, "new-parent");
+        assert!(Arc::ptr_eq(&late.0, &launch.0));
+        assert!(Arc::ptr_eq(&current.0, &next.0));
+        assert!(!Arc::ptr_eq(&late.0, &current.0));
         assert!(late.0.lock().unwrap().finished);
         assert!(!next.0.lock().unwrap().finished);
         close_worker_panes("late");

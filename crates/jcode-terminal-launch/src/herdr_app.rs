@@ -118,6 +118,7 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
     }
     let address = child::launch(env, cwd, &name, argv::worker_argv(command, cwd))?;
     if let Some(handle) = worker {
+        handle.set_host(&address);
         handle.opened(env, name, address);
     }
     Ok(true)

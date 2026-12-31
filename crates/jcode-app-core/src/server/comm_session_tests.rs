@@ -256,12 +256,26 @@ async fn register_visible_spawned_member_marks_startup_as_running() {
     let member = members.get("child-1").expect("spawned member should exist");
     assert_eq!(member.status, "running");
     assert_eq!(member.detail.as_deref(), Some("startup queued"));
+    let joined = member.joined_at;
+    let pending = crate::server::swarm::awaiting_visible_start;
+    assert!(pending(member, joined));
+    assert!(!pending(member, joined + std::time::Duration::from_secs(1)));
     assert_eq!(member.swarm_id.as_deref(), Some("swarm-1"));
     assert_eq!(
         member.working_dir.as_deref(),
         Some(std::path::Path::new("/tmp/worktree"))
     );
     drop(members);
+    {
+        let mut members = swarm_members.write().await;
+        let member = members.get_mut("child-1").unwrap();
+        member.is_headless = true;
+        assert!(!pending(member, joined));
+        member.is_headless = false;
+        member.detail = None;
+        assert!(!pending(member, joined));
+        member.detail = Some("startup queued".into());
+    }
 
     assert!(
         swarms_by_id

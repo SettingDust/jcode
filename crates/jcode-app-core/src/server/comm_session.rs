@@ -287,33 +287,43 @@ async fn register_visible_spawned_member(
 
     {
         let mut members = swarm_members.write().await;
-        members.insert(
-            session_id.to_string(),
-            SwarmMember {
-                session_id: session_id.to_string(),
-                event_tx,
-                event_txs: HashMap::new(),
-                working_dir: working_dir.map(PathBuf::from),
-                swarm_id: Some(swarm_id.to_string()),
-                swarm_enabled: true,
-                status,
-                detail,
-                task_label: None,
-                friendly_name: Some(friendly_name),
-                report_back_to_session_id: report_back_to_session_id.map(str::to_string),
-                latest_completion_report: None,
-                role: "agent".to_string(),
-                joined_at: now,
-                last_status_change: now,
-                is_headless: false,
-                output_tail: None,
-                todo_progress: None,
-                todo_items: Vec::new(),
-                runtime: crate::protocol::SwarmMemberRuntime::default(),
-            },
-        );
+        // A fast child can subscribe before the launcher returns. Keep its
+        // connection and live state instead of replacing them with a placeholder.
+        if let Some(member) = members
+            .get_mut(session_id)
+            .filter(|m| !m.event_txs.is_empty())
+        {
+            if member.report_back_to_session_id.is_none() {
+                member.report_back_to_session_id = report_back_to_session_id.map(str::to_string);
+            }
+        } else {
+            members.insert(
+                session_id.to_string(),
+                SwarmMember {
+                    session_id: session_id.to_string(),
+                    event_tx,
+                    event_txs: HashMap::new(),
+                    working_dir: working_dir.map(PathBuf::from),
+                    swarm_id: Some(swarm_id.to_string()),
+                    swarm_enabled: true,
+                    status,
+                    detail,
+                    task_label: None,
+                    friendly_name: Some(friendly_name),
+                    report_back_to_session_id: report_back_to_session_id.map(str::to_string),
+                    latest_completion_report: None,
+                    role: "agent".to_string(),
+                    joined_at: now,
+                    last_status_change: now,
+                    is_headless: false,
+                    output_tail: None,
+                    todo_progress: None,
+                    todo_items: Vec::new(),
+                    runtime: crate::protocol::SwarmMemberRuntime::default(),
+                },
+            );
+        }
     }
-
     {
         let mut swarms = swarms_by_id.write().await;
         swarms
@@ -334,6 +344,52 @@ async fn register_visible_spawned_member(
     )
     .await;
     broadcast_swarm_status(swarm_id, swarm_members, swarms_by_id).await;
+
+    // A visible Herdr child can exit before it subscribes, so no disconnect
+    // callback will ever retire this startup placeholder.
+    if let Some((_, host)) = crate::terminal_launch::worker_viewer(session_id) {
+        let session = session_id.to_owned();
+        let members = Arc::clone(swarm_members);
+        let groups = Arc::clone(swarms_by_id);
+        let history = Arc::clone(event_history);
+        let counter = Arc::clone(event_counter);
+        let events = swarm_event_tx.clone();
+        tokio::spawn(async move {
+            let mut delay = 2;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                if !members
+                    .read()
+                    .await
+                    .get(&session)
+                    .is_some_and(|m| super::swarm::awaiting_visible_start(m, now))
+                {
+                    return;
+                }
+                let check = host.clone();
+                if tokio::task::spawn_blocking(move || check.host_exited())
+                    .await
+                    .unwrap_or(false)
+                {
+                    super::swarm::apply_member_status(
+                        &session,
+                        super::swarm::MemberUpdate::StartupExited(now),
+                        Some("Worker terminal exited before startup completed".into()),
+                        None,
+                        None,
+                        &members,
+                        &groups,
+                        Some(&history),
+                        Some(&counter),
+                        Some(&events),
+                    )
+                    .await;
+                    return;
+                }
+                delay = (delay * 2).min(30);
+            }
+        });
+    }
 }
 
 /// Resolve the reasoning effort for a spawned swarm worker (#1165).
