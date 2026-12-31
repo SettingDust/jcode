@@ -478,23 +478,153 @@ impl PromotedCommandProgress {
 async fn collect_output_reporting_progress<R>(
     reader: Option<R>,
     progress: std::sync::Arc<PromotedCommandProgress>,
-) -> String
+    allow_spill: bool,
+) -> std::io::Result<terminal::Capture>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut buf = String::new();
-    let Some(reader) = reader else {
-        return buf;
+    use tokio::io::AsyncReadExt;
+    let mut capture = terminal::Capture::new(allow_spill);
+    let Some(mut reader) = reader else {
+        return Ok(capture);
     };
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if let Ok(Some(update)) = parse_progress_line(&line) {
-            progress.record(update).await;
+    let mut buf = vec![0; 16384];
+    let mut line = Vec::new();
+    let mut skip = false;
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
         }
-        buf.push_str(&line);
-        buf.push('\n');
+        capture.push(&buf[..n]).await;
+        for piece in buf[..n].split_inclusive(|&b| b == b'\n') {
+            if line.len() + piece.len() > MAX_OUTPUT_LEN {
+                skip = true;
+            }
+            if !skip {
+                line.extend_from_slice(piece);
+            }
+            if piece.last() == Some(&b'\n') {
+                if !skip
+                    && let Ok(Some(update)) =
+                        parse_progress_line(String::from_utf8_lossy(&line).trim_end())
+                {
+                    progress.record(update).await;
+                }
+                line.clear();
+                skip = false;
+            }
+        }
     }
-    buf
+    if !skip
+        && !line.is_empty()
+        && let Ok(Some(update)) = parse_progress_line(&String::from_utf8_lossy(&line))
+    {
+        progress.record(update).await;
+    }
+    Ok(capture)
+}
+
+async fn pipe_receipt(
+    stdout: terminal::Capture,
+    stderr: terminal::Capture,
+    code: Option<i32>,
+    shared: bool,
+) -> Result<ToolOutput> {
+    let (out, out_path, out_error) = stdout.into_parts().await;
+    let (err, err_path, err_error) = stderr.into_parts().await;
+    let separator = !out.is_empty() && !err.is_empty() && !out.ends_with(b"\n");
+    let combined_large = if out_path.is_some() || err_path.is_some() {
+        let mut size = usize::from(separator);
+        for (p, bytes) in [(&out_path, &out), (&err_path, &err)] {
+            size += match p {
+                Some(p) => tokio::fs::metadata(p).await?.len() as usize,
+                None => bytes.len(),
+            };
+        }
+        size > output_spill::MAX_FILE
+    } else {
+        false
+    };
+    if let Some(reason) = out_error
+        .or(err_error)
+        .or_else(|| combined_large.then(|| "combined output exceeds 100 MiB".to_string()))
+    {
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if separator {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(&err));
+        let mut result = command_receipt(text, code, false).await;
+        result
+            .output
+            .push_str(&format!("\nPartial capture: {reason}"));
+        for path in [out_path, err_path].into_iter().flatten() {
+            result
+                .output
+                .push_str(&format!("\nRetained stream: {}", path.display()));
+        }
+        if let Some(meta) = result.metadata.as_mut() {
+            meta["capture_truncated"] = json!(true);
+        }
+        return Ok(result);
+    }
+    if out_path.is_none() && err_path.is_none() {
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if separator {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(&err));
+        return Ok(command_receipt(text, code, !shared).await);
+    }
+    let path = match (out_path, err_path) {
+        (Some(path), None) if err.is_empty() => path,
+        (None, Some(path)) if out.is_empty() => path,
+        (a, b) => {
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                use std::io::{Read, Write};
+                let (path, mut file) = output_spill::create_log()?;
+                let mut write_stream =
+                    |p: &Option<std::path::PathBuf>, data: &[u8], newline: bool| -> Result<()> {
+                        if newline {
+                            file.write_all(b"\n")?;
+                        }
+                        if let Some(p) = p {
+                            std::io::copy(
+                                &mut std::fs::File::open(p)?.take(output_spill::MAX_FILE as u64),
+                                &mut file,
+                            )?;
+                        } else {
+                            file.write_all(data)?;
+                        }
+                        Ok(())
+                    };
+                write_stream(&a, &out, false)?;
+                write_stream(&b, &err, separator)?;
+                file.flush()?;
+                for p in [a, b].into_iter().flatten() {
+                    let _ = std::fs::remove_file(p);
+                }
+                Ok(path)
+            })
+            .await??
+        }
+    };
+    file_receipt(path, code).await
+}
+
+async fn file_receipt(path: std::path::PathBuf, code: Option<i32>) -> Result<ToolOutput> {
+    let sample = output_spill::LogSample::read(path.clone())
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "Command exited {code:?}, cannot read retained output {}: {e}",
+                path.display()
+            )
+        })?;
+    let mut meta = json!({"exit_code":code});
+    let text = sample.preview(path, &mut meta, output_spill::Preview::Direct, None);
+    Ok(finish_receipt(text, code, meta))
 }
 
 /// Tail a detached background task's output file and translate progress lines
@@ -813,7 +943,7 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
 // must never disclose or write local spill files.
 async fn command_receipt(output: String, code: Option<i32>, local: bool) -> ToolOutput {
     let mut meta = json!({"exit_code":code});
-    let mut text = if local {
+    let text = if local {
         output_spill::preview(output, &mut meta, None, output_spill::Preview::Direct).await
     } else if output.len() > MAX_OUTPUT_LEN {
         meta["truncated"] = json!(true);
@@ -824,6 +954,9 @@ async fn command_receipt(output: String, code: Option<i32>, local: bool) -> Tool
     } else {
         output
     };
+    finish_receipt(text, code, meta)
+}
+fn finish_receipt(mut text: String, code: Option<i32>, meta: Value) -> ToolOutput {
     if text.trim().is_empty() {
         text.clear();
     }
@@ -1119,16 +1252,13 @@ impl BashTool {
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
 
-        let finish = move |mut stdout: String, stderr: String, code| async move {
-            if !stdout.is_empty() && !stderr.is_empty() {
-                stdout.push('\n');
-            }
-            stdout.push_str(&stderr);
-            command_receipt(stdout, code, !shared)
-                .await
-                .with_title(title_for_work)
+        let finish = move |stdout, stderr, code| async move {
+            Ok::<_, anyhow::Error>(
+                pipe_receipt(stdout, stderr, code, shared)
+                    .await?
+                    .with_title(title_for_work),
+            )
         };
-
         if shared {
             // No detached JoinHandle or local background promotion. Cancel,
             // disconnect and timeout all drop this work. Drain before wait so
@@ -1138,13 +1268,13 @@ impl BashTool {
                 #[cfg(unix)]
                 let mut group = ProcessGroupKillGuard::new(child.id());
                 let (stdout, stderr) = tokio::join!(
-                    collect_output_reporting_progress(stdout_handle, stdout_progress),
-                    collect_output_reporting_progress(stderr_handle, stderr_progress),
+                    collect_output_reporting_progress(stdout_handle, stdout_progress, false),
+                    collect_output_reporting_progress(stderr_handle, stderr_progress, false),
                 );
                 let status = child.wait().await;
                 #[cfg(unix)]
                 group.disarm();
-                Ok(finish(stdout, stderr, status?.code()).await)
+                finish(stdout?, stderr?, status?.code()).await
             };
             return tokio::time::timeout(timeout_duration, work)
                 .await
@@ -1159,11 +1289,13 @@ impl BashTool {
                 let stdout_task = tokio::spawn(collect_output_reporting_progress(
                     stdout_handle,
                     stdout_progress,
+                    true,
                 ));
 
                 let stderr_task = tokio::spawn(collect_output_reporting_progress(
                     stderr_handle,
                     stderr_progress,
+                    true,
                 ));
 
                 // Commands are always non-interactive: stdin is /dev/null, so
@@ -1172,10 +1304,10 @@ impl BashTool {
 
                 let status = child.wait().await?;
 
-                let stdout = stdout_task.await.unwrap_or_default();
-                let stderr = stderr_task.await.unwrap_or_default();
+                let stdout = stdout_task.await??;
+                let stderr = stderr_task.await??;
 
-                Ok(finish(stdout, stderr, status.code()).await)
+                finish(stdout, stderr, status.code()).await
             });
 
         // Prefer an available exit over any concurrent handoff. Once promoted,
@@ -1278,52 +1410,36 @@ impl BashTool {
             Reload,
             Agent(String),
         }
-        let promotion = loop {
-            if let Some(status) = child.try_wait()? {
-                let output = tokio::fs::read_to_string(&info.output_file)
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "Command exited {:?}, cannot read retained output {}: {e}",
-                            status.code(),
-                            info.output_file.display()
-                        )
-                    })?;
-                let mut receipt = command_receipt(output, status.code(), true)
-                    .await
-                    .with_title(params.title());
-                if let Some(meta) = receipt
-                    .metadata
-                    .as_mut()
-                    .filter(|m| m["output_file_error"].is_string())
-                {
-                    meta["output_file"] = json!(info.output_file);
-                    receipt.output.push_str(&format!(
-                        "\nOriginal task log retained: {}",
-                        info.output_file.display()
-                    ));
-                } else {
-                    let _ = tokio::fs::remove_file(&info.output_file).await;
+        let promotion =
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    let receipt = file_receipt(info.output_file.clone(), status.code())
+                        .await?
+                        .with_title(params.title());
+                    if receipt.metadata.as_ref().is_some_and(|m| {
+                        m["output_file"].is_null() && m["output_file_error"].is_null()
+                    }) {
+                        let _ = tokio::fs::remove_file(&info.output_file).await;
+                    }
+                    let _ = tokio::fs::remove_file(&info.status_file).await;
+                    return Ok(receipt);
                 }
-                let _ = tokio::fs::remove_file(&info.status_file).await;
-                return Ok(receipt);
-            }
 
-            if started.elapsed() >= timeout_duration {
-                break Promotion::Timeout;
-            }
-            if ctx
-                .graceful_shutdown_signal
-                .as_ref()
-                .is_some_and(|s| s.is_set())
-            {
-                break Promotion::Reload;
-            }
-            tokio::select! {
-                reason = &mut handoff => break Promotion::Agent(reason),
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-            }
-        };
+                if started.elapsed() >= timeout_duration {
+                    break Promotion::Timeout;
+                }
+                if ctx
+                    .graceful_shutdown_signal
+                    .as_ref()
+                    .is_some_and(|s| s.is_set())
+                {
+                    break Promotion::Reload;
+                }
+                tokio::select! {
+                    reason = &mut handoff => break Promotion::Agent(reason),
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            };
         let elapsed = started.elapsed();
         manager
             .register_detached_task(

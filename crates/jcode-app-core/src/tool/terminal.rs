@@ -9,6 +9,31 @@ use std::time::Duration;
 
 pub(super) struct Terminal;
 
+async fn running_preview(shell: &background::terminal::Shell, meta: &mut Value) -> Result<String> {
+    use super::output_spill::{self, LogSample, Preview};
+    let screen = shell.read().await?;
+    if (screen.is_empty() || screen.starts_with("[earlier output truncated]"))
+        && let Some(mut input) = shell.capture_snapshot().await?
+    {
+        let (path, file) = tokio::task::spawn_blocking(output_spill::create_log).await??;
+        let mut file = tokio::fs::File::from_std(file);
+        let copied = tokio::io::copy(&mut input, &mut file).await;
+        drop(file);
+        if copied.is_ok()
+            && input.limit() == 0
+            && let Ok(log) = LogSample::read(path.clone()).await
+        {
+            let result = log.preview(path.clone(), meta, Preview::Running, None);
+            if meta["output_file"].is_null() {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            return Ok(result);
+        }
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Ok(output_spill::preview(screen, meta, None, Preview::Running).await)
+}
+
 pub(super) fn available(sid: &str) -> bool {
     crate::config::config().terminal.pty.enabled
         && !super::remote_exec::has_remote_worker(sid)
@@ -223,25 +248,27 @@ impl Tool for Terminal {
                 } else {
                     ("failed", ExecutionStatus::Failed)
                 };
-                let text = if running && ms > 0 {
-                    shell.read().await.unwrap_or_default()
-                } else if running {
-                    String::new()
-                } else {
-                    manager
-                        .output(id)
-                        .await
-                        .unwrap_or_else(|| "[terminal output unavailable]".into())
-                };
                 let mut metadata = json!({"state":state,"terminal_id":shell.address,"task_id":id,"exit_code":task.exit_code,"error":task.error,"background":running});
-
-                let preview = super::output_spill::preview(
-                    text,
-                    &mut metadata,
-                    (!running).then(|| manager.output_path_for(id)),
-                    super::output_spill::Preview::for_task(running, false),
-                )
-                .await;
+                let preview = if running {
+                    if ms > 0 {
+                        running_preview(&shell, &mut metadata)
+                            .await
+                            .unwrap_or_else(|_| "[terminal output unavailable]".into())
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    let path = manager.output_path_for(id);
+                    match super::output_spill::LogSample::read(path.clone()).await {
+                        Ok(log) => log.preview(
+                            path,
+                            &mut metadata,
+                            super::output_spill::Preview::Direct,
+                            None,
+                        ),
+                        Err(_) => "[terminal output unavailable]".into(),
+                    }
+                };
                 Ok(ToolOutput::new(format!("{metadata}\n{preview}"))
                     .with_metadata(metadata)
                     .with_execution_status(outcome))
@@ -264,15 +291,8 @@ impl Tool for Terminal {
                 if action == "read" {
                     ensure!(!id.is_empty(), "read requires task_id");
                     if let Ok(shell) = manager.terminal_for(sid, &id).await {
-                        let text = shell.read().await?;
                         let mut metadata = json!({"task_id": id,"running":true});
-                        let preview = super::output_spill::preview(
-                            text,
-                            &mut metadata,
-                            None,
-                            super::output_spill::Preview::Running,
-                        )
-                        .await;
+                        let preview = running_preview(&shell, &mut metadata).await?;
                         return Ok(ToolOutput::new(format!("Running {id}\n{}", preview))
                             .with_metadata(metadata)
                             .with_execution_status(ExecutionStatus::Unconfirmed));
@@ -380,21 +400,17 @@ mod tests {
         )
         .await?;
         assert!(wait.output.contains(path) && wait.output.contains("spill-row-2500"));
-        // Core can evict rows even when --lines requests a larger history.
-        let large = invoke(json!({"action":"run","command":"1..5000 | ForEach-Object { 'large-row-' + $_ }","wait_ms":30000})).await?;
+        // Exceed both Core and ConPTY history and verify every line on disk.
+        let large = invoke(json!({"action":"run","command":"1..15000 | ForEach-Object { 'large-row-' + $_ }","wait_ms":60000})).await?;
         let meta = large.metadata.context("missing large output receipt")?;
-        let log =
-            std::fs::read_to_string(meta["output_file"].as_str().context("missing large log")?)?;
-        if meta["capture_truncated"] == true {
-            assert!(
-                log.starts_with("[earlier output truncated]")
-                    && large.output.contains("Partial capture")
-            );
-        } else {
-            assert_eq!(log.lines().count(), 5000);
-            assert_eq!(log.lines().nth(2499), Some("large-row-2500"));
-        }
-        assert!(log.trim_end().ends_with("large-row-5000"));
+        let path = meta["output_file"].as_str().context("missing large log")?;
+        let log = std::fs::read_to_string(path)?;
+        assert_ne!(meta["capture_truncated"], true);
+        assert!(
+            log.lines()
+                .eq((1..=15000).map(|i| format!("large-row-{i}")))
+        );
+        assert!(large.output.contains("large-row-1\n") && large.output.contains("large-row-15000"));
         let next =
             invoke(json!({"action":"run","command":"cmd /c exit 7","wait_ms":10000})).await?;
         assert_eq!(

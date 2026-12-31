@@ -182,6 +182,19 @@ impl Shell {
         ensure!(!self.private()?, "Output withheld after manual input");
         self.view().await
     }
+    /// A snapshot uses only flushed bytes and never exposes the live file path.
+    pub async fn capture_snapshot(&self) -> Result<Option<tokio::io::Take<fs::File>>> {
+        let _guard = self.writer()?;
+        ensure!(!self.private()?, "Output withheld after manual input");
+        let path = root()?.join(format!("{}.capture", self.task));
+        if !fs::symlink_metadata(&path).await.is_ok_and(|m| m.is_file()) {
+            return Ok(None);
+        }
+        let file = fs::File::open(path).await?;
+        let size = file.metadata().await?.len();
+        use tokio::io::AsyncReadExt;
+        Ok((size > 0 && size <= 100 * 1024 * 1024).then(|| file.take(size)))
+    }
     fn private(&self) -> Result<bool> {
         Ok(root()?
             .join(format!("{}.private", self.task))
@@ -485,11 +498,20 @@ impl BackgroundTaskManager {
         let code = std::fs::read_to_string(receipt)
             .ok()
             .and_then(|s| s.lines().next()?.parse::<i32>().ok());
+        let capture = dir.join(format!("{id}.capture"));
+        let marker = dir.join(format!("{id}.captured"));
+        let file = self.output_path_for(id);
+        let private = shell.private()?;
+        let captured = code.is_some()
+            && !private
+            && marker.try_exists()?
+            && std::fs::symlink_metadata(&capture)
+                .is_ok_and(|m| m.is_file() && m.len() <= 100 * 1024 * 1024);
         let mut text = None;
         // The receipt can precede Core's final screen update. A lost screen
         // must not erase the exit code or expose a replacement terminal.
         for _ in 0..4 {
-            if !ours {
+            if !ours || private || captured {
                 break;
             }
             let Ok(screen) = read_screen(&shell.address).await else {
@@ -505,13 +527,27 @@ impl BackgroundTaskManager {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let output = if shell.private()? {
-            "[output withheld after manual input]".into()
+        // Keep the staging log until status publication succeeds so retrying a
+        // refresh after a failed status write cannot replace it with a screen tail.
+        let output = if private || shell.private()? {
+            let withheld = "[output withheld after manual input]";
+            fs::write(&file, withheld).await?;
+            withheld.to_owned()
+        } else if captured {
+            use tokio::io::AsyncReadExt;
+            fs::copy(&capture, &file).await?;
+            let mut prefix = Vec::new();
+            fs::File::open(&file)
+                .await?
+                .take(64 * 1024)
+                .read_to_end(&mut prefix)
+                .await?;
+            String::from_utf8_lossy(&prefix).into_owned()
         } else {
-            text.unwrap_or_else(|| "[terminal output unavailable]".into())
+            let output = text.unwrap_or_else(|| "[terminal output unavailable]".into());
+            fs::write(&file, &output).await?;
+            output
         };
-        let file = self.output_path_for(id);
-        fs::write(&file, &output).await?;
         state.exit_code = code;
         state.status = if code == Some(0) {
             BackgroundTaskStatus::Completed
@@ -532,6 +568,8 @@ impl BackgroundTaskManager {
         let event = terminal_event_record(state.status.clone(), code, state.error.as_deref());
         push_task_event(&mut state, event);
         Self::replace_status_file(path, &state).await?;
+        let _ = fs::remove_file(marker).await;
+        let _ = fs::remove_file(capture).await;
         state.publish_completion(file, state.completion_preview(output));
         if dir.join(format!("{id}.retire")).exists()
             && let Err(e) = shell.retire_if_idle().await
@@ -624,8 +662,7 @@ mod tests {
         let manager = || BackgroundTaskManager::with_output_dir(dir.path().to_owned());
         let m = manager();
         let sid = Uuid::new_v4().to_string();
-        let cmd =
-            "$x=41; mkdir sub | Out-Null; cd sub; Start-Sleep -Milliseconds 700; cmd /c exit 101; exit $LASTEXITCODE";
+        let cmd = "$x=41; mkdir sub | Out-Null; cd sub; Start-Sleep -Milliseconds 700; cmd /c exit 101; exit $LASTEXITCODE";
         let (first, created) = m
             .start_terminal(&sid, "a", dir.path(), cmd, "test".into(), |_| Ok(()))
             .await?;
