@@ -141,12 +141,11 @@ impl Agent {
             };
         }
 
-        // The active skill prompt is announced once in the transcript when the
-        // skill is activated (see `announce_active_skill`). Keeping it out of
-        // the system prompt means switching skills never invalidates the cache.
-        let skill_prompt: Option<String> = None;
+        // Compaction may discard the activation message. Keep the refreshed
+        // body outside the static prefix until the next skill change.
+        let skill_prompt = &self.compacted_skill_prompt;
 
-        // Frozen per session so skill installs never rewrite the cached
+        // Frozen between compactions so skill installs never rewrite the cached
         // system prefix. Later installs are announced in the transcript.
         let available_skills = &self.prompt_skills_snapshot;
 

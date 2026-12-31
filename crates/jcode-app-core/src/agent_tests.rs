@@ -1147,9 +1147,13 @@ async fn run_turn_streaming_mpsc_emits_account_only_change_without_email() {
 
 #[tokio::test]
 async fn messages_for_provider_replays_persisted_native_compaction_in_auto_mode() {
+    let project = tempfile::tempdir().unwrap();
+    let rules = project.path().join("AGENTS.md");
+    std::fs::write(&rules, "native-rule-before").unwrap();
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;
-    let mut agent = Agent::new(provider, registry);
+    let mut agent =
+        Agent::new_with_initial_working_dir(provider, registry, project.path().to_str());
 
     agent.add_message(
         Role::User,
@@ -1166,9 +1170,21 @@ async fn messages_for_provider_replays_persisted_native_compaction_in_auto_mode(
         }],
     );
 
+    let custom = "custom native system prompt";
+    agent.set_system_prompt(custom);
+    let prefix = agent.build_system_prompt_split(None).static_part;
+    std::fs::write(&rules, "native-rule-after").unwrap();
+    let snapshot = agent.agents_md_snapshot.0.as_deref().unwrap();
+    assert!(snapshot.contains("native-rule-before"));
+    assert!(!snapshot.contains("native-rule-after"));
     agent
         .apply_openai_native_compaction("enc_auto".to_string(), 1)
         .expect("persist native compaction");
+    let snapshot = agent.agents_md_snapshot.0.as_deref().unwrap();
+    assert!(snapshot.contains("native-rule-after"));
+    assert!(!snapshot.contains("native-rule-before"));
+    assert_eq!(agent.session.system_prompt.as_deref(), Some(custom));
+    assert_eq!(agent.build_system_prompt_split(None).static_part, prefix);
 
     let compaction = agent.registry.compaction();
     let guard = compaction.read().await;
@@ -1284,9 +1300,42 @@ async fn critical_request_releases_compaction_lock_until_timeout() {
 
 #[tokio::test]
 async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+            crate::config::Config::invalidate_cache();
+        }
+    }
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let project = home.path().join("workspace");
+    let local = project.join(".jcode/skills/local-rule");
+    let global = home.path().join("external/.agents/skills/global-rule");
+    let write_rules = |version: &str| {
+        for (dir, name) in [(&local, "local-rule"), (&global, "global-rule")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {name}-{version}\n---\n\nbody-{name}-{version}\n")).unwrap();
+        }
+        std::fs::write(project.join("AGENTS.md"), format!("project-{version}")).unwrap();
+        std::fs::write(
+            home.path().join("external/AGENTS.md"),
+            format!("personal-{version}"),
+        )
+        .unwrap();
+    };
+    write_rules("before");
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoProvider::<16384>);
     let registry = Registry::new(provider.clone()).await;
-    let mut agent = Agent::new(provider, registry);
+    let mut agent = Agent::new_with_initial_working_dir(provider, registry, project.to_str());
+    let prefix = agent.build_system_prompt_split(None).static_part;
+    assert!(prefix.contains("project-before"));
 
     for i in 0..30 {
         agent.add_message(
@@ -1301,6 +1350,17 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     agent.provider_session_id = Some("stale-provider-session".to_string());
     agent.session.provider_session_id = Some("stale-provider-session".to_string());
 
+    assert!(agent.set_remote_active_skill(Some("local-rule".into())));
+    let user_text = "<system-reminder>\n# Active Skill\n\nuser quotation";
+    agent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: user_text.into(),
+            cache_control: None,
+        }],
+    );
+    write_rules("after");
+    assert_eq!(agent.build_system_prompt_split(None).static_part, prefix);
     let provider_messages = agent.provider_messages();
     let (message, success) = agent.request_manual_compaction();
     assert!(success, "manual compaction should start: {message}");
@@ -1319,6 +1379,40 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     }
 
     let event = event.expect("manual compaction event should be applied");
+    let prompt = agent.build_system_prompt_split(None);
+    let contains = |messages: &[Message], needle: &str| {
+        messages.iter().any(|m| {
+            m.content.iter().any(
+                |block| matches!(block, ContentBlock::Text { text, .. } if text.contains(needle)),
+            )
+        })
+    };
+    assert!(contains(&provider_messages, "body-local-rule-before"));
+    assert!(contains(&compacted_messages, user_text));
+    assert!(!contains(&compacted_messages, "body-local-rule-before"));
+    let shared = agent.registry.skills();
+    assert!(shared.read().await.get("local-rule").is_none());
+    for label in ["personal", "project", "local-rule", "global-rule"] {
+        assert!(
+            prompt.static_part.contains(&format!("{label}-after")),
+            "{label}"
+        );
+        assert!(!prompt.static_part.contains(&format!("{label}-before")));
+    }
+    assert!(prompt.dynamic_part.contains("body-local-rule-after"));
+    assert!(!prompt.dynamic_part.contains("body-global-rule-after"));
+    assert_eq!(agent.provider_messages().len(), provider_messages.len());
+    assert!(agent.set_remote_active_skill(None));
+    assert!(
+        !agent
+            .build_system_prompt_split(None)
+            .dynamic_part
+            .contains("body-local-rule")
+    );
+    assert!(agent.set_remote_active_skill(Some("global-rule".into())));
+    let (next, _) = agent.messages_for_provider().await;
+    assert!(contains(&next, "body-global-rule-after"));
+    assert!(!contains(&next, "body-local-rule-before"));
     assert_eq!(event.trigger, "manual");
     assert!(agent.session.compaction.is_some());
     assert!(agent.provider_session_id.is_none());
