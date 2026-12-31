@@ -16,13 +16,67 @@ pub(super) fn available(sid: &str) -> bool {
         && !super::remote_exec::sandbox::selected(sid)
 }
 
+// Capture Worker tracking before dispatch, so a late pane can still be retired.
+fn open_viewer(
+    sid: &str,
+    shell: background::terminal::Shell,
+    cwd: std::path::PathBuf,
+    env: Vec<(String, String)>,
+    layout: PtyLayout,
+) -> tokio::task::JoinHandle<Result<&'static str>> {
+    let tracked = crate::terminal_launch::worker_viewer(sid);
+    let session = sid.to_owned();
+    tokio::task::spawn_blocking(move || {
+        // Serialize launches separately from the viewer's lifetime lock. A reply
+        // from Herdr can arrive before the child has initialized its console.
+        let _opening = shell.begin_viewer_open()?;
+        if shell.viewer_attached()? {
+            return Ok("Terminal viewer already open");
+        }
+        ensure!(
+            background::terminal::Shell::latest(&shell.task)?.task == shell.task,
+            "Terminal task changed"
+        );
+        let (owner, worker) = match tracked {
+            Some((owner, worker)) => (owner, Some(worker)),
+            None => {
+                let parent = crate::session::Session::load_startup_stub(&session)
+                    .ok()
+                    .and_then(|s| s.parent_id);
+                let worker = parent
+                    .as_ref()
+                    .map(|_| crate::terminal_launch::track_worker_pane(&session));
+                (parent.unwrap_or(session), worker)
+            }
+        };
+        crate::terminal_launch::open_herdr_terminal(
+            &env,
+            &owner,
+            &cwd,
+            &shell.address,
+            &shell.task,
+            layout == PtyLayout::Separate,
+            worker,
+        )?;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(50));
+            if shell.viewer_attached()? {
+                return Ok("Terminal viewer opened");
+            }
+        }
+        anyhow::bail!(
+            "Viewer launch unconfirmed. Check Herdr before retrying; do not rerun the command"
+        )
+    })
+}
+
 #[async_trait]
 impl Tool for Terminal {
     fn name(&self) -> &str {
         "terminal"
     }
     fn description(&self) -> &str {
-        "Persistent PowerShell 7 PTY. run preserves cwd and variables. One command at a time per session. Use input to submit a line to an interactive task. read, wait, list and cancel use background task IDs. Cancelling ends the shell."
+        "Persistent PowerShell 7 PTY. run preserves cwd and variables. One command at a time per session. Use input to submit a line to an interactive task. read, wait, list and cancel use background task IDs. Use view with task_id on request to reopen a running Herdr viewer without rerunning its command. Cancelling ends the shell."
     }
     fn parameters_schema(&self) -> Value {
         let mut schema = BgTool::new().parameters_schema();
@@ -43,7 +97,7 @@ impl Tool for Terminal {
         });
         props.insert(
             "action".into(),
-            json!({"type":"string","enum":["run","input","read","wait","list","cancel"]}),
+            json!({"type":"string","enum":["run","view","input","read","wait","list","cancel"]}),
         );
         props.insert(
             "command".into(),
@@ -90,6 +144,24 @@ impl Tool for Terminal {
             }
         }
         match action.as_str() {
+            "view" => {
+                ensure!(!id.is_empty(), "view requires task_id");
+                let shell = manager.terminal_for(sid, &id).await?;
+                let env = crate::hooks::client_terminal_env();
+                ensure!(
+                    cfg.terminal.pty.layout != PtyLayout::Hidden
+                        && !shell.address.starts_with("local-")
+                        && !env.is_empty(),
+                    "No visible Herdr terminal for this task"
+                );
+                ensure!(
+                    shell.live().await? && shell.receipt_code()?.is_none(),
+                    "Task ended"
+                );
+                let cwd = ctx.working_dir.clone().unwrap_or(std::env::current_dir()?);
+                let result = open_viewer(sid, shell, cwd, env, cfg.terminal.pty.layout).await??;
+                Ok(ToolOutput::new(result.to_owned()))
+            }
             "run" => {
                 let command = input["command"]
                     .as_str()
@@ -106,49 +178,28 @@ impl Tool for Terminal {
                     },
                 };
                 let cwd = ctx.working_dir.clone().unwrap_or(std::env::current_dir()?);
-                let (shell, created) = manager
+                let (shell, _) = manager
                     .start_terminal(sid, &ctx.tool_call_id, &cwd, command, title, |actual| {
                         super::bash::check_terminal(&input, &ctx, actual)
                     })
                     .await?;
-                let layout = cfg.terminal.pty.layout;
-                let env = crate::hooks::client_terminal_env();
-                if created
-                    && !shell.address.starts_with("local-")
-                    && layout != PtyLayout::Hidden
-                    && !env.is_empty()
+                if !shell.address.starts_with("local-")
+                    && cfg.terminal.pty.layout != PtyLayout::Hidden
                 {
-                    let session = sid.clone();
-                    let address = shell.address.clone();
-                    let task = shell.task.clone();
-                    let tracked = crate::terminal_launch::worker_viewer(&session);
-                    tokio::task::spawn_blocking(move || {
-                        let (owner, worker) = match tracked {
-                            Some((owner, worker)) => (owner, Some(worker)),
-                            None => {
-                                let parent = crate::session::Session::load_startup_stub(&session)
-                                    .ok()
-                                    .and_then(|s| s.parent_id);
-                                let worker = parent
-                                    .as_ref()
-                                    .map(|_| crate::terminal_launch::track_worker_pane(&session));
-                                (parent.unwrap_or(session), worker)
+                    let env = crate::hooks::client_terminal_env();
+                    if !env.is_empty() {
+                        let viewer =
+                            open_viewer(sid, shell.clone(), cwd, env, cfg.terminal.pty.layout);
+                        tokio::spawn(async move {
+                            if let Err(e) =
+                                viewer.await.map_err(anyhow::Error::from).and_then(|r| r)
+                            {
+                                crate::logging::warn(&format!(
+                                    "Could not display Herdr terminal: {e}"
+                                ));
                             }
-                        };
-                        if let Err(e) = crate::terminal_launch::open_herdr_terminal(
-                            &env,
-                            &owner,
-                            &cwd,
-                            &address,
-                            &task,
-                            layout == PtyLayout::Separate,
-                            worker,
-                        ) {
-                            crate::logging::warn(&format!(
-                                "Could not display Herdr terminal {address}: {e}"
-                            ));
-                        }
-                    });
+                        });
+                    }
                 }
                 let id = &shell.task;
                 let mut task = manager

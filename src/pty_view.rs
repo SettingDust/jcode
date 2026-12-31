@@ -39,12 +39,53 @@ fn fit(s: &str, width: usize) -> String {
         .collect()
 }
 
-fn header(address: &str, status: Status, manual: bool, width: usize) -> String {
+#[derive(Default)]
+struct Draft {
+    line: String,
+    needs_check: bool,
+}
+
+impl Draft {
+    fn edit(&mut self, key: KeyCode) -> bool {
+        if self.needs_check {
+            if key == KeyCode::F(7) {
+                self.needs_check = false;
+            }
+            return false;
+        }
+        match key {
+            KeyCode::Char(c) => self.line.push(c),
+            KeyCode::Backspace => {
+                self.line.pop();
+            }
+            KeyCode::Enter => return true,
+            _ => (),
+        }
+        false
+    }
+
+    fn submitted(&mut self, result: Result<()>) {
+        // Transport errors may contain the submitted command.
+        self.needs_check = result.is_err();
+        if !self.needs_check {
+            self.line.clear();
+        }
+    }
+
+    fn mask(&self, width: usize) -> String {
+        "*".repeat(self.line.chars().take(width).count())
+    }
+}
+
+fn header(address: &str, status: Status, draft: Option<&Draft>, width: usize) -> String {
     let label = match status {
         Status::Exited(0) => "已完成 · 0  Esc 关闭".to_owned(),
         Status::Exited(code) => format!("失败 {code} Esc关闭"),
         Status::Unknown => "结果未知  Esc 关闭".to_owned(),
-        Status::Running if manual => "手动 Enter发送 Esc交还".to_owned(),
+        Status::Running if draft.is_some_and(|d| d.needs_check) => {
+            "结果未知 F7已核对 Esc交还".to_owned()
+        }
+        Status::Running if draft.is_some() => "手动 Enter发送 Esc交还".to_owned(),
         Status::Running if width >= 40 => "运行中  F6 或输入接管  Esc 关闭".to_owned(),
         Status::Running => "运行中 F6接管 Esc关闭".to_owned(),
     };
@@ -57,12 +98,13 @@ fn header(address: &str, status: Status, manual: bool, width: usize) -> String {
 
 pub async fn view(task: &str) -> Result<()> {
     let mut shell = Shell::latest(task)?;
+    let _viewer = shell.claim_viewer()?;
     terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = stdout();
     execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
-    let mut manual: Option<Manual> = None;
-    let mut line = String::new();
+    // Releasing the lease also discards its draft and retry state.
+    let mut manual: Option<(Manual, Draft)> = None;
     let mut notice = String::new();
     let mut previous = String::new();
     let mut text = String::new();
@@ -73,7 +115,6 @@ pub async fn view(task: &str) -> Result<()> {
             let latest = Shell::latest(task)?;
             if latest.task != shell.task {
                 manual = None;
-                line.clear();
                 text.clear();
                 notice.clear();
                 status = Status::Running;
@@ -102,12 +143,12 @@ pub async fn view(task: &str) -> Result<()> {
         }
         if status != Status::Running {
             manual = None;
-            line.clear();
             notice.clear();
         }
         let (cols, rows) = terminal::size()?;
         let width = cols.saturating_sub(1) as usize;
-        let mut frame = header(&shell.address, status, manual.is_some(), width);
+        let draft = manual.as_ref().map(|(_, draft)| draft);
+        let mut frame = header(&shell.address, status, draft, width);
         let count = rows.saturating_sub(3) as usize;
         for row in text
             .lines()
@@ -120,10 +161,14 @@ pub async fn view(task: &str) -> Result<()> {
         let hint = match status {
             Status::Unknown => "请核对结果，勿重复执行",
             Status::Running if disconnected => "读取中断，正在重试",
+            Status::Running if draft.is_some_and(|d| d.needs_check) => "请先核对输出",
             _ => &notice,
         };
         frame.push_str(&fit(
-            &format!("{hint} {}", "*".repeat(line.chars().count())),
+            &format!(
+                "{hint} {}",
+                draft.map_or_else(String::new, |d| d.mask(width))
+            ),
             width,
         ));
         if frame != previous {
@@ -150,7 +195,6 @@ pub async fn view(task: &str) -> Result<()> {
             if manual.take().is_none() {
                 break;
             }
-            line.clear();
             continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -164,26 +208,17 @@ pub async fn view(task: &str) -> Result<()> {
         }
         if manual.is_none() && matches!(key.code, KeyCode::F(6) | KeyCode::Char(_)) {
             match shell.take() {
-                Ok(m) => manual = Some(m),
+                Ok(m) => manual = Some((m, Draft::default())),
                 Err(e) => {
                     notice = e.to_string();
                     continue;
                 }
             }
         }
-        if let Some(owner) = &manual {
-            match key.code {
-                KeyCode::Char(c) => line.push(c),
-                KeyCode::Backspace => {
-                    line.pop();
-                }
-                KeyCode::Enter => {
-                    if let Err(e) = owner.submit(&line).await {
-                        notice = e.to_string()
-                    }
-                    line.clear();
-                }
-                _ => (),
+        if let Some((owner, draft)) = &mut manual {
+            if draft.edit(key.code) {
+                let result = owner.submit(&draft.line).await;
+                draft.submitted(result);
             }
         }
     }
@@ -193,6 +228,38 @@ pub async fn view(task: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_submit_requires_check_before_each_retry() {
+        let mut draft = Draft::default();
+        for c in "密abc".chars() {
+            assert!(!draft.edit(KeyCode::Char(c)));
+        }
+        assert!(draft.edit(KeyCode::Enter));
+        for _ in 0..2 {
+            draft.submitted(Err(anyhow::anyhow!("send failed: 密abc")));
+            for key in [
+                KeyCode::Enter,
+                KeyCode::Enter,
+                KeyCode::Backspace,
+                KeyCode::Char('x'),
+                KeyCode::F(6),
+            ] {
+                assert!(!draft.edit(key));
+            }
+            assert_eq!(draft.line, "密abc");
+            assert_eq!(draft.mask(25), "****");
+            assert_eq!(
+                header("t3jt", Status::Running, Some(&draft), 25),
+                "结果未知 F7已核对 Esc交还"
+            );
+            assert!(!draft.edit(KeyCode::F(7)));
+            assert!(header("t3jt", Status::Running, Some(&draft), 25).contains("Enter"));
+            assert!(draft.edit(KeyCode::Enter));
+        }
+        draft.submitted(Ok(()));
+        assert!(draft.line.is_empty() && !draft.needs_check);
+    }
+
     #[test]
     fn controls_and_results_fit() {
         for width in [25, 41, 79] {
@@ -204,7 +271,7 @@ mod tests {
                 (Status::Exited(i32::MIN), false, "-2147483648"),
                 (Status::Unknown, false, "未知"),
             ] {
-                let row = header("t3jt", status, manual, width);
+                let row = header("t3jt", status, manual.then(Draft::default).as_ref(), width);
                 assert!(
                     row.width() <= width && row.contains(hint) && row.contains("Esc"),
                     "{row}"
