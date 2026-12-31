@@ -680,7 +680,8 @@ fn rows_with_owners(
                         let compact_label;
                         let label = if index > 0 && width < 36 {
                             compact_label =
-                                fit(&Line::from(label), width.saturating_sub(21)).to_string();
+                                fit(&Line::from(label.to_owned()), width.saturating_sub(21))
+                                    .to_string();
                             compact_label.as_str()
                         } else {
                             label
