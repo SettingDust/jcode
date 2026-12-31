@@ -44,16 +44,16 @@ function workerState(worker) {
       return state('circle-pause','ansi3','阻塞','需要输入，请查看原窗口',true);
     case 'waiting_network': return state('circle-pause','ansi3','等待','等待网络恢复');
     case 'stalled': case 'unresponsive': case 'suspected_stall': case 'possibly_stuck': case 'stuck': case 'suspected_stalled':
-      return state('!','ansi3','停滞','暂未收到新进展',true);
+      return state('circle-alert','ansi3','停滞','暂未收到新进展',true);
     case 'disconnected': case 'lost': case 'offline':
-      return state('⊘','ansi3','断开','暂时无法确认连接',true);
-    case 'stopped': case 'terminated': return state('■','muted','停止');
-    case 'cancelled': case 'canceled': return state('−','muted','取消');
+      return state('circle-slash','ansi3','断开','暂时无法确认连接',true);
+    case 'stopped': case 'terminated': return state('circle-stop','muted','停止');
+    case 'cancelled': case 'canceled': return state('circle-minus','muted','取消');
     case 'queued': case 'pending': return state('clock','muted','排队',reason);
-    case 'starting': case 'spawned': case 'spawning': case 'initializing': return state('○','accent','启动',reason);
+    case 'starting': case 'spawned': case 'spawning': case 'initializing': return state('loader','accent','启动',reason);
     case 'waiting': return state('clock','muted','等待',reason);
-    case 'ready': case 'idle': return state('○','muted',status==='ready'?'就绪':'空闲');
-    default: return state('?','muted','未知','暂时无法确认任务状态');
+    case 'ready': case 'idle': return state('circle-dot','muted',status==='ready'?'就绪':'空闲');
+    default: return state('circle-help','muted','未知','暂时无法确认任务状态');
   }
 }
 
@@ -406,9 +406,8 @@ export default class Workers extends View {
       page.forEach(({symbol,color,caption,title,detail,tip,height:rowHeight},index) => {
         const i = first+index;
         const busy = symbol === 'spinner';
-        const mark = symbol === 'circle-pause' || symbol === 'circle-x' ? icon(symbol,t[color])
-          : symbol.length > 1 ? glyph(symbol).text_color(t[color])
-          : text(symbol,t[color],13).w(15).flex_none();
+        const mark = busy || symbol === 'clock' || symbol === 'circle-check'
+          ? glyph(symbol).text_color(t[color]) : icon(symbol,t[color]);
         const line = h_flex().h(detail ? 20 : 26).items_center().gap(4)
           .child(text(title, color==='muted' || symbol==='circle-check' ? t.muted : t.foreground).min_w(0).flex_1().truncate());
         if (caption) line.child(text(caption,busy ? t.muted : t[color],11).flex_none());
@@ -429,9 +428,11 @@ export default class Workers extends View {
       const more = items.length>4;
       if (more) {
         const bottom = end === items.length;
-        const hint = bottom ? '回到顶部  ↑' : first ? '下一组  ↓' : '下方还有 '+(items.length-end)+' 项  ↓';
+        const hint = bottom ? '回到顶部' : first ? '下一组' : '下方还有 '+(items.length-end)+' 项';
         body.child(click(h_flex().h(26).px(12).items_center().justify_between().hover(s=>s.bg(t.hover))
-          .child(text((first+1)+'–'+end+' / '+items.length,t.muted,11)).child(text(hint,t.muted,11)),
+          .child(text((first+1)+'–'+end+' / '+items.length,t.muted,11))
+          .child(h_flex().items_center().gap(4).child(text(hint,t.muted,11))
+            .child(icon(bottom ? 'arrow-up' : 'arrow-down').size(13))),
           'workers-more',()=>move(bottom ? 0 : end)));
       }
       const locate = () => {

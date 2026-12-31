@@ -51,7 +51,8 @@ function harness(zoom = 1, activePanel = null) {
 
   async function mount(options) {
     const Workers = vm.runInNewContext(`${source}\nWorkers`, {
-      View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
+      View: class {}, div: element, h_flex: element, v_flex: element,
+      svg(path) { const el = element(); el.style.svg = path; return el; },
       theme: () => ({}), checking: () => false,
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
@@ -101,6 +102,8 @@ function harness(zoom = 1, activePanel = null) {
     return {
       render, has: text => strings.has(text), bound: id => nodes.has(id),
       style: id => nodes.get(id).style,
+      firstIcon: id => nodes.get(id).children[0].style.svg,
+      pageIcon: () => nodes.get('workers-more').children.at(-1).children.at(-1).style.svg,
       spinner: id => nodes.get(id).children[0].style.spin,
       clickable: id => !!nodes.get(id)?.events.on_click,
       wheel(y) { nodes.get('list-agents').events.on_scroll_wheel({delta:{y}},cx); render(); },
@@ -228,6 +231,23 @@ test('only explicit success uses a check, only running rows spin', () => {
   assert.equal(state({status:'working'}).symbol,'spinner');
 });
 
+test('worker rows always mount SVG assets, including idle and unrecognized states', async () => {
+  const icons = Object.entries({ready:'circle-dot',idle:'circle-dot',stopped:'circle-stop',starting:'loader',
+    cancelled:'circle-minus',stalled:'circle-alert',disconnected:'circle-slash',unknown:'circle-help',
+    blocked:'circle-pause',failed:'circle-x',waiting_network:'circle-pause',queued:'clock',
+    running:'spinner',completed:'circle-check',waiting:'clock'});
+  for (let i=0;i<icons.length;i+=4) {
+    const app=harness(), page=icons.slice(i,i+4);
+    app.update({workerTasks:page.map(([status])=>({status,task:status}))});
+    const {stack}=await app.start();
+    page.forEach(([status,name],index)=>{
+      const native=['clock','spinner','circle-check'].includes(name);
+      assert.equal(stack.firstIcon('worker-'+index),`mods/${native?'workspace-chrome':'jcode-float'}/${name}.svg`,status);
+      if (!native) assert.match(readFileSync(join(__dirname,'float-icons',name+'.svg'),'utf8'), /<svg /);
+    });
+  }
+});
+
 test('224px card retains different suffixes, reasons, progress and full task in tooltip', async () => {
   const app = harness();
   const prefix='验证 Worker 启动失联及回执';
@@ -251,12 +271,14 @@ test('overflow navigates to next group, bottom returns and pending count opens f
   const workerTasks=Array.from({length:7},(_,i)=>({task:'任务',status:i===6?'blocked':'running',label:'Dog'+i}));
   app.update({workerTasks});
   const {stack}=await app.start();
-  assert.ok(stack.has('Dog1 · 任务') && stack.has('下方还有 3 项  ↓'));
+  assert.ok(stack.has('Dog1 · 任务') && stack.has('下方还有 3 项'));
+  assert.equal(stack.pageIcon(),'mods/jcode-float/arrow-down.svg');
   stack.wheel(-1);
   assert.ok(!stack.bound('worker-0') && stack.bound('worker-4') && stack.has('2–5 / 7'));
   stack.click('workers-more');
   assert.ok(stack.bound('worker-6') && !stack.bound('worker-2') && stack.has('4–7 / 7'));
-  assert.ok(stack.has('回到顶部  ↑'));
+  assert.ok(stack.has('回到顶部'));
+  assert.equal(stack.pageIcon(),'mods/jcode-float/arrow-up.svg');
   stack.click('workers-more');
   assert.ok(stack.bound('worker-0') && !stack.bound('worker-6'));
   stack.click('toggle-agents');
