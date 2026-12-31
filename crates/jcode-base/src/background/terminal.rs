@@ -59,7 +59,18 @@ async fn hc(args: &[&str]) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 impl Shell {
-    async fn live(&self) -> Result<bool> {
+    /// A persistent shell may stay live after its current command has exited.
+    pub fn receipt_code(&self) -> Result<Option<i32>> {
+        let path = root()?.join(format!("{}.done", self.task));
+        match std::fs::read_to_string(path) {
+            Ok(receipt) => Ok(Some(
+                receipt.lines().next().context("Empty receipt")?.parse()?,
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub async fn live(&self) -> Result<bool> {
         let t = hc(&["get", &self.address]).await?;
         Ok(t["labels"]["jcode_pty"] == self.token && t["state"] == "live")
     }
