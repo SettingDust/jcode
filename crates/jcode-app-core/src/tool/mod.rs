@@ -6,6 +6,7 @@ pub mod codemode_preview;
 pub mod ambient;
 mod apply_patch;
 pub(crate) mod bash;
+pub(crate) mod output_spill;
 #[cfg(windows)]
 pub use bash::fastsh_path;
 mod batch;

@@ -42,7 +42,7 @@ fn serve_in(token: &str, cwd: &Path, dir: &Path) -> Result<()> {
         });
         let send = dir.join(format!("{token}.send"));
         let kill = dir.join(format!("{token}.kill"));
-        let mut parser = vt100::Parser::new(64, 180, 1936);
+        let mut parser = TerminalScreen::new();
         // portable-pty enables PSEUDOCONSOLE_INHERIT_CURSOR. ConPTY blocks
         // startup until it receives a cursor report, consuming any early input.
         let mut startup = Vec::new();
@@ -78,23 +78,7 @@ fn serve_in(token: &str, cwd: &Path, dir: &Path) -> Result<()> {
                 Err(_) => {}
             }
             if dirty && last.elapsed() >= Duration::from_millis(40) {
-                let mut text = String::new();
-                parser.set_scrollback(1936);
-                while parser.screen().scrollback() > 0 {
-                    let n = parser.screen().scrollback().min(64);
-                    let prefix = parser
-                        .screen()
-                        .rows(0, 180)
-                        .take(n)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    // Read pages in order from oldest to newest.
-                    let offset = parser.screen().scrollback() - n;
-                    parser.set_scrollback(offset);
-                    text.push_str(&prefix);
-                    text.push('\n');
-                }
-                text.push_str(&parser.screen().contents());
+                let text = parser.text();
                 crate::storage::write_text_secret(&screen, &text)?;
                 dirty = false;
                 last = std::time::Instant::now();
@@ -105,6 +89,63 @@ fn serve_in(token: &str, cwd: &Path, dir: &Path) -> Result<()> {
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+// vt100 0.15 underflows when rows() sees an offset above the viewport.
+// Keep one row as an anchor: vt100 advances a nonzero offset on each scroll.
+// Store displaced rows as text so snapshots never resize the terminal.
+struct TerminalScreen {
+    parser: vt100::Parser,
+    history: std::collections::VecDeque<String>,
+}
+
+impl TerminalScreen {
+    fn new() -> Self {
+        Self {
+            parser: vt100::Parser::new(64, 180, 65),
+            history: Default::default(),
+        }
+    }
+
+    fn process(&mut self, bytes: &[u8]) {
+        let parser = &mut self.parser;
+        // An alternate-screen transition resets the primary offset. Flush
+        // before its escape sequence, including when split across reads.
+        for part in bytes.split_inclusive(|b| matches!(*b, 0x1b | b'h' | b'l' | b'S')) {
+            for chunk in part.chunks(64) {
+                parser.set_scrollback(1);
+                let anchor = parser.screen().scrollback();
+                parser.process(chunk);
+                let mut count = parser.screen().scrollback().saturating_sub(anchor);
+                if anchor == 0 && self.history.is_empty() {
+                    parser.set_scrollback(64);
+                    count = parser.screen().scrollback();
+                }
+                if count > 0 {
+                    parser.set_scrollback(count);
+                    for row in parser.screen().rows(0, 180).take(count) {
+                        if self.history.len() == HISTORY_LINES {
+                            self.history.pop_front();
+                        }
+                        self.history.push_back(row);
+                    }
+                }
+                parser.set_scrollback(0);
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::new();
+        if !self.parser.screen().alternate_screen() {
+            for row in &self.history {
+                text.push_str(row);
+                text.push('\n');
+            }
+        }
+        text.push_str(&self.parser.screen().contents());
+        text
+    }
 }
 
 fn running(path: &Path) -> Result<bool> {
@@ -190,6 +231,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_output_survives_live_and_final_snapshots() {
+        let mut parser = TerminalScreen::new();
+        parser.process(b"previous\r\nJC_BEGIN_17\r\n");
+        let rows = (1..=5000).map(|i| format!("line-{i}")).collect::<Vec<_>>();
+        parser.process(rows.join("\r\n").as_bytes());
+        for done in [false, true] {
+            if done {
+                parser.process(b"\r\nJC_END_17\r\nnext");
+            }
+            let screen = parser.text();
+            assert_eq!(excerpt(&screen, "17", done).unwrap(), rows.join("\n"));
+        }
+        parser.process(b"\r\nJC_BEGIN_18\r\n");
+        for _ in 0..3 {
+            parser.process(rows.join("\r\n").as_bytes());
+            parser.process(b"\r\n");
+        }
+        parser.process(b"JC_END_18");
+        let tail = excerpt(&parser.text(), "18", true).unwrap();
+        assert!(tail.starts_with("[earlier output truncated]\n"));
+        assert!(tail.ends_with("line-5000\n"));
+        assert_eq!(excerpt("unrelated", "17", false), None);
+    }
+
+    #[test]
     #[ignore = "requires Windows ConPTY and pwsh"]
     fn first_line_is_not_consumed_as_a_cursor_reply() -> Result<()> {
         let token = Uuid::new_v4().simple().to_string();
@@ -202,7 +268,7 @@ mod tests {
         let task = Uuid::new_v4().simple().to_string();
         crate::storage::write_text_secret(
             &path.join(format!("{task}.pending")),
-            "Write-Output 'first-line-ok'; exit 0",
+            "Write-Output 'first-line-ok'; 1..5000 | ForEach-Object { 'row-' + $_ }; exit 0",
         )?;
         crate::storage::write_text_secret(&path.join(format!("{token}.send")), &task)?;
         let host = std::thread::spawn({
@@ -212,7 +278,7 @@ mod tests {
         });
         let start = std::time::Instant::now();
         let screen = path.join(format!("{token}.screen"));
-        while !host.is_finished() && start.elapsed() < Duration::from_secs(12) {
+        while !host.is_finished() && start.elapsed() < Duration::from_secs(90) {
             if path.join(format!("{task}.done")).exists()
                 && std::fs::read_to_string(&screen)
                     .is_ok_and(|s| s.contains(&format!("JC_END_{task}")))
@@ -223,14 +289,23 @@ mod tests {
         }
         std::fs::write(path.join(format!("{token}.kill")), [])?;
         host.join().expect("host panicked")?;
-        let receipt = std::fs::read_to_string(path.join(format!("{task}.done")))?;
+        let receipt =
+            std::fs::read_to_string(path.join(format!("{task}.done"))).with_context(|| {
+                format!(
+                    "ConPTY did not produce a receipt after {:?}",
+                    start.elapsed()
+                )
+            })?;
         assert_eq!(receipt.lines().next(), Some("0"));
-        assert_eq!(
-            super::super::excerpt(&std::fs::read_to_string(screen)?, &task, true)
-                .unwrap()
-                .trim(),
-            "first-line-ok"
-        );
+        let screen = std::fs::read_to_string(screen)?;
+        let output = super::super::excerpt(&screen, &task, true).context("missing task")?;
+        // ConPTY pads some cells with spaces when repainting a row.
+        let mut lines = output.trim().lines().map(str::trim_end);
+        assert_eq!(lines.next(), Some("first-line-ok"));
+        for i in 1..=5000 {
+            assert_eq!(lines.next(), Some(format!("row-{i}").as_str()));
+        }
+        assert_eq!(lines.next(), None);
         Ok(())
     }
 }
