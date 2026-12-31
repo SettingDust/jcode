@@ -39,10 +39,10 @@ function workerState(worker) {
     case 'completed': case 'done': case 'success': case 'succeeded':
       return state('circle-check','ansi6','完成');
     case 'failed': case 'crashed': case 'error':
-      return state('x','ansi1','失败','打开会话查看失败详情',true);
+      return state('circle-x','ansi1','失败','打开会话查看失败详情',true);
     case 'blocked': case 'needs_input': case 'waiting_for_input':
-      return state('Ⅱ','ansi3','阻塞','需要输入，请查看原窗口',true);
-    case 'waiting_network': return state('Ⅱ','ansi3','等待','等待网络恢复');
+      return state('circle-pause','ansi3','阻塞','需要输入，请查看原窗口',true);
+    case 'waiting_network': return state('circle-pause','ansi3','等待','等待网络恢复');
     case 'stalled': case 'unresponsive': case 'suspected_stall': case 'possibly_stuck': case 'stuck': case 'suspected_stalled':
       return state('!','ansi3','停滞','暂未收到新进展',true);
     case 'disconnected': case 'lost': case 'offline':
@@ -406,7 +406,8 @@ export default class Workers extends View {
       page.forEach(({symbol,color,caption,title,detail,tip,height:rowHeight},index) => {
         const i = first+index;
         const busy = symbol === 'spinner';
-        const mark = symbol.length > 1 ? glyph(symbol).text_color(t[color])
+        const mark = symbol === 'circle-pause' || symbol === 'circle-x' ? icon(symbol,t[color])
+          : symbol.length > 1 ? glyph(symbol).text_color(t[color])
           : text(symbol,t[color],13).w(15).flex_none();
         const line = h_flex().h(detail ? 20 : 26).items_center().gap(4)
           .child(text(title, color==='muted' || symbol==='circle-check' ? t.muted : t.foreground).min_w(0).flex_1().truncate());
