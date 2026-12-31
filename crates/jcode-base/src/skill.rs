@@ -271,7 +271,11 @@ impl SkillRegistry {
     pub fn load_global() -> Result<Self> {
         // First-run import from Claude Code / Codex CLI
         Self::import_from_external();
+        Self::read_global()
+    }
 
+    /// Re-read installed skills without triggering first-run imports.
+    pub fn read_global() -> Result<Self> {
         let mut registry = Self::default();
 
         // Load skills provided by Claude Code plugins/marketplace installs

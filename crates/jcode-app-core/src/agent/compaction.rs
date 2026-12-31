@@ -47,6 +47,23 @@ impl Agent {
     }
 
     pub(super) fn note_compaction_applied(&mut self) {
+        if !self.provider.owns_agent_loop() {
+            // Refresh at the cache boundary without adding transcript messages.
+            let shared = self.registry.skills();
+            match SkillRegistry::read_global() {
+                Ok(fresh) => {
+                    self.skills = Arc::new(fresh.clone());
+                    if let Ok(mut registry) = shared.try_write() {
+                        *registry = fresh;
+                    }
+                }
+                Err(err) => logging::warn(&format!(
+                    "Keeping installed skills after reload error: {err}"
+                )),
+            }
+            self.refresh_agents_md_snapshot();
+            self.skill_snapshot_end = self.session.messages.len();
+        }
         if !self.inline_output_tap {
             crate::timeline_feed::progress::schedule(&self.session, None);
         }

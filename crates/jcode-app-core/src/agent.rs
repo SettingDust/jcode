@@ -207,6 +207,11 @@ pub struct Agent {
     /// prefix (that forces a KV cache miss on everything after it), so the
     /// list is frozen here and later installs are announced in the transcript.
     prompt_skills_snapshot: Vec<crate::prompt::SkillInfo>,
+    /// Compaction can discard the activation message. Keep only the selected
+    /// skill's current instructions until the next activation or reset.
+    compacted_skill_prompt: Option<String>,
+    /// Older hidden skill messages are superseded by the refreshed prompt.
+    skill_snapshot_end: usize,
     /// Skill names already described to the model, either in the frozen
     /// system-prompt list or by a late-skill transcript announcement.
     announced_skills: HashSet<String>,
@@ -327,9 +332,18 @@ impl Agent {
     }
 
     /// Re-capture the frozen skills list. Only called at session boundaries
-    /// (new/restored session, working directory change), never mid-turn.
+    /// (new/restored session, workspace change or applied compaction).
     fn refresh_prompt_skills_snapshot(&mut self) {
-        self.prompt_skills_snapshot = self.current_prompt_skill_infos();
+        let skills = self.current_skills_snapshot();
+        self.compacted_skill_prompt = self
+            .active_skill
+            .as_deref()
+            .and_then(|name| skills.get(name))
+            .map(|skill| skill.get_prompt());
+        if self.compacted_skill_prompt.is_none() {
+            self.active_skill = None;
+        }
+        self.prompt_skills_snapshot = Self::prompt_skill_infos(&skills);
         self.announced_skills = self
             .prompt_skills_snapshot
             .iter()
@@ -339,7 +353,11 @@ impl Agent {
     }
 
     fn current_prompt_skill_infos(&self) -> Vec<crate::prompt::SkillInfo> {
-        self.current_skills_snapshot()
+        Self::prompt_skill_infos(&self.current_skills_snapshot())
+    }
+
+    fn prompt_skill_infos(skills: &SkillRegistry) -> Vec<crate::prompt::SkillInfo> {
+        skills
             .list()
             .iter()
             .map(|skill| crate::prompt::SkillInfo {
@@ -416,6 +434,8 @@ impl Agent {
             announced_mcp_scan_index: 0,
             agents_md_snapshot,
             prompt_skills_snapshot: Vec::new(),
+            compacted_skill_prompt: None,
+            skill_snapshot_end: 0,
             announced_skills: HashSet::new(),
             announced_skills_scan_index: 0,
             memory_enabled: crate::config::config().features.memory,
@@ -734,6 +754,8 @@ impl Agent {
     fn reset_runtime_state_for_session_change(&mut self) {
         self.reset_mobile_receipts();
         self.active_skill = None;
+        self.compacted_skill_prompt = None;
+        self.skill_snapshot_end = 0;
         self.last_upstream_provider = None;
         self.last_connection_type = None;
         self.last_status_detail = None;
@@ -770,6 +792,7 @@ impl Agent {
     /// Record the newly active skill's instructions as a hidden transcript
     /// message. The system prompt stays byte-identical across skill changes.
     pub(crate) fn announce_active_skill(&mut self) {
+        self.compacted_skill_prompt = None;
         let Some(name) = self.active_skill.clone() else {
             return;
         };
@@ -877,7 +900,7 @@ impl Agent {
             manager.set_calibration_model(&self.provider.model());
             manager.set_preview_session(&self.session.id);
             let discarded_oversized_native = manager.discard_oversized_openai_native_compaction();
-            let messages = {
+            let mut messages = {
                 let all_messages = self.session.provider_messages();
                 if self.provider.uses_jcode_compaction() {
                     use crate::compaction::{CompactionAction, CompactionManager};
@@ -912,6 +935,24 @@ impl Agent {
             if event.is_some() {
                 self.note_compaction_applied();
                 self.persist_session_best_effort("compaction completion");
+            }
+            // The compactor returns an optional summary followed by the exact
+            // active suffix. Only omit our own hidden messages on the request
+            // copy, never user text or skills activated after this checkpoint.
+            if self.skill_snapshot_end > 0 && self.session.system_prompt.is_none() {
+                let history = &self.session.messages;
+                let mut remaining = messages.len();
+                messages.retain(|message| {
+                    let index = history.len().checked_sub(remaining);
+                    remaining -= 1;
+                    !index.is_some_and(|i| {
+                        i < self.skill_snapshot_end
+                            && history[i].display_role == Some(StoredDisplayRole::System)
+                            && matches!(&message.content[..], [ContentBlock::Text { text, .. }]
+                                if text.starts_with("<system-reminder>\n# Active Skill\n\n")
+                                    || text.starts_with("<system-reminder>\nNew skills were installed."))
+                    })
+                });
             }
             let user_count = messages
                 .iter()
