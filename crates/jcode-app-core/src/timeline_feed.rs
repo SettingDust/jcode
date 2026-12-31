@@ -224,6 +224,48 @@ mod tests {
     }
 
     #[test]
+    fn outcome_reminder_respects_explicit_and_inherited_links() -> Result<()> {
+        let mut task = build_task("a")?;
+        let mut initial = Feed::default();
+        let plan = TodoPlan::default();
+        task.assigned_to = None;
+        initial.apply(&Input::default(), Some((&plan, &[task.clone()])))?;
+        let before = initial.revision;
+        let previous = [task.clone()];
+        task.status = "completed".into();
+        let tasks = [task];
+        let mut input = Input {
+            events: vec![Event {
+                kind: "verification".into(),
+                work_id: "release".into(),
+                title: "Tests passed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let edit = |feed: &mut Feed, input: &Input| {
+            feed.apply_from(input, Some((&plan, &tasks)), Origin::Edit(&previous))
+        };
+        let mut missing = initial.clone();
+        edit(&mut missing, &input)?;
+        assert!(missing.link_reminder(before).is_some());
+        assert!(missing.nodes.last().unwrap().task_ids.is_empty());
+        let revision = missing.revision;
+        edit(&mut missing, &input)?;
+        assert_eq!(missing.revision, revision);
+        assert!(missing.link_reminder(revision).is_none());
+        input.events[0].task_ids = vec!["Build".into()];
+        edit(&mut initial, &input)?;
+        assert!(initial.link_reminder(before).is_none());
+        input.events[0].task_ids.clear();
+        input.events[0].kind = "result".into();
+        initial.apply(&input, None)?;
+        assert_eq!(initial.nodes.last().unwrap().task_ids, ["a"]);
+        assert!(initial.link_reminder(before).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn evidence_preserves_report_and_rejects_missing_work() -> Result<()> {
         let mut feed = Feed::default();
         let event = |change, evidence: &str| Input {
@@ -1617,7 +1659,7 @@ impl Feed {
 }
 pub fn schema() -> serde_json::Value {
     serde_json::json!({"type":"object","additionalProperties":false,
-"description":"Publish public outcomes and decisions. Keep the objective and work_id for the same deliverable through implementation, verification and deployment, even across turns. Skip routine steps, private reasoning and worker internals.",
+"description":"Publish public outcomes and decisions. Task updates do not link events automatically. Set task_ids on each task-specific result or verification. Keep the objective and work_id for the same deliverable through implementation, verification and deployment, even across turns. Skip routine steps, private reasoning and worker internals.",
 "properties":{"objective":{"type":"string","minLength":1},"title":{"type":"string","minLength":1},"status":{"type":"string","enum":["in_progress","completed","needs_review","blocked","cancelled"]},
 "events":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","title"],"properties":{
 "change":{"type":"string","enum":["create","update","evidence"],"description":"Use work_id. Create once, update a conclusion, or add detail/evidence without moving the work. Omit for automatic upsert."},
@@ -1626,7 +1668,7 @@ pub fn schema() -> serde_json::Value {
 "metric":{"type":"string","description":"Observed result with units, e.g. 38 px → 10 px. Omit if unknown."},
 "verification":{"type":"string","description":"Checks performed, outcomes and remaining limits"},
 "delivery":{"type":"object","additionalProperties":false,"required":["scope"],"description":"For result only. Supply the complete set of confirmed facts for a single artifact or version on each update. Omit unknown deployment.","properties":{"scope":{"type":"string","minLength":1},"committed":{"type":"boolean"},"verified":{"type":"boolean"},"deployment":{"type":"string","enum":["not_deployed","deployed","rolled_back"]}}},
-"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Choose a stable key for the deliverable, e.g. timeline-reading. Reuse it when the conclusion changes. Give independent deliverables distinct keys. Do not derive it from a stage, timestamp or commit."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Link progress, verification and results to known task IDs or unique names. Omit uncertain links. Evidence adds links to the same work_id."}}}}}})
+"evidence":{"type":"string","description":"Public evidence reference, e.g. artifact name or commit"},"source":{"type":"string","description":"Stable source key for retries"},"work_id":{"type":"string","description":"Choose a stable key for the deliverable, e.g. timeline-reading. Reuse it when the conclusion changes. For a standalone verification use e.g. check:layout::minutes to link later public verdicts for `layout::minutes`. Give independent deliverables distinct keys. Do not derive it from a stage, timestamp or commit."},"task_ids":{"type":"array","items":{"type":"string"},"description":"Use task IDs or exact unique names, e.g. [\"Run tests\"]. Include only tasks this event covers. Omit for goal-wide or uncertain scope. Omission keeps existing links. Updates replace supplied links, evidence adds them."}}}}}})
 }
 pub(crate) fn validate_edit(
     session: &str,
@@ -1634,8 +1676,26 @@ pub(crate) fn validate_edit(
     plan: &TodoPlan,
     previous: &[TodoItem],
     items: &[TodoItem],
-) -> Result<()> {
-    read(&path(session)?)?.apply_from(input, Some((plan, items)), Origin::Edit(previous))
+) -> Result<Option<String>> {
+    let mut feed = read(&path(session)?)?;
+    let before = feed.revision;
+    feed.apply_from(input, Some((plan, items)), Origin::Edit(previous))?;
+    Ok(feed.link_reminder(before))
+}
+
+impl Feed {
+    // Inspect the validated edit so inherited links and retries need no reminder.
+    fn link_reminder(&self, before: u64) -> Option<String> {
+        let mut added = self.nodes.iter().rev().take_while(|n| n.seq > before);
+        let missing = added
+            .clone()
+            .any(|n| matches!(n.kind.as_str(), "verification" | "result") && n.task_ids.is_empty());
+        if !missing {
+            return None;
+        }
+        added.find(|n| n.kind == "task" && n.status == "completed")?;
+        Some("An outcome has no task link. For task-specific work, include exact task names in task_ids on the same work_id. Leave goal-wide outcomes unlinked.".into())
+    }
 }
 
 pub(crate) fn record_edit(

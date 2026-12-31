@@ -979,7 +979,7 @@ impl Tool for TodoTool {
         // how to target the evaluator instead of reporting an honest assessment.
         "Plan and track this session on the Timeline in phases with goal assessments; \
          use it very frequently and keep status current. Use activity for public decisions, changes of plan, \
-         verification outcomes and results. Group by the user's objective. After compaction, reconstruct \
+         verification outcomes and results. Set task_ids for task-specific events even when updating tasks in the same call. Group by the user's objective. After compaction, reconstruct \
          only missing verified milestones in your own words with stable source keys. Never paste summaries, \
          internal reasoning or worker steps into the Timeline."
     }
@@ -1394,13 +1394,13 @@ impl TodoTool {
                     )?;
                 }
                 if let Some(input) = activity.as_ref() {
-                    crate::timeline_feed::validate_edit(
+                    nudges.extend(crate::timeline_feed::validate_edit(
                         &ctx.session_id,
                         input,
                         &plan,
                         &previous,
                         &todos,
-                    )?;
+                    )?);
                 }
                 write.save(&todos)?;
                 save_goals(&ctx.session_id, &goals)?;

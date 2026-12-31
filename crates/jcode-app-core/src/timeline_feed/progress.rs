@@ -103,8 +103,7 @@ pub(super) fn named_check(text: &str) -> Option<(&str, &str, bool)> {
     .then_some((key, verdict, passed))
 }
 
-fn prior_check<'a>(feed: &'a Feed, text: &str) -> Option<(&'a Node, bool)> {
-    let (name, passed) = check_verdict(text)?;
+fn prior_check<'a>(feed: &'a Feed, name: &str, passed: bool) -> Option<(&'a Node, bool)> {
     let mut hits = feed
         .nodes
         .iter()
@@ -120,6 +119,23 @@ fn prior_check<'a>(feed: &'a Feed, text: &str) -> Option<(&'a Node, bool)> {
         });
     let hit = hits.next()?;
     hits.next().is_none().then_some(hit)
+}
+
+// Only an explicit check key can supply links for a new public verdict.
+// Keep the Agent's conclusion, status and evidence in a separate work item.
+fn check_links(feed: &Feed, name: &str, at: i64) -> Option<Vec<String>> {
+    let goal = feed.objective()?;
+    let mut matches = feed
+        .nodes
+        .iter()
+        .filter(|n| n.objective_id == goal.id && n.work_id.strip_prefix("check:") == Some(name));
+    let check = matches.next()?;
+    (matches.next().is_none()
+        && check.kind == "verification"
+        && check.at < at
+        && !check.task_ids.is_empty()
+        && check.task_ids.iter().all(|id| goal.owns(id)))
+    .then(|| check.task_ids.clone())
 }
 
 fn revision_ids(s: &str) -> impl Iterator<Item = &str> {
@@ -256,17 +272,24 @@ fn commit(
             }
             let mut work_id = format!("public:{}", p.source);
             let mut change = Change::Create;
+            let mut task_ids = Vec::new();
             if kind == "verification"
-                && let Some((previous, unchanged)) = prior_check(feed, &p.text)
+                && let Some((name, passed)) = check_verdict(&p.text)
             {
-                if unchanged || previous.at >= p.at {
-                    continue;
+                task_ids = check_links(feed, name, p.at).unwrap_or_default();
+                if let Some((previous, unchanged)) = prior_check(feed, name, passed) {
+                    if previous.at >= p.at
+                        || (unchanged && (task_ids.is_empty() || previous.task_ids == task_ids))
+                    {
+                        continue;
+                    }
+                    work_id.clone_from(&previous.work_id);
+                    change = Change::Update;
                 }
-                work_id.clone_from(&previous.work_id);
-                change = Change::Update;
             }
             feed.write_node_at(
                 Node {
+                    task_ids,
                     kind: kind.clone(),
                     title: p.text,
                     work_id,
@@ -751,6 +774,73 @@ mod tests {
             assert!(!known.repeated_delivery(text));
         }
     }
+    #[test]
+    fn public_verdict_requires_a_scoped_explicit_check_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events.json");
+        let check = Node {
+            kind: "verification".into(),
+            title: "Initial run".into(),
+            work_id: "check:layout::minutes".into(),
+            task_ids: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        mutate_stored(&path, |stored| {
+            let feed = &mut stored.feed;
+            feed.current = "main".into();
+            feed.objectives.push(Objective {
+                id: feed.current.clone(),
+                tasks: ["a", "b"]
+                    .map(|id| Task {
+                        id: id.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            });
+            feed.write_node_at(check, Change::Create, 10)
+        })?;
+        let text = "`layout::minutes` 测试失败。";
+        let write = |id, text, at| {
+            commit(
+                &path,
+                "main",
+                passages(&[message(id, text, at)], ""),
+                vec![(0, "verification".into())],
+            )
+        };
+        assert!(write("x", text, 11)?);
+        assert!(!write("x", text, 11)?);
+        assert!(write("y", "`layout::minutes` 复测通过。", 12)?);
+        assert!(write("z", "`layout::hours` 测试通过。", 13)?);
+        let mut feed = read(&path)?;
+        assert_eq!(feed.nodes.len(), 3);
+        assert_eq!(feed.nodes[0].title, "Initial run");
+        assert_eq!(feed.nodes[1].task_ids, ["a", "b"]);
+        assert_eq!(feed.nodes[1].history[0].task_ids, ["a", "b"]);
+        assert!(feed.nodes[2].task_ids.is_empty());
+        mutate_stored(&path, |stored| {
+            stored.feed.nodes[0].task_ids = vec!["b".into()];
+            stored.feed.revision += 1;
+            Ok(())
+        })?;
+        assert!(write("new", "`layout::minutes` 复测通过。", 15)?);
+        assert_eq!(read(&path)?.nodes[1].task_ids, ["b"]);
+        assert!(check_links(&feed, "layout::minutes", 9).is_none());
+        feed.nodes.push(feed.nodes[0].clone());
+        assert!(check_links(&feed, "layout::minutes", 14).is_none());
+        feed.nodes.pop();
+        feed.objectives[0].tasks.pop();
+        assert!(check_links(&feed, "layout::minutes", 14).is_none());
+        feed.nodes[0].objective_id = "other".into();
+        feed.objectives[0].tasks.push(Task {
+            id: "b".into(),
+            ..Default::default()
+        });
+        assert!(check_links(&feed, "layout::minutes", 14).is_none());
+        Ok(())
+    }
+
     #[test]
     fn explicit_check_recovery_preserves_failure_and_rejects_late_verdict() -> Result<()> {
         let dir = tempfile::tempdir()?;
