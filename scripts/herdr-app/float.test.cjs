@@ -52,7 +52,7 @@ function harness(zoom = 1, activePanel = null) {
   async function mount(options) {
     const Workers = vm.runInNewContext(`${source}\nWorkers`, {
       View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
-      ScrollHandle: { new: element }, theme: () => ({}), checking: () => false,
+      theme: () => ({}), checking: () => false,
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
@@ -102,6 +102,8 @@ function harness(zoom = 1, activePanel = null) {
       render, has: text => strings.has(text), bound: id => nodes.has(id),
       style: id => nodes.get(id).style,
       spinner: id => nodes.get(id).children[0].style.spin,
+      clickable: id => !!nodes.get(id)?.events.on_click,
+      wheel(y) { nodes.get('list-agents').events.on_scroll_wheel({delta:{y}},cx); render(); },
       settled: () => pending,
       async tick() {
         for (const fn of timers) fn(cx);
@@ -211,6 +213,94 @@ test('legacy worker label must be unique within this parent tab', async () => {
   stack.click('worker-0');
   await stack.settled();
   assert.equal(app.calls[1][0],'notice');
+});
+
+test('only explicit success uses a check, only running rows spin', () => {
+  const state = vm.runInNewContext(source+'\nworkerState',{View:class {}});
+  for (const status of ['queued','starting','waiting','pending','blocked','waiting_network','stalled',
+    'stopped','cancelled','failed','crashed','disconnected','ready','unknown','not_completed','']) {
+    const item = state({status});
+    assert.notEqual(item.symbol,'circle-check',status);
+    assert.notEqual(item.symbol,'spinner',status);
+    assert.ok(item.caption,status);
+  }
+  assert.equal(state({status:'completed'}).symbol,'circle-check');
+  assert.equal(state({status:'working'}).symbol,'spinner');
+});
+
+test('224px card retains different suffixes, reasons, progress and full task in tooltip', async () => {
+  const app = harness();
+  const prefix='验证 Worker 启动失联及回执';
+  const workerTasks=['恢复','隔离','超时','重试'].map((suffix,i)=>({task:prefix+suffix,
+    status:['running','blocked','stopped','failed'][i],label:'Dog'+i,session:'session_test_'+i}));
+  Object.assign(workerTasks[0],{progress:'2/3',activity:'面板回归',lastActivity:123456});
+  workerTasks[1].reason='请登录';
+  workerTasks[3].reason='入口不一致';
+  app.update({workerTasks});
+  const {stack}=await app.start();
+  assert.ok(stack.has('1 运行 · 2 待办') && stack.has('2/3'));
+  assert.ok(stack.has('请登录') && stack.has('入口不一致') && stack.has('停止'));
+  assert.equal(stack.style('fold-agents').height,26+44+26+44+2);
+  const tip=stack.style('worker-0').tooltip;
+  for (const part of [prefix+'恢复','Dog0','面板回归','最近活动']) assert.ok(tip.includes(part));
+  for (const {task} of workerTasks) assert.ok(stack.has(task.slice(0,4)+'…'+task.slice(-6)));
+});
+
+test('overflow navigates to next group, bottom returns and pending count opens folded list', async () => {
+  const app=harness();
+  const workerTasks=Array.from({length:7},(_,i)=>({task:'任务',status:i===6?'blocked':'running',label:'Dog'+i}));
+  app.update({workerTasks});
+  const {stack}=await app.start();
+  assert.ok(stack.has('Dog1 · 任务') && stack.has('下方还有 3 项  ↓'));
+  stack.wheel(-1);
+  assert.ok(!stack.bound('worker-0') && stack.bound('worker-4') && stack.has('2–5 / 7'));
+  stack.click('workers-more');
+  assert.ok(stack.bound('worker-6') && !stack.bound('worker-2') && stack.has('4–7 / 7'));
+  assert.ok(stack.has('回到顶部  ↑'));
+  stack.click('workers-more');
+  assert.ok(stack.bound('worker-0') && !stack.bound('worker-6'));
+  stack.click('toggle-agents');
+  stack.click('summary-agents');
+  assert.ok(stack.has('4–7 / 7'));
+  assert.ok(stack.bound('worker-6'));
+});
+
+test('removing a previous worker keeps the visible session, switching parent returns to first row', async () => {
+  const app=harness();
+  const workerTasks=Array.from({length:10},(_,i)=>({session:'session_child_'+i,task:'Task '+i,status:'running'}));
+  app.update({context:{session:'session_parent'},workerTasks});
+  const {stack}=await app.start();
+  stack.click('workers-more');
+  assert.ok(stack.has('Task 4') && stack.has('5–8 / 10'));
+  app.update({workerTasks:workerTasks.slice(1)});
+  await stack.tick();
+  assert.ok(stack.has('Task 4') && stack.has('4–7 / 9'));
+  app.update({context:{session:'session_other'},workerTasks});
+  await stack.tick();
+  assert.ok(stack.has('Task 0') && stack.has('1–4 / 10'));
+});
+
+test('resume is single-shot during registration and refuses parent or malformed session IDs', async () => {
+  const app=harness();
+  app.update({context:{session:'session_parent'},workerTasks:['session_child','session_parent','bad id'].map(session=>({session,status:'failed',task:'重试'}))});
+  const {stack}=await app.start();
+  for(const i of [0,0,1,2]) { stack.click('worker-'+i); await stack.settled(); }
+  assert.deepEqual(app.calls.map(c=>c[0]),['tab.new','notice','notice','notice']);
+  assert.equal(app.calls[0][1].argv.at(-1),'session_child');
+});
+
+test('startup, queue and unassigned cancellations never create tabs', async () => {
+  const app=harness();
+  app.update({context:{session:'session_parent'},workerTasks:[
+    {task:'等待启动',status:'starting',session:'session_a'},
+    {task:'排队',status:'queued',session:'session_b'},
+    {task:'取消',status:'cancelled'},
+  ]});
+  const {stack}=await app.start();
+  for (const id of ['worker-0','worker-1','worker-2']) {
+    assert.ok(!stack.clickable(id));
+    assert.doesNotMatch(stack.style(id).tooltip,/点击/);
+  }
 });
 
 test('fold choices survive terminal switches and new window instances', async () => {
