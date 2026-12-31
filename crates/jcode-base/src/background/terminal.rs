@@ -127,6 +127,45 @@ impl Shell {
             task: String::new(),
         })
     }
+    // A viewer follows a shell across commands. Its lease must not block the writer.
+    fn try_viewer(&self) -> Result<std::fs::File> {
+        lock(&root()?.join(format!("{}.viewer", self.token)))
+    }
+    pub fn claim_viewer(&self) -> Result<std::fs::File> {
+        // A concurrent presence check can own the lock very briefly.
+        for _ in 0..3 {
+            match self.try_viewer() {
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                other => return other,
+            }
+        }
+        self.try_viewer()
+    }
+    pub fn viewer_attached(&self) -> Result<bool> {
+        match self.try_viewer() {
+            Ok(_) => Ok(false),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+            {
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn begin_viewer_open(&self) -> Result<std::fs::File> {
+        lock(&root()?.join(format!("{}.opening", self.token)))
+            .context("Terminal viewer open already in progress")
+    }
     fn writer(&self) -> Result<std::fs::File> {
         lock(&root()?.join(format!("{}.lock", self.token)))
             .context("Terminal in use or under manual control")
