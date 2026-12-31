@@ -122,38 +122,6 @@ fn render_counts(
             format!("Output file unavailable: {error}")
         }
     };
-    // Never infer missing lines from a sampled head and tail.
-    let mut digest = None;
-    if !partial
-        && mode != Preview::Running
-        && tail.is_none()
-        && available
-        && meta["capture_truncated"] != true
-        && oversized(text, mode)
-    {
-        if total == text.len() && highlights.is_none() {
-            let mut scan = compact::Scan::for_size(total);
-            scan.push(text.as_bytes());
-            digest = scan.finish();
-        }
-        if let Some(summary) = highlights.or(digest.as_deref()) {
-            let first = &text[..text.floor_char_boundary(1024)];
-            let last = &text[text
-                .ceil_char_boundary(text.len().saturating_sub(2048))
-                .max(first.len())..];
-            let message = format!(
-                "{first}\n\n[Output truncated: {total} bytes, {lines} lines total. {location}]\n{summary}\n[End of output]\n{last}"
-            );
-            if message.len() < mode.bytes().min(total) && message.lines().count() <= MAX_LINES {
-                meta["truncated"] = json!(true);
-                meta["compressed"] = json!(true);
-                meta["total_bytes"] = json!(total);
-                meta["total_lines"] = json!(lines);
-                meta["preview_bytes"] = json!(first.len() + last.len() + summary.len());
-                return message;
-            }
-        }
-    }
     let notice = |n| {
         format!(
             "\n\n[Output truncated: {n} bytes omitted of {total} bytes, {lines} lines total. {location}]\n\n"
@@ -192,6 +160,50 @@ fn render_counts(
         suffix
     };
     let shown = head.len() + end.len();
+    // Never infer missing lines from a sampled head and tail.
+    let mut digest = None;
+    if !partial
+        && mode != Preview::Running
+        && tail.is_none()
+        && available
+        && meta["capture_truncated"] != true
+        && oversized(text, mode)
+    {
+        if total == text.len() && highlights.is_none() {
+            let mut scan = compact::Scan::for_size(total);
+            scan.push(text.as_bytes());
+            digest = scan.finish();
+        }
+        if let Some(summary) = highlights.or(digest.as_deref()) {
+            let failed = meta["exit_code"].as_i64().is_some_and(|code| code != 0);
+            let (front, back) = if failed {
+                (1024, 4096)
+            } else if summary.len() > 2048 {
+                (1024, 2048)
+            } else {
+                (512, 1024)
+            };
+            let first = &text[..text.floor_char_boundary(front)];
+            let last = &text[text
+                .ceil_char_boundary(text.len().saturating_sub(back))
+                .max(first.len())..];
+            let message = format!(
+                "{first}\n\n[Output truncated: {total} bytes, {lines} lines total. {location}]\n{summary}\n[End of output]\n{last}"
+            );
+            if message.len() <= mode.bytes()
+                && message.len() <= shown * 4 / 5
+                && message.lines().count() <= MAX_LINES
+            {
+                meta["truncated"] = json!(true);
+                meta["compressed"] = json!(true);
+                meta["total_bytes"] = json!(total);
+                meta["total_lines"] = json!(lines);
+                meta["preview_bytes"] = json!(first.len() + last.len() + summary.len());
+                return message;
+            }
+        }
+    }
+
     meta["truncated"] = json!(true);
     meta["total_bytes"] = json!(total);
     meta["total_lines"] = json!(lines);
@@ -416,6 +428,25 @@ mod tests {
         assert!(shown.contains("no disk") && !shown.contains("highlights"));
     }
 
+    #[test]
+    fn adaptive_context_and_low_savings_fallback() {
+        let data = "Checking sample\n".repeat(6000);
+        let render_case = |data: &str, code: i32| {
+            let mut meta = json!({"exit_code":code});
+            let result = render(
+                data,
+                &mut meta,
+                Ok("saved.log".into()),
+                None,
+                Preview::Direct,
+            );
+            (result.len(), meta["compressed"] == true)
+        };
+        let (short, a) = render_case(&data, 0);
+        let (long, b) = render_case(&data, 1);
+        assert!(a && b && long > short);
+        assert!(!render_case(&"x\n".repeat(2001), 1).1);
+    }
     #[test]
     fn saved_utf8_and_long_path() {
         let d = tempfile::tempdir().unwrap();
