@@ -8,7 +8,7 @@ const source = readFileSync(join(__dirname, 'panel.js'), 'utf8')
   .replace(/^import .*$/gm, '')
   .replace('export default class Panel', 'class Panel');
 
-function fixture() {
+function fixture(kind = 'Timeline') {
   const text = [];
   let retry, address = 't1';
   function element() {
@@ -25,11 +25,12 @@ function fixture() {
   let task, seen, snapshot, part;
   const current = () => ({ address });
   const Panel = vm.runInNewContext(source + '\nPanel', {
-    View: class {}, current, home: () => '', props: () => ({}), checking: () => false,
+    View: class {}, current, home: () => '', props: () => ({page: kind}), checking: () => false,
     layout: () => ({ id: 'panel', children: [{ id: 'panel-body', active: 'timeline' }] }),
     snapshot: async () => structuredClone(snapshot), readTextFile: async () => part,
     ScrollHandle: { new: () => ({}) }, theme: () => ({}), readable: () => '',
     div: element, h_flex: element, v_flex: element, prepareTimeline() {},
+    context() {},
     timeline(target, data) {
       const session = data.context.session;
       // Match the address check performed by timeline.js when a quote is submitted.
@@ -54,7 +55,7 @@ function fixture() {
     await task;
     return render();
   };
-  return Object.assign(refresh, { render, text, focus(id) { address = id; } });
+  return Object.assign(refresh, { render, text, panel, focus(id) { address = id; }, setSnapshot(value) { snapshot = value; } });
 }
 
 test('same address and version cannot expose A while B is incomplete or revive old quotes', async () => {
@@ -99,7 +100,7 @@ test('loading, unreadable session and manual retry never revive the old quote', 
   assert.ok(refresh.text.includes('正在加载时间线…'));
   const a = await pending;
   assert.equal(await refresh(null), null);
-  assert.ok(refresh.text.includes('时间线读取中断'));
+  assert.equal(refresh.panel.interrupted, true);
   assert.equal(a.quote(), null);
   const restored = await refresh('A', '1', null, true);
   assert.equal(restored.node, 'first');
@@ -121,4 +122,12 @@ test('late part after switching away and back cannot overwrite a newer snapshot'
   finish(JSON.stringify({nodes:[{id:'late'}]}));
   assert.equal((await pending).node, 'latest');
   assert.equal(a.quote(), null);
+});
+
+test('Context snapshot failure keeps the last readable data and exposes retry', async () => {
+  const refresh = fixture('Context');
+  assert.equal(await refresh('A', '1', 'first'), null);
+  const previous = await refresh(null);
+  assert.equal(previous, null);
+  assert.equal(refresh.panel.interrupted, true);
 });

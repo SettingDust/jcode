@@ -43,6 +43,10 @@ export default class Panel extends View {
       }
       if (!active) return;
     }
+    if (this.kind==='Context' && this.address !== id) {
+      this.address = id;
+      this.interrupted = false;
+    }
     if (!id || this.loading) return;
     const request = this.loading = {};
     const valid = () => this.loading === request && current()?.address === id;
@@ -52,6 +56,7 @@ export default class Panel extends View {
       try {
         const data = await snapshot(id);
         if (!valid()) return;
+        if (!data) throw Error('missing snapshot');
         let nextVersion = null;
         if (isTimeline) {
           const session = data?.context?.session;
@@ -103,10 +108,9 @@ export default class Panel extends View {
         }
         this.interrupted = false;
       } catch (error) {
-        if (!isTimeline) throw error;
         if (valid()) {
-          // A terminal address alone cannot identify the cached session.
-          if (!confirmed) this.retireTimeline();
+          // Keep the last readable Context or Timeline snapshot visible.
+          if (isTimeline && !confirmed) this.retireTimeline();
           this.interrupted = true;
         }
       } finally {
@@ -139,7 +143,7 @@ export default class Panel extends View {
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
     const interrupted = this.interrupted && agent?.address === this.address;
     const retry = () => h_flex().items_center().gap(8).py(6).flex_none()
-      .child(caption(t, this.timelineTarget ? '读取中断，上次读取 '+[this.lastRead.getHours(),this.lastRead.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':') : '时间线读取中断'))
+      .child(caption(t, this.timelineTarget ? '读取中断，上次读取 '+[this.lastRead.getHours(),this.lastRead.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':') : '读取中断，上次内容仍可查看'))
       .child(div().id('retry-timeline').cursor_pointer().child('重试').on_click((_, cx) => this.refresh(cx)));
     if (!isContext && data && this.timelineTarget) {
       return v_flex().size_full().px(9).text_size(12).text_color(t.foreground).bg(t.surface)
@@ -153,9 +157,12 @@ export default class Panel extends View {
       .track_scroll(this.scroll);
     if (!agent) content.child(caption(t, 'Select a local Jcode tab'));
     else if (!isContext) content.child(interrupted ? retry() : caption(t, '正在加载时间线…'));
-    else if (!data) content.child(caption(t, 'Waiting for Jcode session data…'));
+    else if (!data) content.child(interrupted ? retry() : caption(t, 'Waiting for Jcode session data…'));
 
-    else content.child(context(t, data, this.selection));
+    else {
+      if (isContext && interrupted) content.child(retry());
+      content.child(context(t, data, this.selection));
+    }
     return v_flex().size_full().px(15).pb(8).text_size(13).text_color(t.foreground).bg(t.surface)
       .child(head).when(this.kind === 'Timeline' && Boolean(title), el => el.child(div().text_color(t.muted).truncate().pb(8).child(title)))
       .child(div().h(1).bg(t.border).flex_none()).child(content);

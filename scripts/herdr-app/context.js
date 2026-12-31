@@ -81,7 +81,7 @@ function readableBlock(source,item) {
 
 // Keep one explicitly requested entry in memory. Late responses cannot replace a new selection.
 function loadEntry(cx,ctx,state,source,item,index=0,range=null,offset=0,previous=[]) {
-  const entry={loading:true,source:source.id,key:key(item),index,offset,previous};
+  const entry={loading:true,session:ctx.session,source:source.id,key:key(item),index,offset,previous};
   state.entry=entry;
   cx.spawn(async cx=>{
     try {
@@ -93,8 +93,9 @@ function loadEntry(cx,ctx,state,source,item,index=0,range=null,offset=0,previous
     } catch {
       entry.error='无法读取这条记录，请刷新后重试。';
     }
+    if(state.entry!==entry || entry.session!==ctx.session || entry.source!==source.id || entry.key!==key(item))return;
     entry.loading=false;
-    if(state.entry===entry)cx.notify();
+    cx.notify();
   });
 }
 
@@ -149,7 +150,7 @@ function summary(t, item, ctx, state) {
   const box=v_flex().flex_none().gap(8).pt(10);
   const link=(label,id,fn)=>button(text(label,color).hover(e=>e.text_color(t.foreground)),id,fn);
   function read(cx,offset=0) {
-    const page={loading:true,ref:item.ref};
+    const page={loading:true,session:ctx.session,ref:item.ref};
     state.page=page;
     cx.spawn(async cx=>{
       try {
@@ -160,6 +161,7 @@ function summary(t, item, ctx, state) {
         page.text=data.text || '此范围内没有可显示的对话正文。';
         page.next=data.next;
       } catch { page.text='无法读取本地原文，请确认会话仍在本机。'; }
+      if(state.page!==page || page.session!==ctx.session || page.ref!==item.ref)return;
       page.loading=false;
       cx.notify();
     });
