@@ -21,6 +21,8 @@ impl ReadTool {
 
 #[derive(Deserialize)]
 struct ReadInput {
+    #[serde(default)]
+    byte_offset: Option<u64>,
     file_path: String,
     #[serde(default)]
     start_line: Option<usize>,
@@ -135,6 +137,9 @@ impl Tool for ReadTool {
                     "type": "string",
                     "description": "Path to a file."
                 },
+                "byte_offset": {
+                    "type":"integer", "minimum":0, "description":"For session-local jcode-output:// file_path references, resume at a reported byte offset instead of a line number."
+                },
                 "start_line": {
                     "type": "integer",
                     "description": "1-based start line for text files."
@@ -151,6 +156,26 @@ impl Tool for ReadTool {
         let params: ReadInput = serde_json::from_value(input)?;
         let range = normalize_read_range(&params)?;
 
+        if crate::saved_output::is_reference(&params.file_path) {
+            anyhow::ensure!(
+                params.byte_offset.is_none()
+                    || (params.start_line.is_none()
+                        && params.end_line.is_none()
+                        && params.offset.is_none()),
+                "byte_offset cannot be combined with line positions"
+            );
+            return crate::saved_output::read(
+                &params.file_path,
+                range.offset,
+                range.limit,
+                params.byte_offset,
+            )
+            .await;
+        }
+        anyhow::ensure!(
+            params.byte_offset.is_none(),
+            "byte_offset requires a saved tool output reference"
+        );
         let path = ctx.resolve_path(Path::new(&params.file_path));
 
         // Check if file exists

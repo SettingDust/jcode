@@ -274,7 +274,7 @@ impl Tool for AgentGrepTool {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Workspace-relative file or dir. Recursion skips agent state and *.log. Name a file directly."
+                    "description": "Workspace file or directory, or a jcode-output:// reference in grep mode. Recursion skips agent state and *.log."
                 },
                 "glob": {
                     "type": "string",
@@ -302,6 +302,26 @@ impl Tool for AgentGrepTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let params: AgentGrepInput = serde_json::from_value(input)?;
+        if let Some(path) = params
+            .path
+            .as_deref()
+            .filter(|p| crate::saved_output::is_reference(p))
+        {
+            anyhow::ensure!(
+                params.mode == "grep"
+                    && params.glob.is_none()
+                    && params.file_type.is_none()
+                    && !params.paths_only.unwrap_or(false),
+                "Saved output supports grep with query, regex and max_regions"
+            );
+            return crate::saved_output::grep(
+                path,
+                params.query.as_deref().unwrap_or_default(),
+                params.regex.unwrap_or(false),
+                params.max_regions.unwrap_or(DEFAULT_GREP_MAX_REGIONS),
+            )
+            .await;
+        }
         let display_name = summarize_background_search(&params);
         let session_id = ctx.session_id.clone();
         // The search shells out to ripgrep and walks/reads files (and for
@@ -314,13 +334,37 @@ impl Tool for AgentGrepTool {
         // spinner and an unresponsive interrupt. This mirrors how the sibling
         // grep/glob/ls tools offload their work.
         let work_handle = spawn_cancellable_search(move || run_agentgrep_blocking(&params, &ctx));
-        await_or_background_search(
+        let mut result = await_or_background_search(
             work_handle,
             AGENTGREP_FOREGROUND_BUDGET,
             display_name,
             session_id,
         )
-        .await
+        .await?;
+        if crate::saved_output::enabled()
+            && super::output_spill::oversized(&result.output, super::output_spill::Preview::Direct)
+        {
+            let original = std::mem::take(&mut result.output);
+            let first = original.floor_char_boundary(20 * 1024);
+            let end = original
+                .ceil_char_boundary(original.len().saturating_sub(28 * 1024))
+                .max(first);
+            let first = original[..first]
+                .match_indices('\n')
+                .nth(499)
+                .map_or(first, |(i, _)| i + 1);
+            let end = original[end..]
+                .rmatch_indices('\n')
+                .nth(1399)
+                .map_or(end, |(i, _)| i + end + 1);
+            result.output = format!(
+                "{}\n[Search preview truncated; search limits still apply]\n{}",
+                &original[..first],
+                &original[end..]
+            );
+            crate::saved_output::attach(&mut result, original, false).await;
+        }
+        Ok(result)
     }
 }
 

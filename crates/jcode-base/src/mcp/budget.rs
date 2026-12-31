@@ -16,6 +16,7 @@
 //! its token badge) and how to get the full result.
 
 use jcode_core::util::estimate_tokens;
+use jcode_tool_types::ToolOutput;
 use serde_json::Value;
 
 /// Default budget for one MCP tool result.
@@ -32,9 +33,41 @@ const MIN_ARRAY_ITEMS: usize = 2;
 
 /// Fit `text` into `budget_tokens`, returning it unchanged when it already fits.
 pub fn fit_to_budget(text: &str, budget_tokens: usize) -> String {
+    trim_to_budget(text, budget_tokens).unwrap_or_else(|| text.to_owned())
+}
+
+/// Budget rendered MCP content before adding the error prefix.
+pub async fn tool_output(
+    rendered: String,
+    title: String,
+    is_error: bool,
+    accept_large_output: bool,
+) -> ToolOutput {
+    let trimmed = if accept_large_output {
+        None
+    } else {
+        trim_to_budget(&rendered, MCP_RESULT_TOKEN_BUDGET)
+    };
+    let (visible, original) = match trimmed {
+        Some(text) => (text, Some(rendered)),
+        None => (rendered, None),
+    };
+    let mut output = if is_error {
+        ToolOutput::new(format!("Error: {visible}"))
+    } else {
+        ToolOutput::new(visible)
+    }
+    .with_title(title);
+    if let Some(original) = original {
+        crate::saved_output::attach(&mut output, original, false).await;
+    }
+    output
+}
+
+fn trim_to_budget(text: &str, budget_tokens: usize) -> Option<String> {
     let original = estimate_tokens(text);
     if original <= budget_tokens {
-        return text.to_string();
+        return None;
     }
     let fitted = match serde_json::from_str::<Value>(text.trim()) {
         Ok(value) if value.is_object() || value.is_array() => {
@@ -42,11 +75,11 @@ pub fn fit_to_budget(text: &str, budget_tokens: usize) -> String {
         }
         _ => fit_text(text, budget_tokens),
     };
-    format!(
+    Some(format!(
         "{fitted}\n\n{TRIMMED_NOTE_PREFIX}{original} to {} tokens to fit the context budget. \
          Pass accept_large_output: true for the full result, or narrow the request.]",
         estimate_tokens(&fitted)
-    )
+    ))
 }
 
 /// The original and kept token counts of a trimmed result, if it was trimmed.
@@ -204,6 +237,31 @@ fn ceil_char_boundary(text: &str, index: usize) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn only_budget_trimming_attaches_the_rendered_result() {
+        crate::saved_output::scope("session", true, async {
+            let title = "mcp:s:t";
+            let note = format!("{TRIMMED_NOTE_PREFIX}500 to 100 tokens]");
+            let small = tool_output(note.clone(), title.into(), false, false).await;
+            assert_eq!(small.output, note);
+            assert!(small.metadata.is_none());
+
+            let large = "long result ".repeat(MCP_RESULT_TOKEN_BUDGET);
+            let full = tool_output(large.clone(), title.into(), false, true).await;
+            assert_eq!(full.output, large);
+            assert!(full.metadata.is_none());
+
+            let expected = fit_to_budget(&large, MCP_RESULT_TOKEN_BUDGET);
+            let trimmed = tool_output(large, title.into(), true, false).await;
+            assert!(trimmed.output.starts_with(&format!("Error: {expected}")));
+            assert_eq!(trimmed.title.as_deref(), Some(title));
+            let metadata = trimmed.metadata.unwrap();
+            let reference = metadata["output_file"].as_str().unwrap();
+            assert!(reference.starts_with("jcode-output://"));
+        })
+        .await;
+    }
 
     #[test]
     fn results_under_budget_pass_through_untouched() {

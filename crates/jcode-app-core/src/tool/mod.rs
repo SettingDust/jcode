@@ -1,11 +1,11 @@
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to make progress on other useful work that does not depend on its result.";
 
 mod agentgrep;
-pub(crate) mod hashline;
-pub mod codemode_preview;
 pub mod ambient;
 mod apply_patch;
 pub(crate) mod bash;
+pub mod codemode_preview;
+pub(crate) mod hashline;
 pub(crate) mod output_spill;
 #[cfg(windows)]
 pub use bash::fastsh_path;
@@ -1002,7 +1002,15 @@ impl Registry {
         let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
             remote_exec::execute_registered(self, resolved_name, input.clone(), &ctx).await
         } else {
-            tool.execute(input.clone(), ctx.clone()).await
+            let local = !is_custom
+                && bash::SHARED_DEVICE_CALL.try_with(|_| ()).is_err()
+                && !remote_exec::has_remote_worker(&ctx.session_id);
+            crate::saved_output::scope(
+                &ctx.session_id,
+                local,
+                tool.execute(input.clone(), ctx.clone()),
+            )
+            .await
         };
         // A compound caller may still be draining siblings when Stop arrives.
         if let Err(error) = &result

@@ -469,18 +469,13 @@ impl Tool for McpCallTool {
                 }
             }
         }
-        let output = output_parts.join("\n");
-        let output = if accept_large_output {
-            output
-        } else {
-            crate::mcp::budget::fit_to_budget(&output, crate::mcp::budget::MCP_RESULT_TOKEN_BUDGET)
-        };
-        let title = format!("mcp:{}:{}", params.server, params.tool);
-        if result.is_error {
-            Ok(ToolOutput::new(format!("Error: {}", output)).with_title(title))
-        } else {
-            Ok(ToolOutput::new(output).with_title(title))
-        }
+        Ok(crate::mcp::budget::tool_output(
+            output_parts.join("\n"),
+            format!("mcp:{}:{}", params.server, params.tool),
+            result.is_error,
+            accept_large_output,
+        )
+        .await)
     }
 }
 

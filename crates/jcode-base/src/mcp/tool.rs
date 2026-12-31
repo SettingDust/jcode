@@ -75,6 +75,8 @@ impl Tool for McpTool {
             .call_tool(&self.server_name, &self.tool_def.name, input)
             .await?;
 
+        drop(manager);
+
         // Convert MCP content blocks to output string
         let mut output_parts = Vec::new();
         for block in result.content {
@@ -109,19 +111,13 @@ impl Tool for McpTool {
             }
         }
 
-        let output = output_parts.join("\n");
-        let output = if accept_large_output {
-            output
-        } else {
-            super::budget::fit_to_budget(&output, super::budget::MCP_RESULT_TOKEN_BUDGET)
-        };
-        let title = format!("mcp:{}:{}", self.server_name, self.tool_def.name);
-
-        if result.is_error {
-            Ok(ToolOutput::new(format!("Error: {}", output)).with_title(title))
-        } else {
-            Ok(ToolOutput::new(output).with_title(title))
-        }
+        Ok(super::budget::tool_output(
+            output_parts.join("\n"),
+            format!("mcp:{}:{}", self.server_name, self.tool_def.name),
+            result.is_error,
+            accept_large_output,
+        )
+        .await)
     }
 }
 

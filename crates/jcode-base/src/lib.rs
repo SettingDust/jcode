@@ -90,6 +90,7 @@ pub mod registry;
 pub mod runtime_activity;
 pub mod runtime_memory_log;
 pub mod safety;
+pub mod saved_output;
 pub mod scratch_maintenance;
 pub mod session;
 pub mod session_list_cache;

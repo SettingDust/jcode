@@ -157,9 +157,9 @@ impl Tool for WebFetchTool {
         };
 
         let full_len = output.len();
-        let (output, output_truncated) = truncate_output(output);
+        let (preview, original) = truncate_output(output);
 
-        let note = if output_truncated {
+        let note = if original.is_some() {
             format!(
                 "\n\n(output truncated to {MAX_OUTPUT_CHARS} of {full_len} chars; \
                  fetch a more specific URL or anchor for the rest)"
@@ -168,18 +168,23 @@ impl Tool for WebFetchTool {
             String::new()
         };
 
-        Ok(ToolOutput::new(format!(
+        let mut output = ToolOutput::new(format!(
             "Fetched {} ({} bytes)\n\n{}{}",
-            params.url, full_len, output, note
-        )))
+            params.url, full_len, preview, note
+        ));
+        // Keep the potentially sensitive request URL out of the saved body.
+        if let Some(original) = original {
+            jcode_base::saved_output::attach(&mut output, original, truncated).await;
+        }
+        Ok(output)
     }
 }
 
 /// Truncate at a char boundary, preferring to cut at the last newline so the tail
 /// is not a half-formed line.
-fn truncate_output(output: String) -> (String, bool) {
+fn truncate_output(output: String) -> (String, Option<String>) {
     if output.len() <= MAX_OUTPUT_CHARS {
-        return (output, false);
+        return (output, None);
     }
     let mut cut = MAX_OUTPUT_CHARS;
     while cut > 0 && !output.is_char_boundary(cut) {
@@ -190,7 +195,7 @@ fn truncate_output(output: String) -> (String, bool) {
         Some(nl) if nl > MAX_OUTPUT_CHARS / 2 => nl,
         _ => cut,
     };
-    (output[..cut].to_string(), true)
+    (output[..cut].to_string(), Some(output))
 }
 
 mod html_regex {
@@ -514,24 +519,30 @@ mod tests {
     #[test]
     fn caps_output_length() {
         let long = "line of text\n".repeat(MAX_OUTPUT_CHARS);
-        let (out, truncated) = truncate_output(long);
-        assert!(truncated);
+        let (out, original) = truncate_output(long.clone());
+        assert_eq!(original, Some(long));
         assert!(out.len() <= MAX_OUTPUT_CHARS);
     }
 
     #[test]
     fn keeps_short_output_intact() {
-        let (out, truncated) = truncate_output("hello".to_string());
-        assert!(!truncated);
+        let (out, original) = truncate_output("hello".to_string());
+        assert!(original.is_none());
         assert_eq!(out, "hello");
+    }
+
+    #[test]
+    fn exact_byte_budget_needs_no_saved_body() {
+        let body = "a".repeat(MAX_OUTPUT_CHARS);
+        assert_eq!(truncate_output(body.clone()), (body, None));
     }
 
     #[test]
     fn truncation_respects_char_boundaries() {
         // Multi-byte chars straddling the cut must not panic or corrupt output.
         let long = "é".repeat(MAX_OUTPUT_CHARS);
-        let (out, truncated) = truncate_output(long);
-        assert!(truncated);
+        let (out, original) = truncate_output(long.clone());
+        assert_eq!(original, Some(long));
         assert!(out.chars().all(|c| c == 'é'));
     }
 }
