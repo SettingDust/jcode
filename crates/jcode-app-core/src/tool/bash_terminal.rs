@@ -8,17 +8,138 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::{Duration, Instant, timeout, timeout_at};
 
-// Don't use lines(): even a single unterminated line can grow without bound.
-// Preserve a prefix and one extra byte for truncation, then drain to EOF.
-async fn capture(mut pipe: impl AsyncRead + Unpin, prefix: &mut Vec<u8>) -> std::io::Result<()> {
-    (&mut pipe)
-        .take(MAX_OUTPUT_LEN as u64 + 1)
-        .read_to_end(prefix)
-        .await?;
-    tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
-    Ok(())
+use super::output_spill::{MAX_FILE, create_log};
+use tokio::io::AsyncWriteExt;
+
+// Per pipe: retain a bounded raw prefix even if the disk becomes unavailable.
+pub(super) struct Capture {
+    prefix: Vec<u8>,
+    allowed: bool,
+    log: Option<(std::path::PathBuf, tokio::fs::File)>,
+    saved: usize,
+    capped: bool,
+    failed: bool,
 }
 
+impl Capture {
+    pub(super) fn new(allow_spill: bool) -> Self {
+        Self {
+            prefix: Vec::new(),
+            allowed: allow_spill,
+            log: None,
+            saved: 0,
+            capped: false,
+            failed: false,
+        }
+    }
+
+    pub(super) fn prefix(&self) -> &[u8] {
+        &self.prefix
+    }
+
+    async fn save(&mut self, bytes: &[u8]) {
+        if !self.allowed || self.failed || self.capped {
+            return;
+        }
+        // Cancellation during a write must not produce a complete-file claim.
+        self.failed = true;
+        if self.log.is_none() {
+            let Ok(Ok((path, file))) = tokio::task::spawn_blocking(create_log).await else {
+                return;
+            };
+            self.log = Some((path, tokio::fs::File::from_std(file)));
+        }
+        let Some((_, file)) = self.log.as_mut() else {
+            return;
+        };
+        for data in [
+            if self.saved == 0 {
+                self.prefix.as_slice()
+            } else {
+                &[]
+            },
+            bytes,
+        ] {
+            let n = data.len().min(MAX_FILE - self.saved);
+            if file.write_all(&data[..n]).await.is_err() {
+                return;
+            }
+            self.saved += n;
+            if n < data.len() {
+                self.capped = true;
+                break;
+            }
+        }
+        self.failed = false;
+    }
+
+    pub(super) async fn push(&mut self, bytes: &[u8]) {
+        let n = bytes.len().min(MAX_OUTPUT_LEN + 1 - self.prefix.len());
+        self.prefix.extend_from_slice(&bytes[..n]);
+        if self.prefix.len() > MAX_OUTPUT_LEN {
+            self.save(&bytes[n..]).await;
+        }
+    }
+
+    pub(super) async fn into_parts(
+        mut self,
+    ) -> (Vec<u8>, Option<std::path::PathBuf>, Option<String>) {
+        let mut path = None;
+        if let Some((name, mut file)) = self.log.take() {
+            self.failed |= file.flush().await.is_err();
+            drop(file);
+            if self.failed {
+                let _ = tokio::fs::remove_file(name).await;
+            } else {
+                path = Some(name);
+            }
+        }
+        let note = if self.failed {
+            Some("Output truncated: could not save log".to_owned())
+        } else if self.capped {
+            Some(format!("file truncated at {MAX_FILE} bytes"))
+        } else if !self.allowed && self.prefix.len() > MAX_OUTPUT_LEN {
+            Some("Output truncated".to_owned())
+        } else {
+            None
+        };
+        (self.prefix, path, note)
+    }
+    // The combined preview can overflow even when neither stream alone does.
+    pub(super) async fn finish(&mut self, label: &str, truncated: bool, remote: bool) -> String {
+        if !self.allowed
+            || self.prefix.is_empty()
+            || (!truncated && self.log.is_none() && !self.failed)
+        {
+            return String::new();
+        }
+        if self.log.is_none() {
+            self.save(&[]).await;
+        }
+        let (_, path, note) = std::mem::replace(self, Self::new(false)).into_parts().await;
+        if let Some(path) = path {
+            let scope = if remote {
+                " (readable only on the execution device)"
+            } else {
+                ""
+            };
+            let limit = note.map(|msg| format!(" ({msg})")).unwrap_or_default();
+            return format!("\n{label} log{scope}{limit}: {}", path.display());
+        }
+        format!("\nCould not save {label} log. Output truncated.")
+    }
+}
+
+async fn capture(mut pipe: impl AsyncRead + Unpin, stream: &mut Capture) -> std::io::Result<()> {
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        let n = pipe.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        stream.push(&buf[..n]).await;
+    }
+}
 enum End {
     Exit(Option<i32>),
     TimedOut,
@@ -29,8 +150,8 @@ enum End {
 async fn execute(
     mut command: tokio::process::Command,
     deadline: Instant,
-    stdout: &mut Vec<u8>,
-    stderr: &mut Vec<u8>,
+    stdout: &mut Capture,
+    stderr: &mut Capture,
 ) -> Result<End> {
     let mut group = RequestGroup(Some(command.spawn()?));
     let end = async {
@@ -83,8 +204,8 @@ async fn execute(
 async fn execute(
     mut command: tokio::process::Command,
     deadline: Instant,
-    stdout: &mut Vec<u8>,
-    stderr: &mut Vec<u8>,
+    stdout: &mut Capture,
+    stderr: &mut Capture,
 ) -> Result<End> {
     use jcode_sys::windows_job::CommandJob;
     use tokio::process::{ChildStderr, ChildStdout};
@@ -157,15 +278,33 @@ pub(super) async fn run(
                 .with_title(title),
         );
     }
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let allowed = super::SHARED_DEVICE_CALL.try_with(|_| ()).is_err();
+    let (mut stdout, mut stderr) = (Capture::new(allowed), Capture::new(allowed));
     let end = execute(command, deadline, &mut stdout, &mut stderr).await?;
-    let mut text = String::from_utf8_lossy(&stdout).into_owned();
-    if !text.is_empty() && !stderr.is_empty() {
+    terminal_receipt(stdout, stderr, end, title, timeout_ms).await
+}
+
+async fn terminal_receipt(
+    mut stdout: Capture,
+    mut stderr: Capture,
+    end: End,
+    title: &str,
+    timeout_ms: u64,
+) -> Result<ToolOutput> {
+    let mut text = String::from_utf8_lossy(stdout.prefix()).into_owned();
+    if !text.is_empty() && !stderr.prefix().is_empty() {
         text.push('\n');
     }
-    text.push_str(&String::from_utf8_lossy(&stderr));
-    let (mut notice, metadata) = match end {
-        End::Exit(code) => return Ok(command_receipt(text, code, false).await.with_title(title)),
+    text.push_str(&String::from_utf8_lossy(stderr.prefix()));
+    let truncated = text.len() > MAX_OUTPUT_LEN;
+    let mut logs = stdout.finish("stdout", truncated, true).await;
+    logs.push_str(&stderr.finish("stderr", truncated, true).await);
+    let (mut notice, mut metadata) = match end {
+        End::Exit(code) => {
+            let mut receipt = command_receipt(text, code, false).await.with_title(title);
+            receipt.output.push_str(&logs);
+            return Ok(receipt);
+        }
         #[cfg(windows)]
         End::TimedOut => (
             format!(
@@ -193,6 +332,10 @@ pub(super) async fn run(
             notice.push_str("\n... (output truncated)");
         }
     }
+    if truncated {
+        metadata["truncated"] = json!(true);
+    }
+    notice.push_str(&logs);
     Ok(ToolOutput::new(notice)
         .with_metadata(metadata)
         .with_title(title))
@@ -205,11 +348,11 @@ mod windows_tests;
 #[cfg(test)]
 #[tokio::test]
 async fn capture_keeps_only_a_bounded_binary_prefix() {
-    let mut prefix = Vec::new();
+    let mut prefix = Capture::new(false);
     capture(tokio::io::repeat(0xff).take(2_000_000), &mut prefix)
         .await
         .unwrap();
-    assert_eq!(prefix.len(), MAX_OUTPUT_LEN + 1);
+    assert_eq!(prefix.prefix().len(), MAX_OUTPUT_LEN + 1);
 }
 
 #[cfg(all(test, unix))]
@@ -233,4 +376,93 @@ async fn stopping_only_the_leader_does_not_confirm_the_group_outcome() {
         json!({"bash_outcome_unknown":true,"exit_code":null})
     );
     assert!(result.output.contains("Do not replay"));
+}
+
+#[cfg(test)]
+#[test]
+fn emit_pipe_payload() {
+    use std::io::Write;
+    if std::env::var_os("JCODE_TEST_EMIT_PIPE_PAYLOAD").is_none() {
+        return;
+    }
+    for (mut pipe, byte) in [
+        (Box::new(std::io::stdout()) as Box<dyn Write>, 0xfe),
+        (Box::new(std::io::stderr()), 0xfd),
+    ] {
+        pipe.write_all(&vec![byte; MAX_OUTPUT_LEN * 3]).unwrap();
+        pipe.write_all(b"\0tail").unwrap();
+        pipe.flush().unwrap();
+    }
+    std::process::exit(37);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_reads_back_both_real_pipes_and_preserves_exit() {
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    cmd.arg("--exact")
+        .arg(format!("{module}::emit_pipe_payload"))
+        .arg("--nocapture")
+        .env("JCODE_TEST_EMIT_PIPE_PAYLOAD", "1")
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    super::configure_background_command_stdio(&mut cmd);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let receipt = if super::TERMINAL_SUPPORTED {
+        run(cmd, "pipes", 30000, deadline).await.unwrap()
+    } else {
+        // Older Windows toolchains cannot launch a negotiated command job.
+        // Exercise both real pipes with the single-process test fixture.
+        let mut child = cmd.spawn().unwrap();
+        let (mut out, mut err) = (Capture::new(true), Capture::new(true));
+        let (_, _, status) = timeout_at(deadline, async {
+            tokio::try_join!(
+                capture(child.stdout.take().unwrap(), &mut out),
+                capture(child.stderr.take().unwrap(), &mut err),
+                child.wait()
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        terminal_receipt(out, err, End::Exit(status.code()), "pipes", 30000)
+            .await
+            .unwrap()
+    };
+    let meta = receipt.metadata.unwrap();
+    assert_eq!(meta["exit_code"], 37);
+    assert_eq!(meta["truncated"], true);
+    assert!(meta.get("output_file").is_none());
+    for (label, byte) in [("stdout", 0xfe), ("stderr", 0xfd)] {
+        let marker = format!("{label} log (readable only on the execution device): ");
+        let path = receipt
+            .output
+            .lines()
+            .find_map(|line| line.strip_prefix(marker.as_str()))
+            .unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut expected = vec![byte; MAX_OUTPUT_LEN * 3];
+        expected.extend_from_slice(b"\0tail");
+        assert!(bytes.ends_with(&expected));
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_defers_small_stream_and_restricts_shared_capture() {
+    let mut small = Capture::new(true);
+    small.push(b"small stderr").await;
+    assert!(small.log.is_none());
+    assert!(small.finish("stderr", false, true).await.is_empty());
+    let note = small.finish("stderr", true, true).await;
+    let path = note.split_once(": ").unwrap().1;
+    assert_eq!(std::fs::read(path).unwrap(), b"small stderr");
+    std::fs::remove_file(path).unwrap();
+    let mut restricted = Capture::new(false);
+    restricted.push(&vec![0; MAX_OUTPUT_LEN + 10]).await;
+    assert!(restricted.log.is_none());
+    assert!(restricted.finish("stdout", true, true).await.is_empty());
 }

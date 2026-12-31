@@ -34,7 +34,7 @@ impl Preview {
     }
 }
 const MAX_LINES: usize = 2000;
-const MAX_FILE: usize = 100 * 1024 * 1024;
+pub(super) const MAX_FILE: usize = 100 * 1024 * 1024;
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 
 const PARTIAL: &str = "[earlier output truncated]";
@@ -77,8 +77,25 @@ pub(super) fn render(
     tail: Option<usize>,
     mode: Preview,
 ) -> String {
-    let total = text.len();
-    let lines = text.lines().count();
+    render_counts(
+        text,
+        meta,
+        saved,
+        tail,
+        mode,
+        text.len(),
+        text.lines().count(),
+    )
+}
+fn render_counts(
+    text: &str,
+    meta: &mut Value,
+    saved: anyhow::Result<PathBuf>,
+    tail: Option<usize>,
+    mode: Preview,
+    total: usize,
+    lines: usize,
+) -> String {
     let partial = text.starts_with(PARTIAL);
     let label = if partial {
         meta["capture_truncated"] = json!(true);
@@ -123,7 +140,7 @@ pub(super) fn render(
         None => prefix,
     };
     let suffix = &text[text
-        .ceil_char_boundary(total.saturating_sub(budget - head.len()))
+        .ceil_char_boundary(text.len().saturating_sub(budget - head.len()))
         .max(head.len())..];
     let keep = tail.unwrap_or(1500).min(MAX_LINES);
     let end = if keep == 0 {
@@ -143,14 +160,107 @@ pub(super) fn render(
     meta["total_bytes"] = json!(total);
     meta["total_lines"] = json!(lines);
     meta["preview_bytes"] = json!(shown);
-    let mut message = notice(total - shown);
+    let mut message = notice(total.saturating_sub(shown));
     if message.len() > mode.bytes() {
         message = "[Output truncated. File information too long to display.]".into();
     }
     format!("{head}{message}{end}")
 }
 
+// Retain enough at each end for every preview mode. Count lines without
+// allocating an entire log or a potentially unbounded individual line.
+#[derive(Default)]
+pub(super) struct LogSample {
+    pub text: String,
+    pub bytes: usize,
+    pub lines: usize,
+}
+
+impl LogSample {
+    pub(super) async fn read(path: PathBuf) -> std::io::Result<Self> {
+        tokio::task::spawn_blocking(move || Self::from_file(&path)).await?
+    }
+
+    fn from_file(path: &Path) -> std::io::Result<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        if len <= (2 * LIMIT) as u64 {
+            let mut data = Vec::new();
+            file.take(len).read_to_end(&mut data)?;
+            let text = String::from_utf8_lossy(&data).into_owned();
+            return Ok(Self {
+                bytes: data.len(),
+                lines: text.lines().count(),
+                text,
+            });
+        }
+        let mut buf = vec![0u8; LIMIT];
+        let mut lines = 0;
+        let mut left = len;
+        let mut head = String::new();
+        while left > 0 {
+            let n = left.min(LIMIT as u64) as usize;
+            file.read_exact(&mut buf[..n])?;
+            if left == len {
+                head = String::from_utf8_lossy(&buf).into_owned();
+            }
+            lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
+            left -= n as u64;
+        }
+        file.seek(SeekFrom::Start(len - LIMIT as u64))?;
+        file.read_exact(&mut buf)?;
+        lines += usize::from(buf.last() != Some(&b'\n'));
+        head.push_str(&String::from_utf8_lossy(&buf));
+        Ok(Self {
+            text: head,
+            lines,
+            bytes: len as usize,
+        })
+    }
+
+    pub(super) fn preview(
+        &self,
+        path: PathBuf,
+        meta: &mut Value,
+        mode: Preview,
+        tail: Option<usize>,
+    ) -> String {
+        if !oversized(&self.text, mode) && self.bytes == self.text.len() {
+            return self.text.clone();
+        }
+        render_counts(
+            &self.text,
+            meta,
+            std::path::absolute(path).map_err(Into::into),
+            tail,
+            mode,
+            self.bytes,
+            self.lines,
+        )
+    }
+}
+
+pub(super) fn create_log() -> anyhow::Result<(PathBuf, fs::File)> {
+    let dir = crate::storage::jcode_dir()?.join("tool-output");
+    let path = new_log_path(&dir)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&path)?;
+    Ok((path, file))
+}
+
 fn save(dir: &Path, text: &str) -> anyhow::Result<PathBuf> {
+    let path = new_log_path(dir)?;
+    crate::storage::write_text_secret(&path, text)?;
+    Ok(path)
+}
+fn new_log_path(dir: &Path) -> anyhow::Result<PathBuf> {
     let dir = std::path::absolute(dir)?;
     fs::create_dir_all(&dir)?;
     anyhow::ensure!(
@@ -158,7 +268,6 @@ fn save(dir: &Path, text: &str) -> anyhow::Result<PathBuf> {
         "invalid output directory"
     );
     let path = dir.join(format!("tool-{}.log", uuid::Uuid::new_v4().simple()));
-    crate::storage::write_text_secret(&path, text)?;
     // Avoid rescanning a long session's entire history on each snapshot.
     static LAST_SWEEP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if let Ok(mut last) = LAST_SWEEP.try_lock()
@@ -222,6 +331,19 @@ mod tests {
             assert_eq!(result.contains("Running snapshot"), running);
             assert_eq!(result.starts_with('a'), !waiting);
         }
+    }
+    #[tokio::test]
+    async fn big_file_keeps_real_counts_and_utf8_edges() {
+        let d = tempfile::tempdir().unwrap();
+        let text = format!("start\n{}end", "第九行\n".repeat(50000));
+        let path = save(d.path(), &text).unwrap();
+        let log = LogSample::read(path.clone()).await.unwrap();
+        assert!(log.text.len() <= 2 * LIMIT + 6);
+        let mut meta = json!({});
+        let shown = log.preview(path, &mut meta, Preview::Direct, None);
+        assert_eq!(meta["total_bytes"], text.len());
+        assert_eq!(meta["total_lines"], 50002);
+        assert!(shown.starts_with("start") && shown.ends_with("end") && !shown.contains('�'));
     }
     #[test]
     fn saved_utf8_and_long_path() {

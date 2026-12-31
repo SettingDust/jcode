@@ -349,24 +349,19 @@ fn tail_lines(output: &str, lines: usize) -> String {
 }
 
 fn output_preview(
-    output: &str,
+    sample: &output_spill::LogSample,
     tail: Option<usize>,
     path: std::path::PathBuf,
     meta: &mut Value,
     mode: output_spill::Preview,
 ) -> String {
+    let output = sample.text.as_str();
     if tail == Some(0) {
         meta["truncated"] = json!(!output.is_empty());
         return String::new();
     }
-    if output_spill::oversized(output, mode) {
-        return output_spill::render(
-            output,
-            meta,
-            std::path::absolute(path).map_err(Into::into),
-            tail,
-            mode,
-        );
+    if output_spill::oversized(output, mode) || sample.bytes != output.len() {
+        return sample.preview(path, meta, mode, tail);
     }
     let shown = tail.map_or_else(|| output.to_owned(), |n| tail_lines(output, n));
     meta["truncated"] = json!(shown.len() < output.len());
@@ -622,20 +617,22 @@ impl BgTool {
                 } else {
                     params.tail_lines.or(params.lines)
                 };
-                let output = manager.output(&task_id).await;
+                let output = output_spill::LogSample::read(manager.output_path_for(&task_id))
+                    .await
+                    .ok();
                 let status = manager.status(&task_id).await;
                 let notice = status
                     .as_ref()
                     .and_then(|task| missing_receipt_notice(&ctx, task));
                 let output = match output {
                     Some(output) => output,
-                    None if notice.is_some() => String::new(),
+                    None if notice.is_some() => Default::default(),
                     None => anyhow::bail!(
                         "Output not found for task: {}. Task may not exist or output file was deleted.",
                         task_id
                     ),
                 };
-                let mut metadata = json!({"task_id":task_id,"task":status.as_ref().map(|task| task_metadata(manager,task)),"tail_lines":tail,"output_bytes":output.len()});
+                let mut metadata = json!({"task_id":task_id,"task":status.as_ref().map(|task| task_metadata(manager,task)),"tail_lines":tail,"output_bytes":output.bytes});
                 let rendered = output_preview(
                     &output,
                     tail,
@@ -652,7 +649,8 @@ impl BgTool {
                     // Adopted tasks store the transport error in lieu of stdout.
                     // Keep any actual partial output, but not that synthetic reply.
                     if rendered.is_empty()
-                        || status.as_ref().and_then(|s| s.error.as_deref()) == Some(output.as_str())
+                        || status.as_ref().and_then(|s| s.error.as_deref())
+                            == Some(output.text.as_str())
                     {
                         notice
                     } else {
@@ -908,7 +906,10 @@ impl BgTool {
                         });
                         let mut preview_meta = Value::Null;
                         if include_preview
-                            && let Some(full_output) = manager.output(&task.task_id).await
+                            && let Ok(full_output) = output_spill::LogSample::read(
+                                manager.output_path_for(&task.task_id),
+                            )
+                            .await
                         {
                             let tail = Some(
                                 params
@@ -917,7 +918,7 @@ impl BgTool {
                                     .unwrap_or(DEFAULT_WAIT_PREVIEW_LINES),
                             );
                             preview_meta =
-                                json!({"tail_lines":tail,"output_bytes":full_output.len()});
+                                json!({"tail_lines":tail,"output_bytes":full_output.bytes});
                             let preview = output_preview(
                                 &full_output,
                                 tail,
@@ -996,7 +997,11 @@ mod tests {
             let mut meta = json!({});
             assert_eq!(
                 output_preview(
-                    text,
+                    &output_spill::LogSample {
+                        text: text.into(),
+                        bytes: text.len(),
+                        lines: text.lines().count()
+                    },
                     Some(1),
                     "task.log".into(),
                     &mut meta,
@@ -1011,7 +1016,11 @@ mod tests {
             let mut meta = json!({});
             assert!(
                 output_preview(
-                    &"a".repeat(size),
+                    &output_spill::LogSample {
+                        text: "a".repeat(size),
+                        bytes: size,
+                        lines: usize::from(size > 0)
+                    },
                     Some(0),
                     "task.log".into(),
                     &mut meta,
