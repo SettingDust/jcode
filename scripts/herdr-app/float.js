@@ -1,5 +1,5 @@
 import { View, div, svg } from 'gpui-kit';
-import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
+import { h_flex, v_flex } from 'gpui-base';
 import { agents, checking, theme, settings, shared, setShared, layout, run, props, openOverlay, closeOverlay, notify } from 'herdr';
 import { current, snapshot } from './data.js';
 
@@ -26,9 +26,65 @@ function snapDistance(start, size, edges) {
   return nearest;
 }
 
+// Only explicit completion can use the success mark. Decode old and new snapshots alike.
+function workerState(worker) {
+  const status = String(worker.status ?? '').trim().toLowerCase().replace(/[- ]/g,'_');
+  const reason = worker.reason?.trim();
+  const state = (symbol, color, caption, fallback='', attention=false) => ({
+    symbol, color, caption, attention, detail: fallback ? reason || fallback : '',
+  });
+  switch (status) {
+    case 'running': case 'working': case 'streaming': case 'thinking': case 'busy': case 'in_progress':
+      return state('spinner','ansi6',worker.progress || '');
+    case 'completed': case 'done': case 'success': case 'succeeded':
+      return state('circle-check','ansi6','完成');
+    case 'failed': case 'crashed': case 'error':
+      return state('x','ansi1','失败','打开会话查看失败详情',true);
+    case 'blocked': case 'needs_input': case 'waiting_for_input':
+      return state('Ⅱ','ansi3','阻塞','需要输入，请查看原窗口',true);
+    case 'waiting_network': return state('Ⅱ','ansi3','等待','等待网络恢复');
+    case 'stalled': case 'unresponsive': case 'suspected_stall': case 'possibly_stuck': case 'stuck': case 'suspected_stalled':
+      return state('!','ansi3','停滞','暂未收到新进展',true);
+    case 'disconnected': case 'lost': case 'offline':
+      return state('⊘','ansi3','断开','暂时无法确认连接',true);
+    case 'stopped': case 'terminated': return state('■','muted','停止');
+    case 'cancelled': case 'canceled': return state('−','muted','取消');
+    case 'queued': case 'pending': return state('clock','muted','排队',reason);
+    case 'starting': case 'spawned': case 'spawning': case 'initializing': return state('○','accent','启动',reason);
+    case 'waiting': return state('clock','muted','等待',reason);
+    case 'ready': case 'idle': return state('○','muted',status==='ready'?'就绪':'空闲');
+    default: return state('?','muted','未知','暂时无法确认任务状态');
+  }
+}
+
+function workerRows(workers) {
+  const titles = workers.map(w => String(w.task || w.label || 'Worker').replace(/\s+/g,' ').trim());
+  const names = workers.map(w => w.label && w.label !== w.session ? w.label : w.session?.split('_')[1]);
+  const short = titles.map(task => {
+    // Leave the distinguishing suffix visible even when the full title is long.
+    const chars = Array.from(task);
+    return chars.length > 11 ? chars.slice(0,4).join('')+'…'+chars.slice(-6).join('') : task;
+  });
+  return workers.map((worker,i) => {
+    const task = titles[i], name = names[i];
+    const state = workerState(worker);
+    const same = short.indexOf(short[i]) !== short.lastIndexOf(short[i]);
+    const who = name && names.indexOf(name) === names.lastIndexOf(name) ? name : '#'+(i+1);
+    const title = same ? who+' · '+short[i] : short[i];
+    const time = worker.lastActivity && new Date(worker.lastActivity*1000);
+    const last = time && Number.isFinite(time.getTime()) ? '最近活动 '+time.toTimeString().slice(0,8) : '';
+    const inactive = /^(starting|spawned|spawning|initializing|queued|pending)$/i.test(worker.status)
+      || (!worker.session && /^cancelled$|^canceled$/i.test(worker.status));
+    const action = worker.session ? '点击定位窗口或打开原会话' : '点击定位窗口';
+    const tip = [task,name,state.caption,worker.activity,worker.reason || state.detail,last,
+      inactive ? '' : action].filter(Boolean).join(' · ');
+    return {...state, title, tip, inactive, height:state.detail ? 44 : 26};
+  });
+}
+
 export default class Workers extends View {
   init(_, cx) {
-    this.scroll = ScrollHandle.new();
+    this.workerFirst = 0;
     this.more = false;
     if (checking()) return;
     // Layout floats always receive a frame. Use this zero-size view to host native frameless windows.
@@ -47,6 +103,10 @@ export default class Workers extends View {
       const owner = shared(ownerKey(this.key));
       if (!props().tightFrame || (owner && owner !== id)) return closeOverlay(id);
       this.refresh(cx);
+      if (this.highlightUntil <= Date.now()) {
+        this.highlight = this.highlightUntil = undefined;
+        cx.notify();
+      }
     });
   }
   syncWindows() {
@@ -97,6 +157,10 @@ export default class Workers extends View {
     const parent = this.data?.context?.session;
     if (!source || source.address !== this.id || !parent || this.jumping) return;
     const session = worker.session;
+    if (session && (session === parent || !/^session_[\w-]+$/.test(session))) {
+      notify({title:'无法确认子智能体身份',body:'请刷新任务列表后重试。'});
+      return;
+    }
     // Older clients publish the display label in the parallel agents list.
     // Only use it within this coordinator's own Workers tab.
     const label = worker.label || this.data.agents?.[index]?.[0]?.split(' · ')[0];
@@ -124,7 +188,14 @@ export default class Workers extends View {
           run('agent.focus', {terminal:target.address});
         } else if (unknown) {
           notify({title:'暂时无法确认子智能体窗口', body:'部分窗口快照不可用，请稍后重试。'});
-        } else if (session && session !== parent && /^session_[\w-]+$/.test(session)) {
+        } else if (session) {
+          // A new tab takes time to register. Suppress rapid repeated clicks across overlays.
+          const key = 'jcode.openWorker.'+session;
+          if (Date.now()-shared(key) < 4000) {
+            notify({title:'正在打开原会话',body:'请稍候再定位窗口。'});
+            return;
+          }
+          setShared(key,Date.now());
           run('tab.new', {space:source.space, argv:['jcode','--fresh-spawn','--resume',session]});
         } else {
           notify({title:'未找到对应的子智能体窗口', body:'请更新 Jcode 客户端以按会话打开。'});
@@ -137,7 +208,7 @@ export default class Workers extends View {
     if (this.loading || !id) return;
     this.loading = true;
     cx.spawn(async cx => {
-      const data = await snapshot(id);
+      const data = await snapshot(id).catch(() => null);
       this.loading = false;
       if (current()?.address !== id) return;
       const changed = this.id !== id;
@@ -172,7 +243,11 @@ export default class Workers extends View {
           run('layout.show', {id:'panel'});
         }
       }
-      if (changed) this.scroll = ScrollHandle.new();
+      if (changed || this.data?.context?.session !== data?.context?.session) {
+        this.workerFirst = 0;
+        this.workerAnchor = undefined;
+        this.highlight = this.highlightUntil = undefined;
+      }
       if (changed) this.more = false;
       // Replaying a terminal snapshot must not undo a later manual collapse.
       const requestKey = 'jcode.lastWorkerRequest.' + id;
@@ -217,8 +292,6 @@ export default class Workers extends View {
       task: detail && !detail.startsWith('turn-step:') ? detail : title.split(' · ')[0],
       status: title.split(' · ')[1] ?? ''
     }));
-    const running = status => /^(running|working|streaming|thinking|busy|in_progress)$/i.test(status);
-    const active = workers.filter(w => running(w.status)).length;
     const closed = key => shared('jcode.collapsed.'+key) === true;
     const showWorkers = workers.length > 0 || data.workers || this.single==='agents';
     const showCommits = commits.length > 0 || data.unpushed != null;
@@ -252,7 +325,7 @@ export default class Workers extends View {
     };
     const icon = (name, color=t.muted) => svg('mods/jcode-float/'+name+'.svg').size(15).flex_none().text_color(color);
     const colors = {agents:t.accent,changes:t.working,commits:t.ansi2,context:t.ansi4};
-    const heading = (key,title,summary,action,toggle) => {
+    const heading = (key,title,summary,action,toggle,summaryAction) => {
       const hot = this.hover === key;
       const timing = hot ? motion(120) : motion(100,'ease-in-out');
       const pinned = pins.includes(key);
@@ -275,10 +348,11 @@ export default class Workers extends View {
         .child(fade('pin-'+key,hot || pinned,timing,hot || pinned
           ? control('pin',pin,'pin-'+key,pinned ? '取消固定，返回卡片组' : '固定为独立浮窗',pinned ? t.ansi4 : t.foreground)
           : h_flex().w(22).h(26).items_center().justify_center().child(glyph('pin').text_color(t.foreground))))
-        .child(click(summary,'summary-'+key,action))
+        .child(click(summary,'summary-'+key,summaryAction || action))
         .when(!!toggle,e=>e.child(control(closed(key)?'chevron-right':'chevron-down',toggle,'toggle-'+key,
           closed(key)?'展开':'收起',t.muted)));
-      return v_flex().h(38).px(4).py(5).id('header-'+key).on_hover((over,cx)=>{
+      const pad = key==='agents' ? 3 : 5;
+      return v_flex().h(28+2*pad).px(4).py(pad).id('header-'+key).on_hover((over,cx)=>{
         if (over) this.hover=key;
         else if (this.hover===key) this.hover=null;
         cx.notify();
@@ -286,39 +360,88 @@ export default class Workers extends View {
     };
     const row = () => h_flex().h(22).flex_none().items_center().gap(8).px(7).rounded(5).hover(s=>s.bg(t.hover));
     const list = (key,rows) => v_flex().id('list-'+key).max_h(rows*22).px(6).overflow_y_scrollbar().mode('hover');
-    const section = (key,title,summary,body) => {
+    const section = (key,title,summary,body,bodyHeight,summaryAction) => {
       const toggle = () => setShared('jcode.collapsed.'+key,!closed(key));
       const changes = key === 'changes';
       if (!visible(key)) return;
-      const panel = card(key).child(heading(key,title,summary,changes ? () => openTab(key) : toggle,toggle));
+      const panel = card(key).child(heading(key,title,summary,changes ? () => openTab(key) : toggle,toggle,summaryAction));
       // Keep the clipped body mounted so a second click can reverse the native transition.
-      const rows = key==='agents' ? Math.min(4,Math.max(1,workers.length))
-        : changes ? Math.min(5,Math.max(1,files.length))
+      const rows = changes ? Math.min(5,Math.max(1,files.length))
         : Math.min(6,Math.min(commits.length,this.more ? 8 : 3)
           + Number(commits.length>3));
+      // The 224px frame includes a 1px border on both sides.
+      const bottomPadding = key==='agents' ? 2 : 8;
       const content = v_flex().id('fold-'+key).flex_none().overflow_hidden()
-        .h(closed(key) ? 0 : rows*22+8)
+        .h(closed(key) ? 0 : (bodyHeight ?? rows*22)+bottomPadding)
         .transition('height',closed(key) ? motion(140,'ease-in-out') : motion(180))
-        .child(v_flex().flex_none().pb(8).child(changes ? click(body,'open-changes',()=>openTab(key)) : body));
+        .child(v_flex().flex_none().pb(bottomPadding).child(changes ? click(body,'open-changes',()=>openTab(key)) : body));
       panel.child(content);
       stack.child(panel);
     };
     if (showWorkers) {
-      const body = list('agents',4).track_scroll(this.scroll);
-      if (!workers.length) body.child(text('暂无子智能体',t.muted).px(7));
-      workers.forEach((worker,i) => {
-        const {task,status} = worker;
-        const busy = running(status);
-        const symbol = busy ? 'spinner' : /failed|crashed|error/i.test(status) ? 'x'
-          : /waiting|blocked|pending/i.test(status) ? 'clock' : 'circle-check';
-        const mark = glyph(symbol).text_color(busy ? t.ansi2 : symbol==='x' ? t.ansi1 : t.muted);
-        body.child(row().id('worker-'+i).tooltip(task+' · '+status+' · 点击跳转').cursor_pointer()
-          .on_mouse_down('left',stop)
-          .on_click((_,cx)=>{ cx.stop_propagation(); this.jumpWorker(worker,i,cx); })
-          .child(busy && !closed('agents') ? mark.spin(900) : mark)
-          .child(text(task,busy ? t.foreground : t.muted).min_w(0).flex_1().truncate()));
+      const items = workerRows(workers);
+      const running = items.filter(r => r.symbol === 'spinner').length;
+      const attention = items.filter(r => r.attention).length;
+      const count = [running && running+' 运行',attention && attention+' 待办'].filter(Boolean).join(' · ')
+        || (items.length && items.every(r => r.symbol === 'circle-check') ? items.length+' 完成' : items.length+' 项');
+      // A native scroll offset can change before the overlay repaints. Derive both
+      // the visible rows and the footer from one cursor, including variable heights.
+      const last = Math.max(0,items.length-4);
+      const move = index => {
+        this.workerFirst = Math.max(0,Math.min(last,index));
+        this.workerAnchor = this.workerFirst ? workers[this.workerFirst]?.session : undefined;
+      };
+      const anchor = this.workerAnchor ? workers.findIndex(w=>w.session===this.workerAnchor) : -1;
+      const first = Math.min(anchor >= 0 ? anchor : this.workerFirst || 0,last);
+      const end = Math.min(items.length,first+4);
+      const page = items.slice(first,end);
+      const height = page.reduce((h,item)=>h+item.height,0) || 30;
+      const listBody = v_flex().id('list-agents').h(height).px(6).on_scroll_wheel((event,cx)=>{
+        if (!last || !event.delta.y) return;
+        move(first + (event.delta.y > 0 ? -1 : 1));
+        cx.stop_propagation();
+        cx.notify();
       });
-      section('agents','子智能体',text(active+' / '+workers.length,active ? t.ansi2 : t.muted,11),body);
+      if (!items.length) listBody.child(text('暂无子智能体',t.muted).px(7));
+      page.forEach(({symbol,color,caption,title,detail,tip,height:rowHeight},index) => {
+        const i = first+index;
+        const busy = symbol === 'spinner';
+        const mark = symbol.length > 1 ? glyph(symbol).text_color(t[color])
+          : text(symbol,t[color],13).w(15).flex_none();
+        const line = h_flex().h(detail ? 20 : 26).items_center().gap(4)
+          .child(text(title, color==='muted' || symbol==='circle-check' ? t.muted : t.foreground).min_w(0).flex_1().truncate());
+        if (caption) line.child(text(caption,busy ? t.muted : t[color],11).flex_none());
+        const copy = v_flex().flex_1().min_w(0).pt(detail ? 2 : 0).child(line);
+        if (detail) copy.child(text(detail,t[color],11).truncate());
+        const target = workers[i].session || i;
+        const entry = h_flex().items_start().h(rowHeight).flex_none().pl(7).pr(10).gap(6).rounded(5)
+          .when(this.highlight === target,e=>e.bg(t.selected)).hover(s=>s.bg(t.hover))
+          .id('worker-'+i).tooltip(tip).on_mouse_down('left',stop)
+          .child(busy && !closed('agents') ? mark.mt(5).spin(900) : mark.mt(5)).child(copy);
+        if (!items[i].inactive) entry.cursor_pointer().on_click((_,cx)=>{
+          cx.stop_propagation();
+          this.jumpWorker(workers[i],i,cx);
+        });
+        listBody.child(entry);
+      });
+      const body = v_flex().child(listBody);
+      const more = items.length>4;
+      if (more) {
+        const bottom = end === items.length;
+        const hint = bottom ? '回到顶部  ↑' : first ? '下一组  ↓' : '下方还有 '+(items.length-end)+' 项  ↓';
+        body.child(click(h_flex().h(26).px(12).items_center().justify_between().hover(s=>s.bg(t.hover))
+          .child(text((first+1)+'–'+end+' / '+items.length,t.muted,11)).child(text(hint,t.muted,11)),
+          'workers-more',()=>move(bottom ? 0 : end)));
+      }
+      const locate = () => {
+        setShared('jcode.collapsed.agents',false);
+        const i = items.findIndex(item=>item.attention);
+        move(i);
+        this.highlight = workers[i].session || i;
+        this.highlightUntil = Date.now()+1300;
+      };
+      section('agents','子智能体',text(count,attention ? t.ansi3 : t.muted,11).flex_none(),body,
+        height+(more ? 26 : 0),attention ? locate : null);
     }
     const diff = (added,removed) => h_flex().items_center().gap(6)
       .child(text(added == null ? '–' : '+'+added,t.ansi2,11))

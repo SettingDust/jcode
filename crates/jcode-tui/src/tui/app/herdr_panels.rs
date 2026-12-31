@@ -271,12 +271,82 @@ fn usage_summary(input: u64, output: u64, partial: bool, priced: bool) -> String
     format!("{} in ↑ {} out{note}", count(input), count(output))
 }
 
+fn worker_progress<'a>(statuses: impl Iterator<Item = &'a str>) -> Option<String> {
+    let (done, total) = statuses.fold((0, 0), |(done, total), s| {
+        (done + usize::from(s == "completed"), total + 1)
+    });
+    (total > 0).then(|| format!("{done}/{total}"))
+}
+
+struct WorkerTask<'a> {
+    session: &'a str,
+    name: Option<&'a str>,
+    task: &'a str,
+    status: &'a str,
+    blocked: Option<&'a str>,
+    wait: Option<&'a str>,
+    progress: Option<String>,
+    activity: Option<&'a str>,
+    activity_age_secs: Option<u64>,
+}
+
+impl WorkerTask<'_> {
+    fn snapshot(self, now_secs: Option<u64>) -> Value {
+        let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let nonempty = |s: &&str| !s.trim().is_empty();
+        let terminal = matches!(
+            self.status,
+            "completed"
+                | "done"
+                | "failed"
+                | "crashed"
+                | "stopped"
+                | "cancelled"
+                | "canceled"
+                | "error"
+                | "disconnected"
+                | "stalled"
+                | "unresponsive"
+                | "offline"
+        );
+        let blocked = self.blocked.filter(nonempty);
+        let wait = self.wait.filter(nonempty);
+        let (status, reason) = match self.status {
+            status if terminal => (status, None),
+            "waiting_network" => (self.status, blocked.or(wait)),
+            "blocked" => (self.status, blocked.or(wait)),
+            // Only ordinary live states may be superseded by a scoped wait.
+            "running" | "streaming" | "thinking" | "working" | "waiting" | "idle" | "spawned"
+            | "ready" | "in_progress" | "pending" | "" => match blocked {
+                Some(reason) => ("blocked", Some(reason)),
+                None if wait.is_some() => ("waiting", wait),
+                None => (self.status, None),
+            },
+
+            status => (status, None),
+        };
+        // Unix seconds estimated from the last tool/token age, never the status age.
+        let last_activity = self
+            .activity_age_secs
+            .and_then(|age| now_secs?.checked_sub(age));
+        // Use task text only. Runtime detail and output can contain logs.
+        json!({
+            "session": self.session,
+            "label": clean(self.name.filter(nonempty).unwrap_or(self.session)),
+            "task": clean(self.task), "status": status,
+            "reason": reason.map(clean), "progress": self.progress,
+            "activity": self.activity.filter(|s| !terminal && !s.trim().is_empty()).map(clean),
+            "lastActivity": last_activity,
+        })
+    }
+}
+
 fn worker_tasks(app: &App) -> Vec<Value> {
     let mut tasks = Vec::new();
-    let mut push = |session: &str, label: &str, status: &str| {
-        let task = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        tasks.push(json!({"session": session, "task": task, "status": status}));
-    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs());
     if let Some(current) = app.active_client_session_id() {
         for member in app.swarm_members_for_transcript() {
             if member.session_id == current {
@@ -294,7 +364,27 @@ fn worker_tasks(app: &App) -> Vec<Value> {
             .flatten()
             .find(|text| !text.trim().is_empty())
             .unwrap_or("Worker");
-            push(&member.session_id, label, &member.status);
+            let runtime = &member.runtime;
+            let progress = member
+                .todo_progress
+                .filter(|&(_, total)| total > 0)
+                .map(|(done, total)| format!("{done}/{total}"))
+                .or_else(|| worker_progress(runtime.todo_statuses.iter().map(String::as_str)))
+                .or_else(|| worker_progress(todos.iter().map(|t| t.status.as_str())));
+            tasks.push(
+                WorkerTask {
+                    session: &member.session_id,
+                    name: member.friendly_name.as_deref(),
+                    task: label,
+                    status: &member.status,
+                    blocked: runtime.todo_blocked_reason.as_deref(),
+                    wait: runtime.wait_reason.as_deref(),
+                    progress,
+                    activity: active.map(|t| t.content.as_str()),
+                    activity_age_secs: runtime.activity_age_secs,
+                }
+                .snapshot(now),
+            );
         }
     }
     if app.remote_todos_payload.is_some() {
@@ -309,8 +399,14 @@ fn worker_tasks(app: &App) -> Vec<Value> {
                 .0
                 .iter()
                 .filter(|todo| todo.assigned_to.as_ref() == Some(&agent.session_id));
-            let label = assigned
-                .min_by_key(|todo| todo.status != "in_progress")
+            let progress = worker_progress(agent.todo_statuses.iter().map(String::as_str))
+                .or_else(|| worker_progress(assigned.clone().map(|t| t.status.as_str())));
+            let current = assigned.min_by_key(|todo| match todo.status.as_str() {
+                "in_progress" => 0,
+                "completed" => 2,
+                _ => 1,
+            });
+            let label = current
                 .map(|todo| {
                     todo.group
                         .as_deref()
@@ -318,7 +414,28 @@ fn worker_tasks(app: &App) -> Vec<Value> {
                         .unwrap_or(&todo.content)
                 })
                 .unwrap_or("Worker");
-            push(&agent.session_id, label, &agent.status);
+            let unfinished = current.filter(|t| t.status != "completed");
+            tasks.push(
+                WorkerTask {
+                    session: &agent.session_id,
+                    name: agent.name.as_deref(),
+                    task: label,
+                    status: &agent.status,
+                    blocked: unfinished
+                        .and_then(|t| t.requires_user_auth.as_ref())
+                        .map(|auth| auth.reason.as_str()),
+                    wait: agent
+                        .wait_reason
+                        .as_deref()
+                        .or_else(|| unfinished.and_then(|t| t.waiting_reason.as_deref())),
+                    progress,
+                    activity: unfinished
+                        .filter(|t| t.status == "in_progress")
+                        .map(|t| t.content.as_str()),
+                    activity_age_secs: agent.activity_age_secs,
+                }
+                .snapshot(now),
+            );
         }
     }
     tasks
@@ -818,14 +935,52 @@ mod tests {
         assert_eq!(data["agents"], json!(app.worker_groups()));
         assert_eq!(
             data["workerTasks"],
-            json!([{"session":"child", "task":"修复 快照", "status":"running"}])
+            json!([{"session":"child", "task":"修复 快照", "status":"running",
+                "label":"child", "reason":null, "progress":"1/2", "activity":"添加测试", "lastActivity":null}])
         );
         app.remote_swarm_members[0].task_label = Some(" ".into());
         app.remote_swarm_members[0].status = "waiting".into();
         assert_eq!(
             snapshot(&app, "test", "")["workerTasks"],
-            json!([{"session":"child", "task":"添加测试", "status":"waiting"}])
+            json!([{"session":"child", "task":"添加测试", "status":"waiting",
+                "label":"child", "reason":null, "progress":"1/2", "activity":"添加测试", "lastActivity":null}])
         );
+    }
+
+    #[test]
+    fn worker_task_terminal_overrides_block_and_wait() {
+        let task = |status: &'static str| {
+            super::WorkerTask {
+                session: "child",
+                name: Some(" Duck "),
+                task: "Build",
+                status,
+                blocked: Some("Needs authentication"),
+                wait: Some("Waiting for tests"),
+                progress: Some("2/3".into()),
+                activity: Some("Testing"),
+                activity_age_secs: Some(12),
+            }
+            .snapshot(Some(1_700_000_000))
+        };
+        let blocked = task("running");
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["label"], "Duck");
+        assert_eq!(blocked["reason"], "Needs authentication");
+        assert_eq!(blocked["lastActivity"], 1_699_999_988);
+        for status in [
+            "completed",
+            "failed",
+            "stopped",
+            "crashed",
+            "disconnected",
+            "stalled",
+        ] {
+            let row = task(status);
+            assert_eq!(row["status"], status);
+            assert!(row["reason"].is_null());
+            assert!(row["activity"].is_null());
+        }
     }
 
     #[test]
