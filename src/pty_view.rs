@@ -176,15 +176,43 @@ pub async fn view(task: &str, mut automatic: bool) -> Result<()> {
                 attempts = 0;
                 shell = latest;
             }
-            match shell.view().await {
-                Ok(s) => {
-                    disconnected = false;
-                    text = s;
-                }
-                Err(_) => {
-                    disconnected = true;
-                    if matches!(shell.live().await, Ok(false)) && status == Status::Running {
-                        status = Status::Unknown;
+            // Keep one read in flight. Under load, the two Core queries in view()
+            // can outlast the entire grace period. A receipt starts the clock
+            // independently, and the last read gets only the remaining time.
+            if !automatic || finished_at.is_none() {
+                let read = async {
+                    match shell.view().await {
+                        Ok(screen) => Ok(screen),
+                        Err(_) => Err(matches!(shell.live().await, Ok(false))),
+                    }
+                };
+                tokio::pin!(read);
+                loop {
+                    tokio::select! {
+                        result = &mut read => {
+                            match result {
+                                Ok(s) => {
+                                    disconnected = false;
+                                    text = s;
+                                }
+                                Err(ended) => {
+                                    disconnected = true;
+                                    if ended && status == Status::Running {
+                                        status = Status::Unknown;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(100)), if automatic => {
+                            if let Ok(Some(code)) = shell.receipt_code() {
+                                status = Status::Exited(code);
+                                let elapsed = finished_at.get_or_insert_with(std::time::Instant::now).elapsed();
+                                if auto_close(automatic, status, elapsed) {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
