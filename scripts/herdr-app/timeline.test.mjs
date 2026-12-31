@@ -8,10 +8,16 @@ function fixture(theme={},clock=Date){
   const styles=new Map();
   const hovered=new Set(),tooltips=[],tips=new Map(), timers=[], calls=[], jobs=[], buttons=new Map(), texts=[], motions=[];
   let terminal='t1';
+  const mounted=new WeakSet();
   function element(){
     let id,text;
     const props={};
     const proxy=new Proxy({}, {get:(_,name)=>(a,b)=>{
+      assert.ok(!mounted.has(proxy),'Cannot change a GPUI element after adding it to a parent');
+      if(name==='child'&&a&&typeof a==='object'){
+        assert.ok(!mounted.has(a),'GPUI elements are single use');
+        mounted.add(a);
+      }
       if(name==='id')styles.set(id=a,props);
       if(['bg','opacity','top','bottom','left','size','on_hover','on_mouse_down','on_mouse_up'].includes(name))props[name]=b??a;
       if(name==='hover'){hovered.add(id);a({bg:color=>props.hoverBg=color});}
@@ -184,16 +190,14 @@ test('thread, quote and question use stable session and node even after a refres
   assert.ok(!texts.join('').includes('其他讨论'));
   feed.nodes.push({...feed.nodes.at(-1),id:'latest'});render();
   await click('discussion');await click('ask');assert.deepEqual(calls[1],{session:'s',node:'linked',action:'ask',text:'核对一下'});
-  await click('quote');assert.equal(calls.length,2);await click('confirm-quote');
-  assert.deepEqual(calls[2],{session:'s',node:'linked',action:'quote',text:'核对一下'});
-  assert.ok(!state.quoteDraft);
+  await click('quote');
+  assert.deepEqual(calls[2],{session:'s',node:'linked',action:'quote',text:''});
   assert.equal(state.node,'linked');await click('back');
   assert.equal(state.expanded,'linked');
-  await click('quote-linked');leave();await click('confirm-quote');assert.equal(calls.length,3);
-  await click('cancel-quote');assert.ok(texts.includes('other'));
+  leave();await click('quote-linked');assert.equal(calls.length,3);
 });
 
-test('quote confirmation preserves the draft and cancel never submits',async()=>{
+test('one click quotes only the source and preserves unsent discussion text',async()=>{
   const {feed,click,state,texts,calls}=fixture();
   feed.thread={id:'linked',busy:true,comments:[{role:'assistant',text:'回答'}]};
   feed.nodes[2].evidence='测试记录';
@@ -201,8 +205,8 @@ test('quote confirmation preserves the draft and cancel never submits',async()=>
   await click('proof-linked');await click('ask');assert.equal(calls.length,1);
   assert.ok(texts.includes('公开进展原文')&&texts.includes('测试记录'));
   const draft=state.drafts.get('linked');
-  await click('quote');assert.equal(state.quoteDraft,draft);assert.ok(texts.some(x=>x.includes('不会自动发送')));
-  await click('cancel-quote');assert.equal(state.drafts.get('linked'),draft);assert.equal(calls.length,1);
+  await click('quote');assert.equal(state.drafts.get('linked'),draft);
+  assert.deepEqual(calls.slice(1),[{session:'s',node:'linked',action:'quote',text:''}]);
   assert.ok(texts.includes('助手 · 回答'));
 });
 
@@ -282,10 +286,8 @@ test('structured summary keeps one conclusion and quotes it separately from the 
   assert.ok(!hasButton('raw')&&!hasButton('summary-source-brief-linked'));
   assert.ok(texts.includes('检查正式窗口。')&&!texts.includes('测试通过')&&!texts.includes('internal'));
   const scroll=state.events;
-  await click('quote-summary-brief');assert.ok(texts.includes('测试通过。'));
-  const draft=state.quoteDraft;await click('cancel-quote');assert.equal(calls.length,0);
-  await click('quote-summary-brief');assert.equal(state.quoteDraft,draft);
-  await click('confirm-quote');assert.deepEqual(calls,[{session:'s',node:'brief',action:'quote',text:'核对一下'}]);
+  await click('quote-summary-brief');
+  assert.deepEqual(calls,[{session:'s',node:'brief',action:'quote',text:''}]);
   assert.equal(state.inlineReport,'brief');assert.equal(state.events,scroll);
 });
 
@@ -455,6 +457,31 @@ test('all tasks expand without hiding the selected task',async()=>{
   await click('all-tasks');await click('task5');await click('all-tasks');
   assert.equal(state.task,'5');assert.ok(texts.includes('任务5')&&texts.includes('暂无对应进展'));
   await click('task5');assert.equal(state.task,null);
+});
+
+test('compact history retains the task link and reveals evidence without moving the hover target',async()=>{
+  const {feed,render,click,texts,hasButton,tooltips}=fixture();
+  const past=feed.nodes.at(-1);
+  Object.assign(past,{status:'completed',title:'在共享服务重载前保留阅读位置和草稿',detail:'原始核查记录'});
+  feed.projection=[{id:'other',level:'overview'},{id:past.id,level:'overview'}];
+  render();
+  assert.ok(tooltips.includes(past.title)&&hasButton('tag-linked-a'));
+  assert.ok(!texts.includes(past.detail));
+  await click('linked');assert.ok(texts.includes(past.detail));
+  await click('toggle-linked');assert.ok(!texts.includes(past.detail));
+  await click('level-standard');assert.ok(texts.includes(past.detail));
+  await click('level-overview');assert.ok(!texts.includes(past.detail));
+  past.status='failed';render();assert.ok(texts.includes('⊗')&&texts.includes(past.detail));
+  past.status='needs_review';render();assert.ok(texts.includes('◆')&&texts.includes('待确认'));
+});
+
+test('completed summary uses one row, preserving the full picker and empty progress guidance',async()=>{
+  const {feed,render,texts,click}=fixture();
+  feed.objectives[0].tasks.push({id:'b',title:'复验',status:'completed'});
+  Object.assign(feed,{projection:[],todoSummary:['b','a']});
+  render();assert.ok(texts.includes('复验')&&!texts.includes('构建')&&texts.includes('✓ 已完成'));
+  assert.ok(texts.includes('当前目标还没有公开进展'));
+  await click('all-tasks');assert.ok(texts.includes('构建')&&texts.includes('复验'));
 });
 
 test('sparse delivery preserves real milestones and leaves goal updates unnumbered',async()=>{
@@ -658,9 +685,9 @@ test('frozen rows and summaries retain exact source versions until now',async()=
   await click('summary-source-r-linked@2');assert.ok(texts.includes('旧版本'));
   assert.equal(calls.at(-1).node,'linked@2');await click('back');
 
-  await click('summary-quote-r-linked@2');assert.ok(texts.some(x=>x.includes('不会自动发送')));
-  await click('confirm-quote');assert.equal(calls.at(-1).node,'linked@2');assert.equal(calls.at(-1).action,'quote');
-  assert.equal(state.node,null);assert.equal(state.inlineReport,'r');assert.ok(!state.quoteDraft);
+  await click('summary-quote-r-linked@2');
+  assert.deepEqual(calls.at(-1),{session:'s',node:'linked@2',action:'quote',text:''});
+  assert.equal(state.node,null);assert.equal(state.inlineReport,'r');
   for(let i=0;i<3;i++)await click('return-live');assert.ok(texts.includes('linked'));await click('now');assert.ok(texts.includes('新版本')&&!texts.includes('新摘要'));
 });
 
@@ -949,8 +976,8 @@ test('a disappeared work falls back to the nearest visible time and missing sour
   feed.sources={'linked@3':{...feed.nodes[2],id:'linked@3'}};
   feed.revision=3;render();await click('linked');await click('reports');await click('summary-s');await click('all-sources');
   assert.ok(!hasButton('summary-quote-s-linked'));await click('summary-quote-s-linked@3');
-  feed.sources={};feed.revision=4;render();assert.ok(!hasButton('confirm-quote')&&texts.includes('来源已移出历史'));
-  await click('back');feed.nodes.pop();feed.projection.shift();feed.revision=5;
+  feed.sources={};feed.revision=4;render();assert.ok(!hasButton('summary-quote-s-linked@3')&&texts.includes('来源已移出历史'));
+  feed.nodes.pop();feed.projection.shift();feed.revision=5;
   for(let i=0;i<3;i++)await click('return-live');
   assert.equal(state.selected,'other');assert.equal(state.expanded,null);assert.equal(state.events.index,0);
 });
@@ -1029,8 +1056,8 @@ test('projected reading bookmark survives preview, filter, refresh, source and q
   assert.ok(!texts.includes('新标题'));await click('clear');
   assert.equal(state.events,scroll);assert.equal(scroll.y,26);assert.ok(hasButton('proof-old')&&hasButton('proof-other'));
   await click('proof-other');await click('back-work');assert.equal(state.events,scroll);
-  await click('quote-other');assert.ok(texts.includes('追加后可在主输入栏移除，补充文字保留'));
-  await click('cancel-quote');assert.equal(calls.length,1);assert.equal(state.events,scroll);
+  await click('quote-other');assert.equal(calls.length,2);assert.equal(state.events,scroll);
+  assert.deepEqual(calls.at(-1),{session:'s',node:'other',action:'quote',text:''});
   await click('updates');assert.ok(texts.includes('新标题'));
 });
 
@@ -1077,7 +1104,7 @@ test('projected rows highlight the full rail through press and expanded proof',a
   assert.equal(part('line').opacity,0);assert.equal(motions.length,0);
 });
 test('hover leaves work text unadorned and quote opens independently',async()=>{
-  const {feed,state,render,click,hovered,tooltips,motions,texts,styles,cx}=fixture();
+  const {feed,state,render,click,hovered,tooltips,motions,texts,styles,cx,hasButton}=fixture();
   feed.revision=3;feed.nodes.forEach((n,i)=>n.seq=i+1);
   feed.projection=feed.nodes.map(({id})=>({id,level:'overview'}));render();
   const normal=[...texts];state.hovered='other';render();
@@ -1086,10 +1113,10 @@ test('hover leaves work text unadorned and quote opens independently',async()=>{
   assert.ok(!tooltips.includes('other')&&tooltips.includes('引用到主输入栏'));
   assert.ok(!motions.some(([id])=>id==='work-wash-other'));
   assert.ok(motions.some(([id,k,d])=>id==='timeline-quote-other'&&k==='opacity'&&d===90));
-  await click('quote-other');assert.ok(state.quoteDraft);assert.notEqual(state.expanded,'other');
+  await click('quote-other');assert.ok(!hasButton('confirm-quote'));assert.notEqual(state.expanded,'other');
   styles.get('arrival-linked').on_hover(true,cx);render();
-  for(const part of ['line','halo','dot'])assert.equal(styles.get(`work-${part}-linked`).opacity,0);
-  assert.equal(styles.get('timeline-quote-linked').opacity,0);
+  assert.equal(styles.get('work-dot-linked').opacity,1);
+  assert.equal(styles.get('timeline-quote-linked').opacity,1);
 });
 
 test('Todo and picker share one selected surface and preserve the full task hint',async()=>{
@@ -1123,7 +1150,7 @@ test('reselecting a segment preserves reading handles, open source list and draf
 });
 
 test('report display removes paired bold before splitting and clipping without rewriting raw text or quotes',async()=>{
-  const {feed,render,click,texts}=fixture();
+  const {feed,render,click,texts,calls}=fixture();
   const headline='**'+ '长'.repeat(50)+'**';
   const text='原文 **保留**';
   Object.assign(feed.reports[0],{text,progress:[headline,'**测试通过。**'],next:['**核对** `src/**/*.rs` 后发布 **未配对']});
@@ -1132,5 +1159,6 @@ test('report display removes paired bold before splitting and clipping without r
   await click('summary-legacy');assert.ok(texts.includes('长'.repeat(50)));
   assert.ok(texts.includes('测试通过。')&&texts.includes('核对 src/**/*.rs 后发布 **未配对'));
   await click('raw');assert.ok(texts.includes(text));
-  await click('quote-summary-legacy');assert.ok(texts.includes(headline));
+  await click('quote-summary-legacy');assert.ok(texts.includes(text));
+  assert.deepEqual(calls,[{session:'s',node:'legacy',action:'quote',text:''}]);
 });

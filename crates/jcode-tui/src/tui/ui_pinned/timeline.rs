@@ -85,9 +85,12 @@ fn publish_work_rows(body: Rect, visible: &mut [Line<'static>], owners: Vec<Opti
                     .contains(ratatui::style::Modifier::BOLD)
             {
                 edge.style = edge.style.fg(header_icon_color());
-                if edge.content.starts_with('○')
-                    && let Some(stamp) = spans.next()
-                {
+                let stamp = match edge.content.as_ref() {
+                    "○ " => spans.next(),
+                    " " => spans.nth(1), // Skip the status mark on compact rows.
+                    _ => None,
+                };
+                if let Some(stamp) = stamp {
                     stamp.style = stamp.style.fg(header_icon_color());
                 }
             }
@@ -419,6 +422,7 @@ fn rows_with_owners(
     let mut lead = false;
     let delivery = content.contains("时间线 · 已交付");
     let mut owner = None;
+    let mut history = false;
     let mut work = false;
     for (index, row) in content
         .lines()
@@ -586,7 +590,7 @@ fn rows_with_owners(
             }
             let mut item = if matches!(left, "▶" | "▷") {
                 highlighted = left == "▶";
-                let mut fields = right.splitn(4, '\t');
+                let mut fields = right.splitn(5, '\t');
                 let time = fields.next().unwrap_or_default();
                 summary = time == "摘要";
                 lead = summary;
@@ -595,6 +599,64 @@ fn rows_with_owners(
                 work = !summary;
                 if work {
                     owner = fields.next().and_then(|index| index.parse().ok());
+                    if let (Some(index), Some(status)) = (owner, fields.next()) {
+                        if index > 0 && !history {
+                            history = true;
+                            result.push(fit(
+                                &Line::styled("较早的工作", Style::default().fg(dim_color())),
+                                width,
+                            ));
+                            owners.resize(result.len(), None);
+                        }
+                        if highlighted {
+                            anchor = Some(result.len());
+                        }
+                        let (mark, state, color) = match status {
+                            "completed" => ("✓", "已完成", success_color()),
+                            "failed" => ("×", "失败", error_color()),
+                            "blocked" => ("!", "受阻", warning_color()),
+                            "needs_review" | "needs_user" => ("!", "待确认", warning_color()),
+                            "waiting" => ("○", "等待中", warning_color()),
+                            "cancelled" => ("–", "已取消", dim_color()),
+                            "in_progress" => ("●", "进行中", accent_color()),
+                            _ => ("○", "", dim_color()),
+                        };
+                        let edge = Span::styled(
+                            if highlighted { "›" } else { " " },
+                            rail_style(highlighted),
+                        );
+                        let mut spans = vec![
+                            edge,
+                            Span::styled(format!("{mark} "), Style::default().fg(color)),
+                            Span::styled(format!("{time}  "), rail_style(highlighted)),
+                        ];
+                        if index == 0 {
+                            spans.push(Span::styled(state, Style::default().fg(color)));
+                            result.push(fit(&Line::from(spans), width));
+                            spans = vec![Span::raw("   ")];
+                        }
+                        spans.push(Span::styled(
+                            title.to_owned(),
+                            if highlighted {
+                                rail_style(true)
+                            } else if index == 0 {
+                                Style::default().add_modifier(ratatui::style::Modifier::BOLD)
+                            } else {
+                                Style::default()
+                            },
+                        ));
+                        result.push(work_columns(
+                            Line::from(spans),
+                            label,
+                            if label.starts_with(|c: char| c.is_ascii_digit()) {
+                                accent_color()
+                            } else {
+                                tool_color()
+                            },
+                            width,
+                        ));
+                        continue;
+                    }
                 }
                 if highlighted {
                     anchor = Some(result.len());
@@ -1313,6 +1375,31 @@ mod layout_tests {
         assert_eq!(timeline_node_at(10, 5), None);
         clear_timeline_hits();
         assert_eq!(HOVER.with(|hover| hover.get()), None);
+    }
+    #[test]
+    fn live_compact_history_at_42_columns() {
+        let content = "时间线\t概览\n▷\t09:11\t共享服务仍在运行旧版\t\t0\tin_progress\n▿ 四个入口已更新，连接旧服务的会话仍在使用旧版会话树。\n▶\t09:08\t终端复验超长中文标题需要保留最后的结论未通过\t01\t1\tfailed\n▷\t09:08\t完成安装\t\t2\tcompleted";
+        for width in [42, 26] {
+            let view = layout(content, width);
+            let (lines, anchor) = &view.rows;
+            assert!(lines.iter().all(|l| l.width() <= width));
+            assert!(lines[1].to_string().contains("● 09:11  进行中"));
+            assert!(lines[2].to_string().contains("共享服务"));
+            let i = *anchor;
+            assert!(view.owners[1..i - 1].iter().all(|o| *o == Some(0)));
+            assert_eq!(view.owners[i - 1], None);
+            assert_eq!(lines[i - 1].to_string(), "较早的工作");
+            assert_eq!(&view.owners[i..], &[Some(1), Some(2)]);
+            let selected = lines[i].to_string();
+            assert!(
+                selected.starts_with("›× 09:08")
+                    && selected.contains("未通过")
+                    && selected.ends_with("01"),
+                "{selected}"
+            );
+            assert_eq!(lines[i].spans[0].style.fg, Some(accent_color()));
+            assert!(lines[i + 1].to_string().starts_with(" ✓ 09:08"));
+        }
     }
     #[test]
     fn live_selection_and_outcome_at_42_columns() {

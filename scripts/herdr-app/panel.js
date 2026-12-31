@@ -22,61 +22,105 @@ export default class Panel extends View {
     this.refresh(cx);
     cx.timer.every(1000, cx => this.refresh(cx));
   }
+  retireTimeline() {
+    if (this.timelineTarget) this.timelineTarget.id = null;
+    this.timelineTarget = null;
+    leaveTimeline(this.selection);
+  }
   refresh(cx) {
     const id = current()?.address;
     if (this.kind==='Timeline') {
       const find=(n,key)=>n?.id===key?n:n?.children?.map(c=>find(c,key)).find(Boolean);
       const panel=find(layout(),'panel');
       this.timelineWidth=panel?.size?.px;
-      if (!id || !panel || panel.hidden || find(panel,'panel-body')?.active!=='timeline') {
-        leaveTimeline(this.selection);
-        return;
+      const active = id && panel && !panel.hidden && find(panel,'panel-body')?.active==='timeline';
+      if (this.address !== (active ? id : null)) {
+        this.retireTimeline();
+        this.address = active ? id : null;
+        this.loading = null;
+        this.interrupted = false;
+        cx.notify();
       }
+      if (!active) return;
     }
     if (!id || this.loading) return;
-    this.loading = true;
+    const request = this.loading = {};
+    const valid = () => this.loading === request && current()?.address === id;
+    const isTimeline = this.kind === 'Timeline';
     cx.spawn(async cx => {
-      const data = await snapshot(id);
-      if(this.kind==='Timeline' && data?.timeline?.parts){
-        const {version,parts}=data.timeline;
-        try {
-          if(this.version===version && this.id===id && this.data?.context?.session===data.context?.session && this.data?.timeline?.nodes){
-            data.timeline=this.data.timeline;
-          }else{
-            if(!/^\d+$/.test(version)||!Number.isSafeInteger(parts)||parts<1)throw Error('invalid history');
-            const chunks=[];
-            for(let i=0;i<parts;i++){
-              const chunk=await readTextFile(home()+'/.jcode/herdr-panels/'+id+'.timeline-'+version+'-'+i+'.part');
-              if(!chunk)throw Error('history changed');
-              chunks.push(chunk);
-            }
-            data.timeline=JSON.parse(chunks.join(''));
+      let confirmed = false;
+      try {
+        const data = await snapshot(id);
+        if (!valid()) return;
+        let nextVersion = null;
+        if (isTimeline) {
+          const session = data?.context?.session;
+          if (!session) throw Error('missing session');
+          confirmed = true;
+          if (this.id !== id || this.data?.context?.session !== session) {
+            // Quote callbacks read their target at click time. Retire it before any part read.
+            this.retireTimeline();
+            this.data = this.version = this.id = null;
+            cx.notify();
           }
-        }catch{this.loading=false;return;}
-        if(current()?.address===id)this.version=version;
-      }else this.version=null;
-      this.loading = false;
-      if (current()?.address !== id) return;
-      if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
-        this.scroll = ScrollHandle.new();
-        if (this.selection) { if(this.kind==='Timeline')leaveTimeline(this.selection); this.selection.page = null; this.selection.entry = null; }
-        const session = data?.context?.session;
-        this.selection = this.sessions.get(session) || {};
-        if (session) {
-          this.sessions.delete(session);
-          this.sessions.set(session, this.selection);
-          if (this.sessions.size > 32) this.sessions.delete(this.sessions.keys().next().value);
+          const {version, parts} = data.timeline ?? {};
+          if (parts !== undefined) {
+            if(!/^\d+$/.test(version)||!Number.isSafeInteger(parts)||parts<1)throw Error('invalid history');
+            nextVersion = version;
+            if (this.version === version && this.data?.timeline?.nodes) {
+              data.timeline = this.data.timeline;
+            } else {
+              const chunks=[];
+              for(let i=0;i<parts;i++){
+                const chunk=await readTextFile(home()+'/.jcode/herdr-panels/'+id+'.timeline-'+version+'-'+i+'.part');
+                if (!valid()) return;
+                if(!chunk)throw Error('history changed');
+                chunks.push(chunk);
+              }
+              data.timeline=JSON.parse(chunks.join(''));
+            }
+          }
+          if ((parts !== undefined || data.timeline != null) && !Array.isArray(data.timeline?.nodes)) throw Error('invalid history');
+        }
+        if (this.id !== id || this.data?.context?.session !== data?.context?.session) {
+          this.scroll = ScrollHandle.new();
+          if (this.selection) { if(this.kind==='Timeline')leaveTimeline(this.selection); this.selection.page = null; this.selection.entry = null; }
+          const session = data?.context?.session;
+          this.selection = this.sessions.get(session) || {};
+          if (session) {
+            this.sessions.delete(session);
+            this.sessions.set(session, this.selection);
+            if (this.sessions.size > 32) this.sessions.delete(this.sessions.keys().next().value);
+          }
+        }
+        if(this.kind==='Timeline'&&this.selection)prepareTimeline(this.selection,data?.timeline,cx);
+        this.id = id;
+        this.data = data;
+        this.version = nextVersion;
+        if (isTimeline) {
+          this.timelineTarget ??= { id, selection: this.selection };
+          this.lastRead = new Date();
+        }
+        this.interrupted = false;
+      } catch (error) {
+        if (!isTimeline) throw error;
+        if (valid()) {
+          // A terminal address alone cannot identify the cached session.
+          if (!confirmed) this.retireTimeline();
+          this.interrupted = true;
+        }
+      } finally {
+        if (this.loading === request) {
+          this.loading = null;
+          if (isTimeline && current()?.address !== id) this.retireTimeline();
+          cx.notify();
         }
       }
-      if(this.kind==='Timeline'&&this.selection)prepareTimeline(this.selection,data?.timeline,cx);
-      this.id = id;
-      this.data = data;
-      cx.notify();
     });
   }
   render(cx) {
     const t = theme(), agent = current();
-    const data = agent && agent.address === this.id ? this.data : null;
+    const data = agent && agent.address === this.id && (this.kind === 'Context' || this.timelineTarget) ? this.data : null;
     const close = () => run('layout.hide', {id:'panel'});
     const title = data?.title || readable(agent?.title ?? '');
     const isContext = this.kind === 'Context';
@@ -93,9 +137,14 @@ export default class Panel extends View {
       })
       .child(div().id('close-panel').w(24).h(24).rounded(5).flex().items_center().justify_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).on_mouse_down('left', (_,cx) => cx.stop_propagation()).on_click(close).when(isContext,e=>e.text_size(18).text_color(t.muted)).child(isContext ? '✕' : '×'));
-    if (!isContext && data && agent) {
+    const interrupted = this.interrupted && agent?.address === this.address;
+    const retry = () => h_flex().items_center().gap(8).py(6).flex_none()
+      .child(caption(t, this.timelineTarget ? '读取中断，上次读取 '+[this.lastRead.getHours(),this.lastRead.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':') : '时间线读取中断'))
+      .child(div().id('retry-timeline').cursor_pointer().child('重试').on_click((_, cx) => this.refresh(cx)));
+    if (!isContext && data && this.timelineTarget) {
       return v_flex().size_full().px(9).text_size(12).text_color(t.foreground).bg(t.surface)
-        .child(timeline(this,data,t,cx,close));
+        .when(interrupted, el => el.child(retry()))
+        .child(timeline(this.timelineTarget,data,t,cx,close));
     }
     const content = v_flex().id('jcode-scroll').flex_1().min_h(0).gap(8).py(8).pr(isContext ? 0 : 5)
       // The hover scrollbar overlays the rightmost Context actions on long entries.
@@ -103,6 +152,7 @@ export default class Panel extends View {
       .when(!isContext, el => el.overflow_y_scrollbar().mode('hover'))
       .track_scroll(this.scroll);
     if (!agent) content.child(caption(t, 'Select a local Jcode tab'));
+    else if (!isContext) content.child(interrupted ? retry() : caption(t, '正在加载时间线…'));
     else if (!data) content.child(caption(t, 'Waiting for Jcode session data…'));
 
     else content.child(context(t, data, this.selection));

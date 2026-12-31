@@ -1657,7 +1657,7 @@ impl Browser {
                 let _ = writeln!(s, "! 回看 · {}\t{updates} 项更新 ↑", clock(n.at));
             }
         }
-        let mut minute = None;
+
         if self.nodes().next().is_none() {
             s.push_str("│ 暂无对应进展\n");
         }
@@ -1675,15 +1675,11 @@ impl Browser {
             let title = entry.and_then(|e| e.headline.as_ref()).unwrap_or(&n.title);
             let detail = entry.and_then(|e| e.summary.as_ref()).unwrap_or(&n.detail);
             let active = !self.focus_tasks && self.cursor == i && self.brief.is_empty();
-            let time = if minute.replace(n.at.div_euclid(60)) == Some(n.at.div_euclid(60)) {
-                String::new()
-            } else {
-                clock(n.at)
-            };
+            let time = clock(n.at);
 
             let _ = writeln!(
                 s,
-                "{}\t{time}\t{}\t{}\t{}",
+                "{}\t{time}\t{}\t{}\t{}\t{}",
                 if active { "▶" } else { "▷" },
                 line(title),
                 labels.replace('/', " "),
@@ -1691,9 +1687,14 @@ impl Browser {
                     i.to_string()
                 } else {
                     String::new()
-                }
+                },
+                line(&n.status)
             );
             let expanded = active && self.open;
+            if i > 0 && !expanded && self.level == Level::Overview && self.brief.is_empty() {
+                continue;
+            }
+
             let mut seen = vec![title];
             for value in [&n.metric, detail, &n.verification, &n.evidence] {
                 if value.is_empty() || seen.contains(&value) {
@@ -1702,7 +1703,7 @@ impl Browser {
                 let _ = writeln!(
                     s,
                     "{} {}",
-                    if expanded && seen.len() > 1 {
+                    if expanded || (i == 0 && self.brief.is_empty()) {
                         "▿"
                     } else {
                         "▹"

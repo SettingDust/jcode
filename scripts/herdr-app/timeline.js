@@ -129,7 +129,7 @@ function activateGoal(s,id,folded=false){
   }
   Object.assign(s,{folded,task:null,allTasks:false},s.views.get(id));
   s.activeGoal=id;s.brief=null;s.limit=30;s.goalsOpen=false;s.frozen=null;s.parents=[];s.periodOpen=false;
-  s.node=s.hovered=s.selected=s.expanded=s.quoteDraft=s.inlineReport=s.returnTo=null;
+  s.node=s.hovered=s.selected=s.expanded=s.inlineReport=s.returnTo=null;
   s.taskPicker=s.previewTask=s.foldOverrides=s.reveal=s.toast=null;
   s.tasks=ScrollHandle.new();s.events=ScrollHandle.new();
 }
@@ -238,7 +238,7 @@ export function prepareTimeline(s,feed,cx){
   if(feed?.revision!=null)s.awaitingSnapshot=false;
   // Reopen on the current objective, preserving explicit detail and report navigation.
   if(feed && !s.periodOpen && s.goal && (s.goal===feed.current || !feed.objectives.some(o=>o.id===s.goal) || (s.away&&!s.node)))s.goal=null;
-  const hold=s.taskPicker||(s.returnTo&&s.readingFeed?.projection)||(s.quoteDraft&&!s.reportQuote);
+  const hold=s.taskPicker||(s.returnTo&&s.readingFeed?.projection);
   if(!hold&&s.temporaryFreeze&&s.frozen===feed?.revision)s.frozen=null;
   if(!hold)s.temporaryFreeze=false;
   if(feed && !s.periodOpen && s.readingFeed && s.events && !s.goal && s.frozen==null && (Math.abs(s.events.offset().y)>1 || hold)){
@@ -344,12 +344,12 @@ export function timeline(panel, data, t, cx,close) {
     .when(feedback,e=>motion(e.opacity(s.pressed===id ? .72 : 1),'opacity',s.pressed===id?70:120))
     .on_click((_,cx)=>{
       cx.stop_propagation();
-      if(s.quoteDraft&&!['cancel-quote','confirm-quote','remove-quote','back','close'].includes(id))return;
+
       fn(cx);cx.notify();
     });
   const button=(id,name,fn)=>click(label(name,accent).px(4).py(4).text_size(12),id,fn);
   const choice=(el,id,active,fn)=>click(el,id,fn,!active).when(active,e=>e.bg(t.selected));
-  const segment=(id,name,active,fn)=>choice(label(name,active?accent:muted).text_size(12).px(8).py(6),id,active,()=>{
+  const segment=(id,name,active,fn)=>choice(h_flex().justify_center().items_center().px(8).py(6).child(label(name,active?accent:muted).text_size(12)),id,active,()=>{
     if(!active)fn();
   }).when(active,e=>e.font_semibold());
   const taskRow=(item,task,active,fn)=>choice(item,'task'+task.id,active,fn)
@@ -363,7 +363,7 @@ export function timeline(panel, data, t, cx,close) {
     return motion(hit.opacity(!visible?0:s.pressed===key ? .6 : 1),'opacity',90);
   };
   const root=v_flex().flex_1().min_h(0).gap(0).mx(7);
-  const entering=!!s.node&&!s.quickQuote;
+  const entering=!!s.node;
   const animate=(key,cx)=>{
     if(s.reduce)return;
     const start=s.reveal={key};
@@ -376,15 +376,17 @@ export function timeline(panel, data, t, cx,close) {
     const snapshot=s.periodOpen?live:feed;
     return !snapshot.projection&&snapshot.sources===undefined?snapshot.nodes.find(n=>n.id===id):snapshot.sources?.[id];
   };
-  const openNode=(id,cx,source=false,quote=false,report=false)=>{
-    s.reportQuote=report;
-    if(quote)animate('sheet',cx);
-    s.fromSource=source;s.quickQuote=quote;s.discuss=false;s.hovered=null;
+  const openNode=(id,cx,source=false)=>{
+    s.fromSource=source;s.discuss=false;s.hovered=null;
     s.node=id;s.detail=ScrollHandle.new();
     s.drafts ||= new Map();
     if(!s.drafts.has(id))s.drafts.set(id,InputState.new({placeholder:'追问或补充要求'}));
-    if(quote){s.quoteDraft=s.drafts.get(id);s.quoteScroll=ScrollHandle.new();}
-    else submit(id,'open','',cx);
+    submit(id,'open','',cx);
+  };
+  const quoteNode=(id,cx)=>submit(id,'quote','',cx);
+  const notifyQuote=(text,cx)=>{
+    const toast=s.toast={text};
+    cx.timer.after(2000,cx=>{if(s.toast===toast){s.toast=null;cx.notify();}});
   };
   const choose=id=>{s.goal=id===live.current?null:id;activateGoal(s,id,!!feed?.projection&&!feed.todoSummary);};
   const submit=(node,action,text,cx)=>{
@@ -394,14 +396,12 @@ export function timeline(panel, data, t, cx,close) {
     cx.spawn(async cx=>{
       try {
         await writeTextFile(home()+'/.jcode/herdr-panels/'+id+'.timeline-action.json',JSON.stringify({session,node,action,text}),null);
-        if(node===s.node&&action==='quote'){
-          s.quoteDraft=s.quoteScroll=null;
-          if(s.quickQuote)back();
-          s.toast='已请求追加到主输入栏';
-          cx.timer.after(2000,cx=>{s.toast=null;cx.notify();});
-        }
-        if(node===s.node) s.notice=action==='quote'?'已请求追加到主输入栏':action==='ask'?'正在请求讨论':'';
-      }catch{ s.notice='请求未写入，请稍后重试'; }
+        if(action==='quote')notifyQuote('已请求追加到主输入栏',cx);
+        else if(node===s.node)s.notice=action==='ask'?'正在请求讨论':'';
+      }catch{
+        if(action==='quote')notifyQuote('引用未写入，请稍后重试',cx);
+        else s.notice='请求未写入，请稍后重试';
+      }
       finally{s.busy=false;cx.notify();}
     });
   };
@@ -441,15 +441,13 @@ export function timeline(panel, data, t, cx,close) {
   const space=()=>div().flex_1();
   const marked=(el,color)=>el.relative().px(8)
     .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(color));
-  const quoted=s.node&&s.reportQuote&&reports.find(r=>r.id===s.node);
-  const selected=s.reportQuote&&s.node?(quoted&&{at:quoted.end,title:conclusion(quoted)}):s.node&&(s.fromSource?sourceNode(s.node):feed.nodes.find(n=>n.id===s.node));
+  const selected=s.node&&(s.fromSource?sourceNode(s.node):feed.nodes.find(n=>n.id===s.node));
   const draft=selected&&s.drafts?.get(s.node);
-  const composing=!!draft&&s.quoteDraft===draft;
-  const back=()=>{s.node=null;s.quickQuote=false;s.notice='';s.quoteDraft=s.quoteScroll=null;};
+  const back=()=>{s.node=null;s.notice='';};
   const {picker,focus,clear,now,fold,toggleAll,preview:previewTask,followTag}=taskControls(s,taskView);
   const header=row().h(projected?38:33);
-  if(projected&&!s.periodOpen&&(!s.node||s.quickQuote)){
-    header.child(click(one((feed.label||'Timeline')+'    /    目标 ⌄',muted).py(4),'goals',()=>s.goalsOpen=!s.goalsOpen));
+  if(projected&&!s.periodOpen&&!s.node){
+    header.child(click(one((feed.label&&feed.label!==title?feed.label:'时间线')+'    /    目标 ⌄',muted).text_size(12).py(4),'goals',()=>s.goalsOpen=!s.goalsOpen));
     if(tasks.length)header.child(button('all-tasks','任务  '+done+'/'+tasks.length+'  ›',picker));
   }else{
     header.child(one(feed.label||'Timeline').font_semibold().text_size(13));
@@ -471,27 +469,8 @@ export function timeline(panel, data, t, cx,close) {
     return root.child(label('来源已移出历史',muted)).child(button('back','‹ 返回',back));
   }
   const finish=()=>{
-    if(!composing){
-      if(s.toast)root.child(label(s.toast,t.ansi6).absolute().bottom(46).left(8).bg(t.surface).p(8).rounded(6));
-      return root;
-    }
-    const cancel=()=>{s.quoteDraft=s.quoteScroll=null;if(s.quickQuote)back();};
-    const start=s.reveal?.key==='sheet';
-    const sheet=v_flex().id('timeline-sheet').absolute().left(-8).right(-8).bottom(45)
-      .max_h('75%').rounded(9).bg(t.surface).opacity(start ? .3:1);
-    motion(sheet,'opacity',140);
-    const body=v_flex().min_h(0).p(14).gap(10);
-    body.child(row().child(one('追加引用').text_size(14).font_semibold()).child(small(time(selected.at))));
-    const box=v_flex().min_h(0).max_h(260).overflow_y_scrollbar().mode('hover').track_scroll(s.quoteScroll).gap(10);
-    box.child(label(selected.title,muted).pl(9).border_l(2).border_color(accent));
-    box.child(small('补充内容 · 可选')).child(div().border_1().border_color(t.border).rounded(5).p(8).child(Input.new(draft)));
-    box.child(small('原有草稿会保留，不会自动发送。')).child(small('追加后可在主输入栏移除，补充文字保留'));
-    if(s.notice)box.child(small(s.notice,t.ansi3));
-    body.child(box).child(divider()).child(row().child(button('cancel-quote','取消',cancel).text_color(muted)).child(space())
-      .child(button('confirm-quote',s.busy?'请稍候':'追加，不发送  ↗',cx=>{
-        if(!s.busy&&!checking()&&panel.id===current()?.address&&session)submit(s.node,'quote',draft.value(),cx);
-      })));
-    return root.child(sheet.child(body));
+    if(s.toast)root.child(label(s.toast.text,t.ansi6).absolute().bottom(46).left(8).bg(t.surface).p(8).rounded(6));
+    return root;
   };
   // Keep the plan independent of the filtered or paginated event list.
   const plan=homeTasks(s,taskView);
@@ -503,11 +482,19 @@ export function timeline(panel, data, t, cx,close) {
       confirm?t.ansi3:s.hot==='fold'?t.foreground:muted).text_size(12).py(3),'fold',fold,false)):
       row().h(34).child(button('fold','Todo',fold).px(0).text_color(t.foreground).font_semibold().text_size(13));
     if(!projected)bar.child(small(tasks.filter(isRunning).length>1?'并行中':countText)).child(space()).child(button('all-tasks',s.allTasks?'收起任务 ⌃':'全部任务 ›',toggleAll));
+    const complete=projected&&done===tasks.length;
+    if(complete)bar.child(small('✓ 已完成',t.ansi6));
     root.child(bar);
     if(!s.folded&&plan.length){
+      if(projected&&!complete){
+        const progress=div().flex_none().h(3).mb(5).bg(t.border).rounded(2);
+        if(done)progress.child(div().h(3).w((100*done/tasks.length)+'%').rounded(2).bg(confirm?t.ansi3:accent));
+        root.child(progress);
+      }
+      const summaryTasks=complete?[chosen||plan[0]]:plan;
       const height=projected?24:30;
-      const list=v_flex().id('timeline-tasks').flex_none().h(height*Math.min(plan.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
-      for(const task of plan){
+      const list=v_flex().id('timeline-tasks').flex_none().h(height*Math.min(summaryTasks.length,s.allTasks?6:3)).overflow_y_scrollbar().mode('hover').track_scroll(s.tasks);
+      for(const task of summaryTasks){
         const no=number(task.id);
         const item=row().h(height-2).mb(2).px(8);
         if(projected){
@@ -527,7 +514,7 @@ export function timeline(panel, data, t, cx,close) {
     }
     root.child(line());
   }
-  if(selected&&draft&&!s.quickQuote){
+  if(selected&&draft){
     const n=selected;
     const thread=feed.thread?.id===s.node?feed.thread:null;
     const detail=scroll(s.detail).gap(12).mx(-8).px(8);
@@ -561,7 +548,7 @@ export function timeline(panel, data, t, cx,close) {
     if(projected&&!s.periodOpen)detail.child(button('back-work','回到这条工作  ↑',back));
     if(s.notice||thread?.error)detail.child(small(thread?.error||s.notice));
     root.child(detail).child(line()).child(row().h(41).child(button('back','‹ 返回',back)).child(space())
-      .child(button('quote','引用 ↗',cx=>{s.quickQuote=false;s.quoteDraft=draft;s.quoteScroll=ScrollHandle.new();animate('sheet',cx);})));
+      .child(button('quote','引用 ↗',cx=>quoteNode(n.id,cx))));
     return finish();
   }
   const footer=()=>{
@@ -646,14 +633,14 @@ export function timeline(panel, data, t, cx,close) {
       const actions=row().pl(40), count=ids.length+children.length;
       if(count)actions.child(button('all-sources',s.allSources?'收起来源 ⌃':'查看 '+count+' 条来源 ›',()=>s.allSources=!s.allSources));
       if(raw)actions.child(button('raw',s.raw?'摘要':'原文',()=>s.raw=!s.raw));
-      if(conclusion(r))actions.child(space()).child(button('quote-summary-'+r.id,'引用 ↗',cx=>openNode(r.id,cx,false,true,true)));
+      if(conclusion(r))actions.child(space()).child(button('quote-summary-'+r.id,'引用 ↗',cx=>quoteNode(r.id,cx)));
       card.child(actions);
       if(s.allSources)for(const id of ids){
         const n=sourceNode(id);
         if(!n){card.child(small('来源已移出历史').pl(44));continue;}
         card.child(row().pl(40).child(button('summary-source-'+r.id+'-'+id,time(n.at)+'  '+n.title,cx=>openNode(id,cx,true)).flex_1().min_w(0).truncate().tooltip(n.title))
           .child(button('summary-quote-'+r.id+'-'+id,'引用 ↗',cx=>{
-            openNode(id,cx,true,true);
+            quoteNode(id,cx);
           })));
       }
       if(s.allSources)for(const id of children){
@@ -677,7 +664,8 @@ export function timeline(panel, data, t, cx,close) {
     root.child(list);
     footer();return finish();
   }
-  const tools=row().h(projected?56:40).child(one('时间线').text_size(projected?15:13).font_semibold());
+  const tools=row().h(projected?44:40);
+  if(!projected)tools.child(one('时间线').text_size(13).font_semibold());
   levels.forEach((key,i)=>{
     const tab=segment('level-'+key,['概览','标准','详细'][i],level===key,()=>{
       const positions=s.levelPositions??=new Map();
@@ -698,6 +686,7 @@ export function timeline(panel, data, t, cx,close) {
       if(projected)s.foldOverrides=s.expanded=null;
       if(anchor)s.levelAnchor=anchor;
     }).w(48).px(10);
+    if(projected)tab.flex_1();
     tools.child(tab);
   });
   if(!projected)root.child(tools).child(divider());
@@ -726,11 +715,14 @@ export function timeline(panel, data, t, cx,close) {
   const page=records.slice(0,s.limit||30);
   const delivery=!historical&&entries.find(e=>local(work.get(e.id))&&work.get(e.id).kind==='result')?.delivery;
   if(projected){
-    const rail=(color,more)=>{
+    const rail=(color,more,shape='ring')=>{
       const line=div().absolute().left(8).top(0).bottom(0).w(10);
       if(more)line.child(div().absolute().left(4).top(10).bottom(-10).w(1).bg(t.border));
-      return line.child(div().absolute().top(6).size(10).rounded(5).bg(color)
-        .child(div().absolute().top(2).left(2).size(6).rounded(3).bg(t.surface)));
+      if(shape==='failed'||shape==='waiting')return line.child(label(shape==='failed'?'⊗':'◆',color).absolute().top(0).left(-2).text_size(14));
+      if(shape==='active')line.child(div().absolute().left(-4).top(2).size(18).rounded(9).bg(color).opacity(.18));
+      const dot=div().absolute().top(6).size(10).rounded(5).bg(color);
+      if(shape==='ring')dot.child(div().absolute().top(2).left(2).size(6).rounded(3).bg(t.surface));
+      return line.child(dot);
     };
     if(s.taskPicker){
       root.child(row().h(56).child(one('按任务筛选').text_size(15).font_semibold()).child(button('cancel-filter','取消',picker)));
@@ -757,20 +749,20 @@ export function timeline(panel, data, t, cx,close) {
     }
     const brief=s.brief,featured=brief?.important[0];
     const list=scroll(s.events).gap(0);
-    const titleBar=row().h(56);
+    const titleBar=row().h(40);
     if(brief){
       titleBar.child(one('离开期间').text_size(15).font_semibold());
       if(brief.start!=null)titleBar.child(small(time(brief.start)+'  至  '+time(brief.end)));
       titleBar.child(button('catch-up','×',()=>s.brief=null).tooltip('关闭回顾'));
-      const card=v_flex().flex_none().px(8).gap(10).pb(22);
+      const card=v_flex().flex_none().px(8).gap(6).pb(12);
       card.child(label(brief.count+' 项工作有变化').text_size(18).font_semibold());
       if(brief.action)card.child(label('需要你确认',t.ansi3));
       else if(featured&&isDone(featured)&&brief.count===1)card.child(label('已完成',t.ansi6));
       if(featured){
         const before=brief.before;
-        if(before)card.child(v_flex().relative().ml(-8).pl(34).min_h(84).gap(8).child(rail(muted,true))
-          .child(small('离开时  /  '+time(brief.start??before.at))).child(label(before.title,muted).text_size(15).font_semibold()));
-        const step=v_flex().relative().ml(-8).pl(34).gap(7).child(rail(t.ansi6,false))
+        if(before)card.child(v_flex().relative().ml(-8).pl(34).min_h(54).gap(3).child(rail(muted,true))
+          .child(small('离开时  /  '+time(brief.start??before.at))).child(label(before.title,muted).text_size(14)));
+        const step=v_flex().relative().ml(-8).pl(34).gap(4).child(rail(t.ansi6,false))
           .child(label('现在  /  '+time(featured.at),t.ansi6)).child(label(brief.headline||featured.title).text_size(15).font_semibold());
         for(const text of new Set([brief.delivery,brief.summary||detailOf(featured)]))if(text&&text!==(brief.headline||featured.title))step.child(label(text,muted).text_size(13));
         step.child(button('changes','定位到这项工作  ↓',cx=>{
@@ -800,47 +792,54 @@ export function timeline(panel, data, t, cx,close) {
       const main=!brief&&i===0;
       const entry=projectedRows.get(n.id);
       const open=s.foldOverrides?.get(n.id)??(s.expanded===n.id||level==='detail'||main&&(level==='standard'||!!chosen));
-      const hot=!s.quoteDraft&&s.hovered===n.id;
+      const hot=s.hovered===n.id;
       const toggle=cx=>{
         s.selected=n.id;s.expanded=open?null:n.id;
         (s.foldOverrides??=new Map()).set(n.id,!open);
         if(!open)animate(n.id,cx);
       };
       const block=v_flex().flex_none();
-      if(i===(brief?0:1))block.child(label(brief?'其他工作':'较早的工作',muted).pt(24).pb(14).pl(8));
+      if(i===(brief?0:1))block.child(label(brief?'其他工作':'较早的工作',muted).text_size(12).font_semibold().pt(10).pb(6).pl(8));
       const down=s.pressed===n.id;
       const lit=open||hot||down;
-      const track=rail(muted,!main&&i+1<rows.length);
+      const failed=n.status==='failed'||entry.attention==='failure';
+      const alert=failed||attention(n)||urgent.has(n.id);
+      const shape=failed?'failed':alert?'waiting':isRunning(n)?'active':isDone(n)?'done':'ring';
+      const color=failed?t.ansi1:alert?t.ansi3:isRunning(n)?accent:isDone(n)?t.ansi6:muted;
+      const track=rail(color,!main&&i+1<rows.length,shape);
       const glow=(el,key,opacity)=>motion(el.id('work-'+key+'-'+n.id).bg(accent).opacity(lit?opacity:0),'opacity',down?70:120);
       track.child(glow(div().absolute().left(4).top(0).bottom(0).w(2),'line',down ? 1 : open ? .65 : .35));
       track.child(glow(div().absolute().left(-4).top(2).size(18).rounded(9),'halo',down ? .36:.18));
-      track.child(glow(div().absolute().top(6).size(10).rounded(5),'dot',1));
-      const card=v_flex().relative().flex_none().gap(6).pl(31).pr(8).pb(16).min_h(84).child(track);
-      const meta=row().h(20).child(label(time(n.at),lit?accent:muted).tooltip(day(n.at)+' '+time(n.at)));
+      track.child(glow(div().absolute().top(6).size(10).rounded(5),'dot',alert?0:1));
+      const compact=level==='overview'&&!main&&!alert&&!isRunning(n)&&!open;
+      const card=v_flex().relative().flex_none().gap(4).pl(31).pr(8).pb(10).min_h(compact?44:54).child(track);
+      const meta=row().h(20).child(small(time(n.at),lit?accent:muted).tooltip(day(n.at)+' '+time(n.at)));
       const parts=deliveryParts(!brief&&release?.id===n.id?delivery:null);
       const status=parts.status||n.caption||names[n.status];
-      if(!main&&parts.status)meta.child(small(parts.status,t.ansi6));
-      if(main&&status)meta.child(one(status,parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:isDone(n)?t.ansi6:attention(n)?t.ansi3:accent).font_semibold().tooltip(status));
-      meta.child(space());
+      const inline=compact&&!parts.status;
+      const title=entry.headline??(entry.rank==null?checkTitle(n,n.title):n.title);
+      if(inline)meta.child(one(title).text_size(14).font_semibold().when(title.length>10,e=>e.tooltip(title)));
+      else if(status)meta.child(one(status,parts.status?parts.status==='已部署'?t.ansi6:t.ansi3:color).text_size(12).font_semibold().tooltip(status));
+      else meta.child(space());
       const ids=n.task_ids.filter(id=>local(n)&&number(id));
-      if(ids.length&&ids.length<=3){
+      if(ids.length&&ids.length<=(inline?1:3)){
         for(const id of ids)meta.child(button('tag-'+n.id+'-'+id,number(id),()=>focus(id)).py(0).px(0));
-      }else if(badge(n))meta.child(small(badge(n)).max_w(80).truncate().tooltip(badge(n)));
-      const quote=(visible=true)=>quoteIcon(n.id,cx=>openNode(n.id,cx,false,true),visible);
+      }else if(!inline&&badge(n))meta.child(small(badge(n)).max_w(80).truncate().tooltip(badge(n)));
+      const quote=(visible=true)=>quoteIcon(n.id,cx=>quoteNode(n.id,cx),visible);
       if(!open)meta.child(quote(hot));
       const arrow=label(open?'⌃':'›',lit?accent:muted).id('work-arrow-'+n.id).relative().left(down?3:hot&&!open?2:0);
       motion(arrow,'left',down?70:120);
-      const title=entry.headline??(entry.rank==null?checkTitle(n,n.title):n.title);
       const summary=entry.summary||detailOf(n);
-      const body=v_flex().flex_none().gap(4).child(meta);
-      body.child(row().child(label(title,urgent.has(n.id)?t.ansi3:t.foreground).text_size(main?16:14).font_semibold().flex_1().min_w(0))
+      if(inline)meta.child(arrow);
+      const body=v_flex().flex_none().gap(2).child(meta);
+      if(!inline)body.child(row().child(label(title,alert?color:t.foreground).text_size(main?16:14).font_semibold().flex_1().min_w(0))
         .child(arrow));
       if(parts.scope)body.child(label(parts.scope,t.ansi6));
-      if(summary&&summary!==title)body.child(label(summary,muted).text_size(12));
+      if(!inline&&summary&&summary!==title)body.child(label(summary,muted).text_size(13));
       card.child(motion(click(body,n.id,toggle,false).opacity(down ? .72:1),'opacity',down?70:120));
       if(open){
         const start=s.reveal?.key===n.id;
-        const proof=v_flex().id('proof-body-'+n.id).relative().flex_none().gap(8).pt(5).top(start?8:0).opacity(start ? .2:1);
+        const proof=v_flex().id('proof-body-'+n.id).relative().flex_none().gap(5).pt(2).top(start?8:0).opacity(start ? .2:1);
         motion(motion(proof,'top',160),'opacity',160);
         if(main)proof.child(divider());
         for(const v of n.history||[]){
@@ -858,7 +857,7 @@ export function timeline(panel, data, t, cx,close) {
       });
       list.child(block.child(insert(card,n)));
     }
-    if(!page.length&&!brief)list.child(small(chosen?'暂无对应进展':'暂无进展').p(14));
+    if(!page.length&&!brief)list.child(small(chosen?'此任务暂无关联进展':entries.length?'此档位暂无进展，切换到详细查看':'当前目标还没有公开进展').p(14));
     if(records.length>s.limit)list.child(button('more','更多进展',()=>s.limit+=30));
     if(chosen)list.child(small('仅 '+records.length+' 项关联工作').p(12)).child(button('all-work','查看全部工作 ↑',clear));
     root.child(v_flex().flex_1().min_h(0).mx(-8).child(list));
@@ -918,7 +917,7 @@ export function timeline(panel, data, t, cx,close) {
         for(const id of ids)headline.child(button('tag-'+n.id+'-'+id,number(id),()=>followTag(id)).py(0).px(0));
       }else headline.child(small(tag,ids.length?accent:t.ansi6).max_w(75).truncate().tooltip(tag));
     }
-    if(!open)headline.child(quoteIcon(n.id,cx=>openNode(n.id,cx,false,true),s.hovered===n.id));
+    if(!open)headline.child(quoteIcon(n.id,cx=>quoteNode(n.id,cx),s.hovered===n.id));
     headline.child(small(open?'⌃':'›',accent));
     const body=v_flex().flex_none().gap(2).child(headline);
     const facts=new Set(open?[detailOf(n),n.metric,n.verification,n.evidence]:[detailOf(n)]);
@@ -938,7 +937,7 @@ export function timeline(panel, data, t, cx,close) {
     if(open){
       const actions=row().pl(40).child(button('toggle-'+n.id,'收起',toggle));
       actions.child(button('proof-'+n.id,'查看来源',cx=>openNode(n.id,cx)));
-      actions.child(space()).child(quoteIcon(n.id,cx=>openNode(n.id,cx,false,true)));
+      actions.child(space()).child(quoteIcon(n.id,cx=>quoteNode(n.id,cx)));
       card.child(actions);
     }
     card.on_hover((over,cx)=>{
