@@ -207,6 +207,21 @@ fn open_process(access: u32, pid: u32) -> io::Result<OwnedRawHandle> {
     }
 }
 
+/// Treat inaccessible owners as live so another daemon cannot take their work.
+pub fn process_may_be_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    if pid == 0 {
+        return false;
+    }
+    match open_process(PROCESS_SYNCHRONIZE, pid) {
+        // SAFETY: the owned process handle remains open for the nonblocking wait.
+        Ok(handle) => unsafe { WaitForSingleObject(handle.0, 0) != WAIT_OBJECT_0 },
+        Err(error) => error.raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32),
+    }
+}
+
 /// Whether process `pid` exists and has not exited.
 pub fn is_process_running(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::{
