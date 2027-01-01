@@ -78,13 +78,20 @@ test('Agent column keeps machine switcher and settings for local and remote spac
   }
 });
 
-test('collapsed sidebar retains native device and settings controls under the list',()=>{
-  const {view,cx}=fixture();
-  const base=Object.getPrototypeOf(Object.getPrototypeOf(view));
-  const actions=[];
-  base.render=()=>{actions.push('agents');return {};};
-  base.footer=(_,narrow)=>{actions.push(narrow?'compact-controls':'wide-controls');return {};};
-  view.popup=null; view.part='agents';
+test('compact rail shows the Agent avatar, retains device controls and expands',()=>{
+  const {view,cx,ids,labels,calls}=fixture();
+  const agent={address:'tiger',label:'🐯 Example',status:'working'};
+  view.compactRail({},[agent],agent);
+  assert.ok(labels.includes('🐯'));
+  let selected;
+  view.focusAgent=(a,on)=>{selected=[a.address,on];};
+  ids.get('agent-tiger').on_click(null,cx);
+  assert.deepEqual(selected,['tiger',true]);
+  ids.get('sheet-machines').on_click();
+  ids.get('sheet-settings').on_click();
+  view.popup=null; view.part='top';
   view.render(cx);
-  assert.deepEqual(actions,['agents','compact-controls']);
+  ids.get('graphite-expand').on_click();
+  assert.equal(calls[0].props.menu,'machines');
+  assert.deepEqual(calls.slice(1),[['app.settings'],'toggle']);
 });

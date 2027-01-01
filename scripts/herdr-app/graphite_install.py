@@ -29,7 +29,13 @@ def transform_layout(tree, node):
 
     tree['background'] = CANVAS
     sheet = required('sheet')
-    if sheet.get('corners'):
+    # Separate the tool panel even when gaps between split terminals are disabled.
+    panel = node(tree, 'panel')
+    if panel:
+        sheet.update(background=CANVAS, corners=None, gap=4, divider=None)
+        required('main')['background'] = CANVAS
+        panel.update(background='background', corners=content_corners(), padding=0)
+    elif sheet.get('corners'):
         sheet['corners'].update(content_corners())
     pane = required('main')['content'].setdefault('pane', {})
     # The window's tab bar owns the title. Individual panes need headers only in splits.

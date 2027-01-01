@@ -37426,7 +37426,7 @@
               "theme": {
                 "Herdr": "Mocha"
               },
-              "width": 344,
+              "width": 346,
               "height": 924,
               "fill": "$canvas",
               "layout": "none",
@@ -37437,10 +37437,10 @@
                   "id": "C9mmw",
                   "x": 164,
                   "y": 0,
-                  "name": "chrome",
-                  "width": 178,
+                  "name": "Tabs · 终端同底",
+                  "width": 182,
                   "height": 918,
-                  "fill": "$chrome",
+                  "fill": "$background",
                   "cornerRadius": 6
                 },
                 {
@@ -38283,12 +38283,12 @@
             {
               "type": "frame",
               "id": "AsMlO",
-              "x": 1424,
+              "x": 1422,
               "y": 60,
               "name": "Timeline · 任务进展",
-              "width": 350,
+              "width": 352,
               "height": 918,
-              "fill": "$chrome",
+              "fill": "$background",
               "cornerRadius": 6,
               "layout": "none",
               "clip": true,

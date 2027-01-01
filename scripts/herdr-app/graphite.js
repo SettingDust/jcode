@@ -383,6 +383,44 @@ export default class Graphite extends SheetSide {
       ctx.notify();
     });
   }
+  focusAgent(a,active,cx) {
+    this.searching=false;
+    this.searchTabs.set_value('');
+    const prior=this.lastTabs.get(a.address);
+    const worker=prior && shared('jcode.workerParents')?.[prior]===a.address;
+    this.lastAgent.set(a.space,a.address);
+    if(!active && worker && a.space===activeSpace()?.id && activeSpace().tabs.some(t=>t.id===prior)) run('tab.select',{id:prior});
+    else run('pane.focus',{pane:a.pane});
+    cx.notify();
+  }
+  compactAgent(t,a,active) {
+    const avatar=a.label.trim().split(/\s/)[0];
+    const mark=/^\p{Extended_Pictographic}/u.test(avatar) && avatar.length<=8 ? avatar : Array.from(a.label.trim())[0] || '·';
+    const status={working:'运行中',blocked:'待确认',done:'已完成',idle:'空闲'}[a.status];
+    const label=[a.label,status,a.cwd || a.space_name].filter(Boolean).join(' · ');
+    return h_flex().id(`agent-${a.address}`).size(36).flex_none().relative().rounded(6)
+      .items_center().justify_center().cursor_pointer().tooltip(label).accessibility_label(label)
+      .when(active,e=>e.bg(t.selected).child(div().absolute().left(0).w(3).h(18).rounded(2).bg(t.accent)))
+      .hover(e=>e.bg(active?t.selected:t.hover)).on_mouse_down('right',(_,cx)=>this.agents.togglePin(a,cx))
+      .on_click((_,cx)=>this.focusAgent(a,active,cx))
+      .child(div().text_size(17).text_color(t.foreground).child(mark))
+      .when(status && a.status!=='idle',e=>e.child(div().absolute().bottom(2).right(2).size(10).rounded_full()
+        .border(2).border_color(active?t.selected:t.canvas).bg(t[a.status])));
+  }
+  compactRail(t,rows,agent) {
+    const machine=activeSpace()?.machine;
+    const {app,mode}=updates();
+    return v_flex().size_full().min_h(0).items_center().bg(t.canvas).pb(8).gap(4)
+      .child(v_flex().id('graphite-compact-agents').w_full().flex_1().min_h(0).items_center().gap(4)
+        .overflow_y_scrollbar().mode('hover').track_scroll(this.scrollAgents)
+        .children(rows.map(a=>this.compactAgent(t,a,a.address===agent?.address))))
+      .child(button(t,'sheet-machines',machine?'server':'monitor','切换设备 · '+(machine || '本机'),()=>this.openMachines()).size(32))
+      .child(button(t,'sheet-settings','settings','设置',()=>run('app.settings')).size(32).relative()
+        .when(app.ready || (app.available && !(mode==='auto' && app.downloading)),e=>e.child(div().absolute().top(4).right(4).size(5).rounded_full().bg(t.accent))));
+  }
+  openMachines() {
+    openOverlay({mod:'jcode-side',kind:'popup',width:220,height:320,props:{menu:'machines'}});
+  }
   agentRow(t,a,active) {
     const colors=projectColors(t,a.cwd || a.space_name);
     const tooltip=[identity(a),a.label,a.space_name,a.cwd,a.branch,a.address].filter(Boolean).join(' · ');
@@ -396,16 +434,7 @@ export default class Graphite extends SheetSide {
       .child(wash(`picked-${a.address}`,colors.selected,active,150))
       .child(wash(`hover-${a.address}`,colors.hover,this.hoverKey===`agent-${a.address}`,110))
       .on_mouse_down('right',(_,cx)=>this.agents.togglePin(a,cx))
-      .on_click((_,cx)=>{
-        this.searching=false;
-        this.searchTabs.set_value('');
-        const prior=this.lastTabs.get(a.address);
-        const worker=prior && shared('jcode.workerParents')?.[prior]===a.address;
-        this.lastAgent.set(a.space,a.address);
-        if(!active && worker && a.space===activeSpace()?.id && activeSpace().tabs.some(t=>t.id===prior)) run('tab.select',{id:prior});
-        else run('pane.focus',{pane:a.pane});
-        cx.notify();
-      })
+      .on_click((_,cx)=>this.focusAgent(a,active,cx))
       .child(fade(div().w(3).flex_none().rounded(1).bg(colors.stripe)
         .h(active?19:5).transition('height',{duration:160,easing:'ease-out'}),`stripe-${a.address}`,active))
       .child(v_flex().flex_1().min_w(0)
@@ -418,13 +447,12 @@ export default class Graphite extends SheetSide {
   }
   machineBar(t) {
     const machine=activeSpace()?.machine, label=machine || '本机';
-    const open=()=>openOverlay({mod:'jcode-side',kind:'popup',width:220,height:320,props:{menu:'machines'}});
     const {app,mode}=updates();
     const notify=app.ready || (app.available && !(mode==='auto' && app.downloading));
     return h_flex().id('graphite-machine-bar').h(32).flex_none().px(10).gap(4).items_center()
       .child(h_flex().id('sheet-machines').h(26).min_w(0).px(5).gap(6).rounded(4).items_center()
         .text_color(t.muted).cursor_pointer().tooltip('切换设备 · '+label).hover(s=>s.bg(t.hover))
-        .on_click(open).child(icon(machine?'server':'monitor',14).flex_none())
+        .on_click(()=>this.openMachines()).child(icon(machine?'server':'monitor',14).flex_none())
         .child(text(label,t.muted)).child(icon('chevron-down',12).flex_none()))
       .child(div().flex_1())
       .child(button(t,'sheet-settings','settings','设置',()=>run('app.settings')).relative()
@@ -459,6 +487,13 @@ export default class Graphite extends SheetSide {
     if (!this.bySpace) rows.sort(priority);
     this.updateMotion(rows,cx);
     setAgentOrder(rows.map(a=>a.address));
+    if (agent?.address!==this.selectedId || this.compact!==(width<160)) {
+      this.compact=width<160;
+      this.selectedId=agent?.address;
+      const at=rows.findIndex(a=>a.address===agent?.address);
+      if(at>=0) this.scrollAgents.scroll_to_item(at);
+    }
+    if(width<160) return this.compactRail(t,rows,agent);
     const names=new Map(rows.map(a=>[a.address,a.label]));
     const visible=nav.visible.map(tab=>{
       const lead=byTab.get(tab.id);
@@ -475,11 +510,6 @@ export default class Graphite extends SheetSide {
       this.activeId=nav.active?.id;
       const at=filtered.findIndex(t=>t.active);
       if(at>=0) this.scrollTabs.scroll_to_item(at);
-    }
-    if (agent?.address!==this.selectedId) {
-      this.selectedId=agent?.address;
-      const at=rows.findIndex(a=>a.address===agent?.address);
-      if(at>=0) this.scrollAgents.scroll_to_item(at);
     }
     const order=(_,cx)=>{this.bySpace=!this.bySpace;cx.notify();};
     const search=(_,cx)=>{
@@ -511,7 +541,7 @@ export default class Graphite extends SheetSide {
           .children(rows.map(a=>this.agentRow(t,a,a.address===agent?.address)))
           .when(!rows.length,e=>e.child(text('暂无 Agent',t.dim).p(8))))
         .child(this.machineBar(t)))
-      .child(v_flex().flex_1().min_w(0).h_full().min_h(0).mr(4).rounded(6).bg(t.chrome)
+      .child(v_flex().flex_1().min_w(0).h_full().min_h(0).mr(4).rounded(6).bg(t.background)
         .child(v_flex().h(40).flex_none().pl(10).pr(5).pt(8)
           .child(h_flex().h(24).items_center().gap(4)
             .child(text(caption,t.foreground,14).font_semibold().tooltip(caption+' · '+(this.projects[agent?.address] || nav.path)))
@@ -535,10 +565,14 @@ export default class Graphite extends SheetSide {
     if(this.menu) return super.render(cx);
     const width=findNode(layout(),'sidebar')?.size?.px ?? 344;
     if (this.part==='top' && width>=300 && window()?.platform!=='macos') return this.project(t,width);
-    if (this.part==='agents' && width>=300) return this.columns(t,width,cx);
+    if (this.part==='top' && width<160 && window()?.platform!=='macos') return h_flex().size_full().items_center().justify_center().bg(t.canvas)
+      .child(h_flex().id('graphite-expand').size(32).items_center().justify_center().rounded(6).cursor_pointer()
+        .tooltip('展开侧栏').hover(e=>e.bg(t.hover)).text_color(t.muted).on_mouse_down('left',stop)
+        .on_click(toggleSidebar).child(svg('mods/workspace-chrome/sidebar.svg').size(16)));
+    if (this.part==='agents' && (width>=300 || width<160)) return this.columns(t,width,cx);
     if (this.part==='agents') return v_flex().size_full().min_h(0).bg(t.canvas).pb(8)
       .child(div().flex_1().min_h(0).child(super.render(cx)))
-      .child(div().h(32).flex_none().child(width<150 ? this.footer(t,true) : this.machineBar(t)));
+      .child(div().h(32).flex_none().child(this.machineBar(t)));
     return super.render(cx);
   }
 }

@@ -73,6 +73,18 @@ class GraphiteTests(unittest.TestCase):
         self.assertEqual(list(self.side.iterdir()), [self.side / 'main.js'])
         self.assertEqual((self.side / 'main.js').read_bytes(), b'original')
 
+    def test_tool_panel_is_separate_from_terminal(self):
+        tree = json.loads(self.original)
+        sheet = install.node(tree,'sheet')
+        panel = {'id':'panel','hidden':False,'size':{'px':375}}
+        sheet.update(children=[panel], divider={'width':1})
+        graphite_install.transform_layout(tree,install.node)
+        self.assertEqual(sheet['gap'],4)
+        self.assertIsNone(sheet['divider'])
+        self.assertEqual(panel['corners'],{'radii':[6]*4,'outside':'canvas'})
+        self.assertEqual(panel['size'],{'px':375})
+        self.assertFalse(panel['hidden'])
+
     def test_graphite_frame(self):
         tree = json.loads(self.original)
         corners = {'radii':[11]*4, 'outside':'chrome'}
@@ -88,7 +100,7 @@ class GraphiteTests(unittest.TestCase):
         for item in (install.node(tree, 'sheet'), gap['panel'], gap['main']['content']['pane']):
             self.assertEqual(item['corners'], {'radii':[6]*4, 'outside':'canvas'})
         side = Path(__file__).with_name('graphite.js').read_text(encoding='utf8')
-        self.assertIn(f'.rounded({graphite_install.CONTENT_RADIUS}).bg(t.chrome)', side)
+        self.assertIn(f'.rounded({graphite_install.CONTENT_RADIUS}).bg(t.background)', side)
 
     def test_tab_check_failure(self):
         install.call.side_effect = ['ok', RuntimeError('check failed')]
