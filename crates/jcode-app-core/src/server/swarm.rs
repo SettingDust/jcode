@@ -1730,7 +1730,8 @@ pub(super) async fn apply_member_status(
         MemberUpdate::Task(status) => status,
     };
     let completion_report = normalize_completion_report(completion_report);
-    let mut release = false;
+    let mut release = None;
+    let mut reported_ready = false;
     let detail_present = detail.is_some();
     let (
         swarm_id,
@@ -1790,11 +1791,20 @@ pub(super) async fn apply_member_status(
             let name = member.friendly_name.clone();
             let is_headless = member.is_headless;
             let report_back_to_session_id = member.report_back_to_session_id.clone();
-            release = member.role != "coordinator"
+            // A reconnect starts ready. Only a fresh report proves completion.
+            reported_ready = previous_status == "ready"
+                && status == "ready"
+                && report_changed
+                && report_back_to_session_id.is_some()
+                && member.role != "coordinator"
+                && detail.as_deref() != Some("server reload in progress");
+            release = (member.role != "coordinator"
                 && report_back_to_session_id
                     .as_deref()
                     .is_some_and(|owner| owner != session_id)
-                && finished_worker(&previous_status, status, detail.as_deref());
+                && (reported_ready
+                    || finished_worker(&previous_status, status, detail.as_deref())))
+            .then_some(member.last_status_change);
             member.status = status.to_string();
             member.detail = detail;
             // Clear any live output tail when the worker reaches a terminal or
@@ -1873,8 +1883,9 @@ pub(super) async fn apply_member_status(
 
         broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
 
-        let should_notify_coordinator = status_changed
-            && ((status == "completed")
+        let should_notify_coordinator = reported_ready
+            || status_changed
+                && ((status == "completed")
                 || (report_back_to_session_id.is_some()
                     && matches!(old_status.as_str(), "running" | "streaming" | "thinking" | "running_stale")
                     && matches!(status, "ready" | "failed" | "stopped"))
@@ -1950,14 +1961,14 @@ pub(super) async fn apply_member_status(
         }
     }
     // Publish the result before closing the connection that produced it.
-    if release
-        && swarm_members
-            .read()
-            .await
+    if let Some(transition) = release {
+        let members = swarm_members.read().await;
+        if members
             .get(session_id)
-            .is_some_and(|m| m.status == status)
-    {
-        release_worker_resources(session_id);
+            .is_some_and(|m| m.status == status && m.last_status_change == transition)
+        {
+            release_worker_resources(session_id);
+        }
     }
 }
 

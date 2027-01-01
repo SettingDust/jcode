@@ -112,14 +112,13 @@ pub(super) fn spawn(command: &TerminalCommand, cwd: &Path) -> Result<bool> {
         .find(|(k, v)| k == "JCODE_SPAWN_COORDINATOR_SESSION_ID" && !v.is_empty())
         .context("Missing coordinator")?;
     let name = title(&coordinator.1);
-    let worker = command.session_id.as_deref().map(track_worker_pane);
-    if let Some(handle) = &worker {
-        handle.set_owner(&coordinator.1);
-    }
-    let address = child::launch(env, cwd, &name, argv::worker_argv(command, cwd))?;
-    if let Some(handle) = worker {
-        handle.set_host(&address);
-        handle.opened(env, name, address);
+    let worker = command
+        .session_id
+        .as_deref()
+        .map(|session| (session, cleanup::begin_host(session, &coordinator.1)));
+    let (address, list) = child::launch(env, cwd, &name, argv::worker_argv(command, cwd))?;
+    if let Some((session, handle)) = worker {
+        handle.register_host(session, env, address, &list);
     }
     Ok(true)
 }
@@ -145,7 +144,7 @@ pub fn open_herdr_terminal(
     terminal: &str,
     task: &str,
     separate: bool,
-    worker: Option<WorkerPane>,
+    automatic: bool,
 ) -> Result<String> {
     ensure!(
         terminal
@@ -158,21 +157,18 @@ pub fn open_herdr_terminal(
         "Invalid task"
     );
     let name = viewer_title(coordinator, separate);
-    let address = open(
+    open(
         env,
         cwd,
-        name.clone(),
+        name,
         vec![
             std::env::current_exe()?.to_string_lossy().into_owned(),
             "__pty-view".into(),
             task.into(),
             std::env::var("JCODE_HOME").unwrap_or_default(),
+            if automatic { "auto" } else { "keep" }.into(),
         ],
-    )?;
-    if let Some(worker) = worker {
-        worker.opened(env, name, address.clone());
-    }
-    Ok(address)
+    )
 }
 
 // Opening a worker and its PTY viewer must agree on the same tab.
@@ -244,7 +240,7 @@ mod tests {
         assert_eq!(viewer_title("session_foo_123_abcdef123456", false), a);
         let separate = viewer_title("session_foo_123_abcdef123456", true);
         assert!(separate.starts_with("Terminals · foo · "));
-        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", "", true, None).is_err());
+        assert!(open_herdr_terminal(&[], "foo", Path::new("."), "--help", "", true, true).is_err());
         let tabs = json!([{"name":"main","terminals":[{"terminal":"t1"}]},{"name":a,"terminals":[{"terminal":"t2","pane":"p2"}]}]);
         assert_eq!(request(tabs.clone(), &separate).unwrap().0, "tab.new");
         let (action, args) = request(tabs.clone(), &b).unwrap();
