@@ -39231,7 +39231,7 @@
                 {
                   "type": "text",
                   "id": "jYZf2",
-                  "x": 39,
+                  "x": 37,
                   "y": 3,
                   "name": "实施石墨工作台",
                   "fill": "$foreground",
@@ -39267,11 +39267,11 @@
                 {
                   "type": "icon",
                   "id": "d99UbY",
-                  "x": 16,
-                  "y": 6,
+                  "x": 17,
+                  "y": 8,
                   "name": "loader",
-                  "width": 16,
-                  "height": 16,
+                  "width": 12,
+                  "height": 12,
                   "library": "lucide",
                   "icon": "loader",
                   "fill": "$working"
@@ -39374,7 +39374,7 @@
                 {
                   "type": "text",
                   "id": "nlWsJ",
-                  "x": 39,
+                  "x": 37,
                   "y": 3,
                   "name": "实施石墨工作台",
                   "fill": "$foreground",
@@ -39410,11 +39410,11 @@
                 {
                   "type": "icon",
                   "id": "mk08u",
-                  "x": 16,
-                  "y": 6,
+                  "x": 17,
+                  "y": 8,
                   "name": "loader",
-                  "width": 16,
-                  "height": 16,
+                  "width": 12,
+                  "height": 12,
                   "library": "lucide",
                   "icon": "loader",
                   "fill": "$working"

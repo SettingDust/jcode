@@ -32,7 +32,10 @@ def transform(text: str) -> str:
     start_bar = '// Graphite bar start'
     end_bar = '// Graphite bar end'
     bar = Path(__file__).with_name('graphite-bar.js').read_text(encoding='utf8')
-    block = start_bar + '\n' + bar + end_bar
+    # jcode-tabs is a separate Mod. Inline the same renderer using its existing GPUI imports.
+    status = Path(__file__).with_name('graphite-status.js').read_text(encoding='utf8')
+    renderer = '\n'.join(line for line in status.splitlines() if not line.startswith('import '))
+    block = start_bar + '\n' + renderer.replace('export function ', 'function ') + '\n' + bar + end_bar
     if start_bar in text:
         first = text.index(start_bar)
         text = text[:first] + block + text[text.index(end_bar, first) + len(end_bar):]

@@ -79,6 +79,7 @@ for (state of ['working','idle','blocked','done',null]) {
   const marks = ids.filter(id=>typeof id==='string' && id.startsWith('graphite-status-'));
   assert.deepEqual(marks,state ? ['graphite-status-'+state] : []);
   if(state) assert.ok(ids.indexOf(marks[0]) < ids.indexOf('Title'));
+  assert.equal(ids.includes('!'),state==='blocked');
   assert.ok(!ids.some(id=>['运行中','待确认','空闲','已完成'].includes(id)));
 }
 rail=true;

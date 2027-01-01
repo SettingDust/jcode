@@ -17,7 +17,7 @@ def content_corners():
 
 
 ENTRY = "export { default } from './graphite.js';\n"
-ASSETS = ('graphite.js', 'graphite-model.js')
+ASSETS = ('graphite.js', 'graphite-model.js', 'graphite-status.js')
 
 
 def transform_layout(tree, node):

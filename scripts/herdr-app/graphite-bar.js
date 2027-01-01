@@ -38,19 +38,11 @@ function graphiteTitle(t, tab, all, space, button, available) {
   const cwd = p?.cwd?.replaceAll('\\', '/') || '';
   const branch = p?.branch;
   const state = p?.status;
-  const status = {
-    working:['运行中','workspace-chrome/spinner'],
-    blocked:['待确认','jcode-float/circle-alert'],
-    done:['已完成','workspace-chrome/circle-check'],
-    idle:['空闲','workspace-chrome/clock'],
-  }[state];
+  const status = {working:'运行中',blocked:'待确认',done:'已完成',idle:'空闲'}[state];
   const heading = h_flex().min_w(0).items_center().gap(7);
   if (status) {
-    const [name, icon] = status;
-    const mark = svg('mods/'+icon+'.svg').size(16).text_color(t[state] ?? t.dim);
-    if (state === 'working') mark.spin(900);
-    heading.child(h_flex().id('graphite-status-'+state).flex_none().items_center()
-      .accessibility_label(name).tooltip(name).child(mark));
+    heading.child(h_flex().id('graphite-status-'+state).w(14).h(18).flex_none().items_center().justify_center()
+      .accessibility_label(status).tooltip(status).child(graphiteStatusGlyph(t,state)));
   }
   heading.child(div().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).tooltip(title).child(title));
   const dots = h_flex().gap(3).items_center();

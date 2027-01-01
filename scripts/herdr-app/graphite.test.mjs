@@ -52,7 +52,8 @@ test('priority and title matching',()=>{
 
 test('live rows share project selection, hover colors and native fades',()=>{
   const source=readFileSync(new URL('./graphite.js',import.meta.url),'utf8');
-  const js=source
+  const glyph=readFileSync(new URL('./graphite-status.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace('export function','function');
+  const js=glyph+'\n'+source
     .slice(source.indexOf('const activeSpace =')).replace('export default class','class');
   const nodes=new Map();
   function element() {
