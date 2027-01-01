@@ -27,6 +27,7 @@ class GraphiteTests(unittest.TestCase):
         self.layout = root / 'layout.json'
         children = [{'id': name, 'content': {'props': {'part': name}}}
                     for name in ('sidebar', 'sidebar-top', 'sidebar-footer', 'tabs', 'main', 'sheet')]
+        children.append({'id': 'work-body', 'children': [{'id':'sheet-right-margin'}]})
         children.append({'id': 'sidebar-lists', 'divider': {}, 'children': [
             {'id': 'spaces'}, {'id': 'agents', 'content': {}, 'min': 90}]})
         self.original = json.dumps({'children': children, 'custom': 42})
@@ -57,9 +58,12 @@ class GraphiteTests(unittest.TestCase):
         self.assertNotIn('divider', lists)
         self.assertEqual([c['id'] for c in lists['children']], ['agents'])
         self.assertEqual(lists['children'][0]['min'], 90)
-        for name, px in [('sidebar', 344), ('sidebar-top', 54), ('tabs', 54)]:
+        for name, px in [('sidebar', 344), ('sidebar-top', 60), ('tabs', 60), ('graphite-tools', 50)]:
             self.assertEqual(install.node(tree, name)['size'], {'px': px})
         self.assertEqual(install.node(tree, 'sheet'), install.node(json.loads(self.original), 'sheet'))
+        pane = install.node(tree, 'main')['content']['pane']
+        self.assertFalse(pane['lone'])
+        self.assertEqual(pane['corners'], {'radii':[6]*4, 'outside':'canvas'})
         graphite_install.restore(backup)
         self.check_original()
 
@@ -68,6 +72,23 @@ class GraphiteTests(unittest.TestCase):
         self.assertEqual(self.tabs.read_text(), 'tabs')
         self.assertEqual(list(self.side.iterdir()), [self.side / 'main.js'])
         self.assertEqual((self.side / 'main.js').read_bytes(), b'original')
+
+    def test_graphite_frame(self):
+        tree = json.loads(self.original)
+        corners = {'radii':[11]*4, 'outside':'chrome'}
+        install.node(tree, 'sheet')['corners'] = corners.copy()
+        gap = {'sheet':{'corners':None, 'background':'chrome'},
+               'main':{'content':{'pane':{'corners':corners.copy()}}},
+               'panel':{'corners':corners.copy()}}
+        tree['options'] = {'pane_gaps':{'set':{'8':gap}}}
+        graphite_install.transform_layout(tree, install.node)
+        self.assertTrue(install.node(tree, 'sidebar-footer')['hidden'])
+        self.assertEqual(tree['background'], 'canvas')
+        self.assertEqual(gap['sheet'], {'corners':None, 'background':'canvas'})
+        for item in (install.node(tree, 'sheet'), gap['panel'], gap['main']['content']['pane']):
+            self.assertEqual(item['corners'], {'radii':[6]*4, 'outside':'canvas'})
+        side = Path(__file__).with_name('graphite.js').read_text(encoding='utf8')
+        self.assertIn(f'.rounded({graphite_install.CONTENT_RADIUS}).bg(t.chrome)', side)
 
     def test_tab_check_failure(self):
         install.call.side_effect = ['ok', RuntimeError('check failed')]

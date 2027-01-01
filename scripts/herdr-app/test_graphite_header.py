@@ -50,26 +50,42 @@ function element() {
   }});
   return el;
 }
-const div = element, h_flex = div, svg = div, Button = {new: div}, PathBuilder = {fill: div};
-const ScrollHandle = {new: div}, props = () => null, theme = div, shared = () => null;
+const div = element, h_flex = div, v_flex = div, svg = div, Button = {new: div}, PathBuilder = {fill: div};
+const ScrollHandle = {new: div}, props = () => ({graphiteTools:rail}), theme = div, shared = () => null;
 const spaces = () => [{active:true, tabs:[{active:true,id:1,named:true,name:'Title'}]}];
-const panes = () => [{tab:1,cwd:'/project',branch:'feature'}], current = () => true;
+const panes = () => [{tab:1,pane:'a',cwd:'/other'}, {tab:1,pane:'b',focused:true,program:{name:'Jcode'},status:state,cwd:'/project',branch:'feature'}], current = () => true;
 const layout = () => ({}), settings = () => ({zoom:1}), window = () => ({buttons:true});
 const SIDEBAR = {id:'sidebar'}, rememberWidth = div, toggleSidebar = div, run = div;
-let sidebar;
-const findNode = (_,id) => id === 'sidebar' ? sidebar : null;
+let sidebar, rail = false, state='working';
+const tools = ['files','tree','changes','timeline','documents','context'];
+const findNode = (_,id) => id === 'sidebar' ? sidebar : id==='graphite-tools' ? {} : id==='panel-body' ? {children:tools.map(id=>({id}))} : null;
 const view = new Tabs();
 view.syncSidebar = view.syncPanel = view.measure = () => {};
 view.init();
 for (const [px, hidden, wide] of [[299,false,false],[300,false,true],[344,true,false],[344,false,true],[44,false,false]]) {
   sidebar = {size:{px}, hidden};
   const ids = view.render({}).values;
-  for (const id of ['graphite-header','graphite-sidebar','graphite-prev','graphite-next','/project','feature'])
+  for (const id of ['graphite-header','Title','/project','feature','graphite-status-working','graphite-split','graphite-zoom','graphite-more'])
     assert.equal(ids.includes(id), wide, id);
+  for (const id of ['graphite-prev','graphite-next']) assert.ok(!ids.includes(id), id);
+  for (const id of ['panel-tree','panel-files','jcode-workers','/other','graphite-sidebar']) assert.ok(!ids.includes(id),id);
   for (const id of ['tab-scroll','tab-new']) assert.equal(ids.includes(id), !wide, id);
-  for (const id of ['panel-tree','panel-files','jcode-workers','minimize','maximize','close-window'])
+  for (const id of ['minimize','maximize','close-window'])
     assert.ok(ids.includes(id), id);
 }
+sidebar = {size:{px:344}, hidden:false};
+for (state of ['working','idle','blocked','done',null]) {
+  const ids = view.render({}).values;
+  const marks = ids.filter(id=>typeof id==='string' && id.startsWith('graphite-status-'));
+  assert.deepEqual(marks,state ? ['graphite-status-'+state] : []);
+  if(state) assert.ok(ids.indexOf(marks[0]) < ids.indexOf('Title'));
+  assert.ok(!ids.some(id=>['运行中','待确认','空闲','已完成'].includes(id)));
+}
+rail=true;
+const icons = view.render({}).values;
+for(const id of tools) assert.ok(icons.includes('panel-'+id),id);
+assert.ok(icons.includes('jcode-workers'));
+assert.ok(!icons.includes('graphite-header'));
 '''
 
 if __name__ == '__main__':

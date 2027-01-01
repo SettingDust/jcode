@@ -6,6 +6,16 @@ from pathlib import Path
 
 import graphite_header
 
+# Graphite outer frame. Keep the tab container and frame in sync (see GRAPHITE.md).
+CANVAS = 'canvas'
+CONTENT_RADIUS = 6
+HEADER_HEIGHT = 60
+
+
+def content_corners():
+    return {'radii': [CONTENT_RADIUS] * 4, 'outside': CANVAS}
+
+
 ENTRY = "export { default } from './graphite.js';\n"
 ASSETS = ('graphite.js', 'graphite-model.js')
 
@@ -17,6 +27,31 @@ def transform_layout(tree, node):
             raise ValueError(f'Missing Jcode layout node: {name}')
         return item
 
+    tree['background'] = CANVAS
+    sheet = required('sheet')
+    if sheet.get('corners'):
+        sheet['corners'].update(content_corners())
+    pane = required('main')['content'].setdefault('pane', {})
+    # The window's tab bar owns the title. Individual panes need headers only in splits.
+    pane['lone'] = False
+    if pane.get('header', {}).get('content', {}).get('mod') == 'jcode-pane':
+        pane['header'] = {'height': 32, 'content': {'mod': 'sheet-pane'}, 'program_background': True}
+    pane['corners'] = content_corners()
+    pane['focus'] = {'width': 1, 'color': 'background'}
+    for choice in tree.get('options', {}).get('pane_gaps', {}).get('set', {}).values():
+        for name in ('sheet', 'main'):
+            if name in choice and choice[name].get('background') == 'chrome':
+                choice[name]['background'] = CANVAS
+        override = choice.get('main', {}).get('content', {}).get('pane', {})
+        for item in (override, choice.get('panel', {}), choice.get('sheet', {})):
+            if item.get('corners'):
+                item['corners'].update(content_corners())
+
+    work = required('work-body')['children']
+    if not node(tree, 'graphite-tools'):
+        work.append({'id': 'graphite-tools', 'type': 'block', 'size': {'px': 50},
+                     'content': {'mod': 'jcode-tabs', 'props': {'graphiteTools': True}}})
+    required('sheet-right-margin')['size'] = {'px': 0}
     lists = required('sidebar-lists')
     agents = node(lists, 'agents')
     if not agents:
@@ -25,7 +60,9 @@ def transform_layout(tree, node):
     lists.pop('divider', None)
     for name in ('sidebar-top', 'sidebar-footer', 'agents'):
         required(name)['content']['mod'] = 'jcode-side'
-    for name, px in [('sidebar', 344), ('sidebar-top', 54), ('tabs', 54)]:
+    # Machine controls now live below the Agent list, leaving Tabs full height.
+    required('sidebar-footer')['hidden'] = True
+    for name, px in [('sidebar', 344), ('sidebar-top', HEADER_HEIGHT), ('tabs', HEADER_HEIGHT)]:
         required(name)['size'] = {'px': px}
 
 

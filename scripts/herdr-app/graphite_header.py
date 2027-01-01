@@ -1,33 +1,25 @@
 """Adapt the installed jcode-tabs row to the wide Graphite sidebar."""
 
-_HEADER = '''    const graphiteHeader = () => {
-      const tab = shown[active];
-      const lead = onSheet.find(p => p.program?.agent) ?? onSheet[0];
-      const focus = onSheet.find(p => p.focused) ?? lead;
-      const parent = tab && workerTitle(tab, allPanes);
-      const title = parent ? `${parent} · Workers` : tab ? label(tab, lead) : space?.name ?? '';
-      const cwd = focus?.cwd || space?.folder;
-      const branch = focus?.branch || space?.branch;
-      const available = room - (panelIcons ? iconWidths : 0);
-      return h_flex().id('graphite-header').flex_1().min_w(0).h_full().items_center().gap(5)
-        .when(available >= 140, el => el
-          .child(button('graphite-prev', div().text_size(16).child('←'), '上一标签', () => run('tab.prev')))
-          .child(button('graphite-next', div().text_size(16).child('→'), '下一标签', () => run('tab.next'))))
-        .child(div().min_w(0).truncate().text_size(15).font_medium().text_color(t.foreground)
-          .tooltip(title).child(title))
-        .when(Boolean(cwd) && available >= 340, el => el.child(div().ml(10).min_w(0).truncate()
-          .text_size(12).text_color(t.dim).tooltip(cwd).child(cwd)))
-        .when(Boolean(branch) && available >= 430, el => el
-          .child(svg('mods/workspace-chrome/git-branch.svg').ml(10).size(14).text_color(t.accent))
-          .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).tooltip(branch).child(branch)));
+from pathlib import Path
+
+
+_HEADER = """    const graphiteHeader = () => {
+      const width = Math.max(0, rowWidth - left - right - captionWidth);
+      const panelWidth = !panel || panel.hidden ? 0 : panel.size?.px ?? 368;
+      const toolsWidth = Math.min(Math.max(0, width - 280), Math.max(110, panelWidth + 50 - captionWidth));
+      const toggle = (_, ctx) => this.choosePanel(space, shownPanel(panel, body) ? null : body?.active || 'timeline', ctx);
+      return h_flex().flex_1().min_w(0).h_full().items_center()
+        .child(graphiteTitle(t, shown[active], allPanes, space, button, width - toolsWidth))
+        .when(toolsWidth > 0, el => el.child(h_flex().w(toolsWidth).flex_none().items_center().pl(8)
+          .child(button('graphite-panel-toggle', svg('mods/workspace-chrome/panel-right.svg').size(16),
+            panel?.hidden ? '展开工具面板' : '收起工具面板', toggle))
+          .when(toolsWidth >= 100, box => box.child(div().text_color(t.muted).text_size(13).child('工具面板')))));
     };
-'''
+"""
 
 
 def transform(text: str) -> str:
     """Keep the original tab strip and shared controls intact for installed variants."""
-    if "const graphiteHeader = () =>" in text:
-        return text
     newline = '\r\n' if '\r\n' in text else '\n'
     text = text.replace('\r\n', '\n')
 
@@ -37,20 +29,48 @@ def transform(text: str) -> str:
             raise ValueError(f'Unexpected jcode-tabs template near {anchor!r}')
         text = text.replace(anchor, replacement)
 
-    sync = '    this.syncSidebar(sidebar);'
-    replace_once(sync, sync + '''
-    const graphiteWide = Boolean(sidebar && !sidebar.hidden && sidebar.size?.px >= 300);''')
-    replace_once('    this.shown = shown;', '    this.shown = graphiteWide ? [] : shown;')
-    replace_once('    if (!shown.length) {', '    if (graphiteWide || !shown.length) {')
+    start_bar = '// Graphite bar start'
+    end_bar = '// Graphite bar end'
+    bar = Path(__file__).with_name('graphite-bar.js').read_text(encoding='utf8')
+    block = start_bar + '\n' + bar + end_bar
+    if start_bar in text:
+        first = text.index(start_bar)
+        text = text[:first] + block + text[text.index(end_bar, first) + len(end_bar):]
+    else:
+        marker = 'export default class Tabs extends View {'
+        replace_once(marker, block + '\n' + marker)
+        marker = '    if (this.menu) return this.renderMenu(t);'
+        replace_once(marker, marker + "\n    if (props()?.graphiteTools) return graphiteRail.call(this, t, layout(), spaces().find(s => s.active), cx);")
+        replace_once('    const panelIcons = room >= 110 + iconWidths;',
+                     '    const panelIcons = !findNode(root, "graphite-tools") && room >= 110 + iconWidths;')
+        replace_once('    const showWorkers = Boolean(current());',
+                     '    const showWorkers = !findNode(root, "graphite-tools") && Boolean(current());')
+
     row = '    return h_flex().id("sheet-tab-row")'
-    replace_once(row, _HEADER + row)
-    strip = '      .when(Boolean(sidebar?.hidden),'
-    replace_once(strip, '''      .when(graphiteWide, el => el.child(graphiteHeader())
-        .child(button('graphite-sidebar', svg('mods/workspace-chrome/sidebar.svg').size(15), '折叠侧栏', toggleSidebar)))
-      .when(!graphiteWide, row => row
-''' + strip)
-    spacer = '      .child(div().flex_1())\n'
-    replace_once(spacer, '      .child(div().flex_1()))\n')
-    controls = '      .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()\n        .when(panelIcons'
-    replace_once(controls, controls.replace('.self_end()', '.when(!graphiteWide, el => el.self_end()).when(graphiteWide, el => el.h_full())'))
+    start = '    const graphiteHeader = () => {'
+    if start in text:
+        # Upgrade an existing Graphite install without nesting the tab-strip wrapper.
+        first = text.index(start)
+        text = text[:first] + text[text.index(row, first):]
+    if 'const TAB_HEIGHT = 35;' in text:
+        replace_once('const TAB_HEIGHT = 35;', 'const TAB_HEIGHT = 32;')
+    if 'const graphiteWide =' not in text:
+        sync = '    this.syncSidebar(sidebar);'
+        replace_once(sync, sync + '''
+    const graphiteWide = Boolean(sidebar && !sidebar.hidden && sidebar.size?.px >= 300);''')
+        replace_once('    this.shown = shown;', '    this.shown = graphiteWide ? [] : shown;')
+        replace_once('    if (!shown.length) {', '    if (graphiteWide || !shown.length) {')
+        strip = '      .when(Boolean(sidebar?.hidden),'
+        replace_once(strip, "      .when(graphiteWide, el => el.child(graphiteHeader()))\n      .when(!graphiteWide, row => row\n" + strip)
+        spacer = '      .child(div().flex_1())\n'
+        replace_once(spacer, '      .child(div().flex_1()))\n')
+        controls = '      .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()\n        .when(panelIcons'
+        replace_once(controls, controls.replace('.self_end()', '.self_center()'))
+    first = text.index(row)
+    end = text.index('.relative()', first)
+    text = text[:first] + _HEADER + row + '.bg(t.canvas).py(8)' + text[end:]
+    start = text.index('      .when(graphiteWide, el => el.child(graphiteHeader())')
+    end = text.index('      .when(!graphiteWide, row => row', start)
+    text = text[:start] + '      .when(graphiteWide, el => el.child(graphiteHeader()))\n' + text[end:]
+    text = text.replace('.when(!graphiteWide, el => el.self_end()).when(graphiteWide, el => el.h_full())', '.self_center()')
     return text.replace('\n', newline)

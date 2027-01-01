@@ -1,7 +1,7 @@
 import SheetSide from './base-side.js';
 import {div, svg, image} from 'gpui-kit';
 import {h_flex, v_flex, Input, InputState, ScrollHandle} from 'gpui-base';
-import {agents, panes, spaces, theme, exec, shared, setShared, run, knownAgents, openOverlay,
+import {agents, panes, spaces, theme, updates, exec, shared, setShared, run, knownAgents, openOverlay,
   closeOverlay, props, checking, setAgentOrder, layout, keys, window, terminals} from 'herdr';
 import {findNode, toggleSidebar} from './sidebar.js';
 import {formatShortcut, icon} from './menus.js';
@@ -9,6 +9,7 @@ import {icons} from './icons.js';
 import {readable, snapshot} from './data.js';
 import {mainAgents, matches, moveTarget, navigation, priority, projectLabel, projectTint} from './graphite-model.js';
 
+const topHeight = 60;
 const activeSpace = () => spaces().find(s => s.active);
 const stop = (_, cx) => cx.stop_propagation();
 const text = (s, color, size=12) => div().min_w(0).truncate().text_size(size).text_color(color).child(s);
@@ -107,8 +108,10 @@ export default class Graphite extends SheetSide {
     this.popup = props()?.graphite;
     if (!this.popup) super.init(options,cx);
     if (this.popup === 'spaces') {
-      this.lookup = InputState.new({placeholder:'查找工作区'});
-      this.lookup.on('change',(_,cx)=>cx.notify());
+      this.spaceScroll=ScrollHandle.new();
+      this.spaceIndex=0;
+      this.lookup=InputState.new({placeholder:'搜索工作区名称或路径'});
+      this.lookup.on('change',(_,cx)=>{this.spaceIndex=0;this.spaceScroll.scroll_to_item(0);cx.notify();});
       this.lookup.on('submit',()=>{if (this.firstSpace) this.pickSpace(this.firstSpace);});
       this.lookup.focus();
     }
@@ -201,41 +204,69 @@ export default class Graphite extends SheetSide {
   project(t,width) {
     const space=activeSpace();
     const name=space?.name || '工作区';
-    return h_flex().size_full().items_center().px(13).gap(5).bg(t.canvas)
-      .child(h_flex().id('graphite-project').h(36).min_w(0).items_center().gap(8).rounded(4)
+    return h_flex().size_full().py(8).px(10).items_center().gap(10).bg(t.canvas)
+      .child(h_flex().id('graphite-collapse').size(24).flex_none().items_center().justify_center().rounded(4)
+        .cursor_pointer().tooltip('折叠侧栏').hover(e=>e.bg(t.hover)).text_color(t.muted)
+        .on_mouse_down('left',stop).on_click(toggleSidebar).child(svg('mods/workspace-chrome/sidebar.svg').size(15)))
+      .child(div().w(1).h(16).flex_none().bg(t.border))
+      .child(v_flex().id('graphite-project').min_w(0).flex_1().gap(3).rounded(4)
         .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(space?.folder || name)
-        .on_mouse_down('left',stop).on_click(()=>panel(space?.id,'spaces',width-12,448,{x:6,y:3}))
-        .child(h_flex().size(30).flex_none().rounded(5).items_center().justify_center().bg(t.raised).text_color(t.accent).child(icon('folder',18)))
-        .child(text(name,t.foreground,16).font_semibold()).child(icon('chevron-down',13).text_color(t.muted)))
-      .child(div().flex_1()).child(button(t,'graphite-palette','search','搜索会话或路径',()=>run('app.palette')))
-      .child(text(hint('app.palette') || 'Ctrl P',t.dim,10).id('graphite-hotkey').flex_none().rounded(4).bg(t.chrome).px(5).py(3)
-        .cursor_pointer().on_mouse_down('left',stop).on_click(()=>run('app.palette')))
+        .on_mouse_down('left',stop).on_click(()=>panel(space?.id,'spaces',width-12,500,{x:6,y:topHeight}))
+        .child(h_flex().items_center().gap(8).child(icon('folder',16).text_color(t.accent))
+          .child(text(name,t.foreground,14).font_semibold()).child(icon('chevron-down',12).text_color(t.muted)))
+        .child(text((space?.folder || '~').replaceAll('\\','/'),t.muted,12).text_ellipsis_middle()))
+      .child(button(t,'graphite-palette','search',`搜索会话或路径 (${hint('app.palette') || 'Ctrl P'})`,()=>run('app.palette')))
       .child(button(t,'graphite-space-new','plus','新建工作区',()=>run('space.new')));
   }
   pickSpace(id) {closeOverlay(props().overlay);run('space.select',{id});}
   spacePicker(t) {
     const query=this.lookup.value().trim().toLowerCase();
-    const all=spaces(), rows=all.filter(s=>`${s.name} ${s.folder}`.toLowerCase().includes(query));
-    this.firstSpace=rows[0]?.id;
+    const all=spaces(), current=all.find(s=>s.active), recent=all.filter(s=>!s.active);
+    const rows=query ? all.filter(s=>`${s.name} ${s.folder || ''}`.toLowerCase().includes(query))
+      : current ? [current,...recent] : recent;
+    this.spaceIndex=Math.min(this.spaceIndex,Math.max(0,rows.length-1));
+    this.firstSpace=rows[this.spaceIndex]?.id;
     const add=()=>{closeOverlay(props().overlay);run('space.new');};
-    return v_flex().size_full().p(7).gap(5).rounded(6).border(1).border_color(t.border).bg(t.popover)
-      .child(h_flex().h(36).flex_none().gap(9).items_center().px(6)
-        .child(icon('folder',17).text_color(t.accent)).child(text(activeSpace()?.name || '工作区',t.foreground,15).font_semibold())
-        .child(div().flex_1()).child(text(`${all.length} 个工作区`,t.dim,11)).child(button(t,'add-space','plus','新建工作区',add)))
-      .child(div().h(32).flex_none().child(Input.new(this.lookup)))
-      .child(v_flex().id('graphite-spaces').min_h(0).flex_1().overflow_y_scrollbar().mode('hover')
-        .children(rows.map(s=>h_flex().id(`space-${s.id}`).h(34).flex_none().items_center().px(9).gap(9).rounded(4)
+    const clear=()=>{this.lookup.set_value('');this.lookup.focus();};
+    const move=(ev,cx)=>{
+      if(ev.key==='escape') closeOverlay(props().overlay);
+      else if(rows.length && (ev.key==='up' || ev.key==='down')) {
+        this.spaceIndex=(this.spaceIndex+(ev.key==='up'?-1:1)+rows.length)%rows.length;
+        this.spaceScroll.scroll_to_item(this.spaceIndex);
+        cx.notify();
+      } else return;
+      cx.stop_propagation();
+    };
+    const heading=(label,count='')=>h_flex().h(36).items_center().px(12)
+      .child(text(label,t.muted,11).font_semibold().flex_1()).child(text(count,t.muted,11));
+    return v_flex().size_full().rounded(8).border(1).border_color(t.border).bg(t.popover).on_key_down(move)
+      .child(h_flex().h(42).flex_none().mx(11).mt(11).gap(8).items_center().px(10).rounded(5)
+        .border(1).border_color(query?t.accent:t.border).bg(t.canvas).child(icon('search',15).text_color(t.muted))
+        .child(div().flex_1().min_w(0).child(Input.new(this.lookup)))
+        .child(query?button(t,'clear-space','x','清空搜索',clear):badge('Esc',t)))
+      .child(v_flex().id('graphite-spaces').min_h(0).flex_1().px(9).overflow_y_scrollbar().mode('hover').track_scroll(this.spaceScroll)
+        .children(rows.map((s,i)=>v_flex().flex_none()
+          .when(!!query && i===0,e=>e.child(heading(`匹配工作区  ·  ${rows.length}`)))
+          .when(!query && s.active,e=>e.child(heading('当前工作区')))
+          .when(!query && s===recent[0],e=>e.child(heading('最近使用',`共 ${all.length} 个`)))
+          .child(h_flex().id(`space-${s.id}`).h(44).items_center().px(12).gap(10).rounded(5)
           .tooltip([s.machine,s.folder,s.branch].filter(Boolean).join(' · ') || s.name).cursor_pointer()
-          .when(s.active,e=>e.bg(t.raised)).hover(e=>e.bg(t.selected))
+          .when(i===this.spaceIndex,e=>e.bg(t.raised)).hover(e=>e.bg(t.selected))
           .on_click(()=>this.pickSpace(s.id)).on_mouse_down('right',()=>{
             closeOverlay(props().overlay);
             openOverlay({mod:'jcode-side',kind:'popup',width:216,height:260,props:{menu:'space',space:s.id}});
-          }).child(icon('folder',14).text_color(s.active?t.accent:t.muted)).child(text(s.name,t.foreground,13).flex_1())
-          .when(Boolean(s.machine),e=>e.child(text(s.machine,t.dim,11)))
-          .when(s.active,e=>e.child(icon('check',14).text_color(t.accent)))))
-        .when(!rows.length,e=>e.child(text('没有匹配的工作区',t.dim).p(10))))
-      .child(h_flex().id('add-workspace').h(34).flex_none().px(9).gap(10).items_center().rounded(4).cursor_pointer()
-        .hover(e=>e.bg(t.hover)).on_click(add).child(icon('plus',14)).child(text('添加工作区',t.foreground)));
+          }).child(icon('folder',15).text_color(s.active?t.accent:t.muted)).child(text(s.name,t.foreground,13).flex_1())
+          .child(text([s.machine,s.folder].filter(Boolean).join(' · '),t.muted,12).flex_1())
+          .child(h_flex().w(16).flex_none().when(s.active,e=>e.child(icon('check',14).text_color(t.accent)))
+            .when(!s.active && i===this.spaceIndex,e=>e.child(text('↵',t.muted)))))))
+        .when(!rows.length,e=>e.child(v_flex().flex_1().items_center().justify_center().gap(12)
+          .child(icon('folder',30).text_color(t.accent)).child(text('没有匹配的工作区',t.foreground,14).font_semibold())
+          .child(text('试试其他名称，或输入部分目录路径',t.muted))
+          .when(!!query,v=>v.child(text('清空搜索',t.accent).id('reset-space').rounded(4).bg(t.raised).px(18).py(7).cursor_pointer().on_click(clear))))))
+      .child(h_flex().h(50).flex_none().border_t(1).border_color(t.border).px(16).items_center()
+        .child(h_flex().id('add-workspace').h(34).px(6).gap(10).items_center().rounded(4).cursor_pointer()
+          .hover(e=>e.bg(t.hover)).on_click(add).child(icon('plus',15).text_color(t.accent)).child(text('添加工作区',t.accent,13).font_semibold()))
+        .child(div().flex_1()).when(!!rows.length,e=>e.child(text('↑↓  选择      ↵  切换',t.muted))));
   }
   newItems(t,space) {
     const execute=action=>{
@@ -385,6 +416,20 @@ export default class Graphite extends SheetSide {
           .child(text(age(Date.now()-(a.since || this.agents.changed[a.address]?.at || Date.now())),t.dim,10).flex_none())))
       .child(statusMark(t,a,change?.previous)));
   }
+  machineBar(t) {
+    const machine=activeSpace()?.machine, label=machine || '本机';
+    const open=()=>openOverlay({mod:'jcode-side',kind:'popup',width:220,height:320,props:{menu:'machines'}});
+    const {app,mode}=updates();
+    const notify=app.ready || (app.available && !(mode==='auto' && app.downloading));
+    return h_flex().id('graphite-machine-bar').h(32).flex_none().px(10).gap(4).items_center()
+      .child(h_flex().id('sheet-machines').h(26).min_w(0).px(5).gap(6).rounded(4).items_center()
+        .text_color(t.muted).cursor_pointer().tooltip('切换设备 · '+label).hover(s=>s.bg(t.hover))
+        .on_click(open).child(icon(machine?'server':'monitor',14).flex_none())
+        .child(text(label,t.muted)).child(icon('chevron-down',12).flex_none()))
+      .child(div().flex_1())
+      .child(button(t,'sheet-settings','settings','设置',()=>run('app.settings')).relative()
+        .when(notify,e=>e.child(div().absolute().top(2).right(2).size(5).rounded_full().bg(t.accent))));
+  }
   columns(t,width,cx) {
     const all=spaces(), space=all.find(s=>s.active), ps=panes(), list=agents(), terms=terminals();
     if(this.agents.persist) this.agents.restorePins(terms);
@@ -444,7 +489,7 @@ export default class Graphite extends SheetSide {
       else this.searchTabs.blur();
       cx.notify();
     };
-    const picker=()=>panel(space?.id,'new',right,446,{x:left,y:94});
+    const picker=()=>panel(space?.id,'new',right,446,{x:left,y:topHeight+40});
     if(!visible.length) this.loadChoices(cx);
     const caption=this.caption(agent,cx);
     return h_flex().size_full().min_h(0).bg(t.canvas).text_color(t.foreground).pb(8)
@@ -464,7 +509,8 @@ export default class Graphite extends SheetSide {
             this.bySpace?'按工作区排列，点击切换为优先级':'按优先级排列，点击切换为工作区',order)))
         .child(v_flex().id('graphite-agents').flex_1().min_h(0).px(7).overflow_y_scrollbar().mode('hover').track_scroll(this.scrollAgents)
           .children(rows.map(a=>this.agentRow(t,a,a.address===agent?.address)))
-          .when(!rows.length,e=>e.child(text('暂无 Agent',t.dim).p(8)))))
+          .when(!rows.length,e=>e.child(text('暂无 Agent',t.dim).p(8))))
+        .child(this.machineBar(t)))
       .child(v_flex().flex_1().min_w(0).h_full().min_h(0).mr(4).rounded(6).bg(t.chrome)
         .child(v_flex().h(40).flex_none().pl(10).pr(5).pt(8)
           .child(h_flex().h(24).items_center().gap(4)
@@ -490,7 +536,9 @@ export default class Graphite extends SheetSide {
     const width=findNode(layout(),'sidebar')?.size?.px ?? 344;
     if (this.part==='top' && width>=300 && window()?.platform!=='macos') return this.project(t,width);
     if (this.part==='agents' && width>=300) return this.columns(t,width,cx);
-    if (this.part==='foot' && width>=300) return this.footer(t,false).bg(t.canvas);
+    if (this.part==='agents') return v_flex().size_full().min_h(0).bg(t.canvas).pb(8)
+      .child(div().flex_1().min_h(0).child(super.render(cx)))
+      .child(div().h(32).flex_none().child(width<150 ? this.footer(t,true) : this.machineBar(t)));
     return super.render(cx);
   }
 }
