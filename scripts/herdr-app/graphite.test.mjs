@@ -67,8 +67,8 @@ test('live rows share project selection, hover colors and native fades',()=>{
     }});
     return node;
   }
-  const factory=new Function('SheetSide','div','v_flex','h_flex','svg','icon','projectTint','projectLabel','icons',js+'\nreturn {Graphite,projectColors}');
-  const {Graphite,projectColors}=factory(class {},element,element,element,element,element,projectTint,projectLabel,{});
+  const factory=new Function('SheetSide','div','v_flex','h_flex','svg','image','icon','projectTint','projectLabel','icons',js+'\nreturn {Graphite,projectColors}');
+  const {Graphite,projectColors}=factory(class {},element,element,element,element,element,element,projectTint,projectLabel,{});
   const view=new Graphite();
   const theme={canvas:'#11111b',foreground:'#cdd6f4',raised:'#313244'};
   const a={cwd:'E:/Projects/jcode',title:'Tiger',label:'test',address:'t1',since:1,status:'working'};
@@ -83,7 +83,17 @@ test('live rows share project selection, hover colors and native fades',()=>{
   render();
   assert.deepEqual(nodes.get('close-bg-tab1').$opacity,[1]);
   assert.equal(nodes.get('close-bg-tab1').$transition[0],'opacity');
-  assert.deepEqual(nodes.get('graphite-tab-tab1').$h,[30]);
+  assert.deepEqual(nodes.get('graphite-tab-tab1').$h,[38]);
+  assert.deepEqual(nodes.get('title-tab1').$h,[36]);
+  assert.equal(nodes.has('logo-tab1'),false);
+  for(const tint of [true,false]) {
+    tab.program={icon:'agent.svg',tint};
+    tab.active=tint;
+    render();
+    const logo=nodes.get('logo-tab1');
+    assert.deepEqual(logo.$opacity,[tint?1:0.6]);
+    assert.deepEqual(logo.$child[0].$size,[14]);
+  }
 });
 
 test('worker rows stay out of Agents even before metadata arrives',()=>{

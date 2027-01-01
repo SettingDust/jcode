@@ -284,11 +284,11 @@ export default class Graphite extends SheetSide {
     };
   }
   tabRow(t,tab,colors) {
-    const {id,title,active}=tab;
-    const root=h_flex().id(`graphite-tab-${id}`).h(30).py(1).flex_none().items_center();
+    const {id,title,active,program}=tab;
+    const root=h_flex().id(`graphite-tab-${id}`).h(38).py(1).flex_none().items_center();
     if (this.editing===id) return root.child(div().flex_1().min_w(0).child(Input.new(this.rename)));
     const ink=active?t.foreground:t.muted;
-    return root.child(h_flex().id(`title-${id}`).h(28).flex_1().min_w(0).pl(8).pr(3).items_center().rounded(3)
+    return root.child(h_flex().id(`title-${id}`).h(36).flex_1().min_w(0).pl(8).pr(3).items_center().rounded(3)
       .relative().on_hover(this.hoverRow(`tab-${id}`))
       .child(wash(`hover-${id}`,colors.hover,!active && this.hoverKey===`tab-${id}`,100))
       .child(wash(`picked-${id}`,colors.selected,active,140))
@@ -314,7 +314,10 @@ export default class Graphite extends SheetSide {
           if(move) run('tab.move',move);
           cx.notify();
         }
-      }).child(text(title,ink).flex_1().when(active,e=>e.font_semibold()))
+      })
+      .when(Boolean(program?.icon),e=>e.child(div().id(`logo-${id}`).flex_none().mr(6).opacity(active?1:0.6)
+        .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
+      .child(text(title,ink).flex_1().when(active,e=>e.font_semibold()))
       .when(active,e=>e.child(h_flex().id(`close-${id}`).size(21).items_center().justify_center().rounded(3)
         .relative().text_color(ink).tooltip('关闭标签').on_hover(this.hoverRow(`close-${id}`))
         .child(wash(`close-bg-${id}`,colors.hover,this.hoverKey===`close-${id}`,110))
@@ -413,9 +416,10 @@ export default class Graphite extends SheetSide {
     setAgentOrder(rows.map(a=>a.address));
     const names=new Map(rows.map(a=>[a.address,a.label]));
     const visible=nav.visible.map(tab=>{
+      const lead=byTab.get(tab.id);
       const parent=names.get(parents[tab.id]);
-      const title=parent && tab.name.startsWith('Workers · ')?`${parent} · Workers`:titleFor(tab,byTab.get(tab.id));
-      return {...tab,title};
+      const title=parent && tab.name.startsWith('Workers · ')?`${parent} · Workers`:titleFor(tab,lead);
+      return {...tab,title,program:lead?.program};
     });
     const selectedRow=rows.find(a=>a.address===agent?.address);
     const colors=projectColors(t,selectedRow?.cwd || selectedRow?.space_name || nav.path);
@@ -454,11 +458,10 @@ export default class Graphite extends SheetSide {
         cx.stop_propagation();
       })
       .child(v_flex().w(left).h_full().min_h(0).flex_none()
-        .child(v_flex().h(57).flex_none().px(14).pt(9).gap(4)
-          .child(h_flex().h(24).items_center().gap(7).child(text('Agents',t.foreground,14).font_semibold()).child(badge(rows.length,t))
-            .child(div().flex_1()).child(button(t,'sort-agents','clock','切换排序',order)))
-          .child(h_flex().id('graphite-sort').items_center().gap(5).cursor_pointer().on_click(order)
-            .child(text(this.bySpace?'Space':'Priority',t.dim,11)).child(icon('chevron-down',11).text_color(t.dim))))
+        .child(h_flex().h(40).flex_none().px(14).items_center().gap(7)
+          .child(text('Agents',t.foreground,14).font_semibold()).child(badge(rows.length,t))
+          .child(div().flex_1()).child(button(t,'sort-agents','clock',
+            this.bySpace?'按工作区排列，点击切换为优先级':'按优先级排列，点击切换为工作区',order)))
         .child(v_flex().id('graphite-agents').flex_1().min_h(0).px(7).overflow_y_scrollbar().mode('hover').track_scroll(this.scrollAgents)
           .children(rows.map(a=>this.agentRow(t,a,a.address===agent?.address)))
           .when(!rows.length,e=>e.child(text('暂无 Agent',t.dim).p(8)))))
