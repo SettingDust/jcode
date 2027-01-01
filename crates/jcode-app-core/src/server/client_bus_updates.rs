@@ -33,11 +33,14 @@ impl ClientBusUpdates {
             return;
         }
         self.compaction_session = Some(session_id.to_owned());
+        let activity = crate::compaction::background_compaction_activity(session_id);
         send_update(
             tx,
             ServerEvent::CompactionActivity {
                 session_id: session_id.to_owned(),
-                active: crate::compaction::background_compaction_active(session_id),
+                active: activity.active,
+                progress: activity.progress,
+                failed_timeout: activity.failed_timeout,
             },
         );
     }

@@ -1554,6 +1554,8 @@ fn handle_server_event_inner(
                 app.tree_snapshot = None;
                 app.tree_number = None;
                 app.remote_compacting = false;
+                app.remote_compaction_progress = None;
+                app.remote_compaction_failed_timeout = None;
                 app.hosted_failover_source = None;
                 app.serving_route = None;
             }
@@ -3250,11 +3252,24 @@ fn handle_server_event_inner(
             app.set_status_notice(crate::message::input_shell_status_notice(&result));
             false
         }
-        ServerEvent::CompactionActivity { session_id, active } => {
+        ServerEvent::CompactionActivity {
+            session_id,
+            active,
+            progress,
+            failed_timeout,
+        } => {
             if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
                 return false;
             }
-            return std::mem::replace(&mut app.remote_compacting, active) != active;
+            let progress = progress.filter(|_| active);
+            let failed_timeout = failed_timeout.filter(|_| !active);
+            let changed = app.remote_compacting != active
+                || app.remote_compaction_progress != progress
+                || app.remote_compaction_failed_timeout != failed_timeout;
+            app.remote_compacting = active;
+            app.remote_compaction_progress = progress;
+            app.remote_compaction_failed_timeout = failed_timeout;
+            return changed;
         }
         ServerEvent::Compaction {
             trigger,

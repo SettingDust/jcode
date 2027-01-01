@@ -380,10 +380,7 @@ impl CompactionManager {
             return Ok(());
         }
         let preview = shadow || (!manual && matches!(pass, Pass::Prepare | Pass::Ready));
-        let scope = if cfg.adaptive.persist_previews
-            && !cfg.adaptive.selective_forgetting
-            && rebuild.is_none()
-        {
+        let scope = if cfg.adaptive.persist_previews && rebuild.is_none() {
             self.schedule.scope.clone()
         } else {
             None
@@ -473,12 +470,26 @@ impl CompactionManager {
         self.stage.warmed = covered;
         self.pending_cutoff = advance;
         self.pending_trigger = Some(label.into());
-        if covered == base + end {
+        if rebuild.is_some() && covered == base + end {
             index.snapshot = work::snapshot(&all[..covered]);
         }
         let activity = self.schedule.scope.as_deref().map(activity::Running::start);
         self.pending_task = crate::runtime_activity::spawn(async move {
-            let _activity = activity;
+            let total = ranges.len();
+            if let Some(status) = &activity {
+                status.progress(0, total);
+            }
+            let per_block = Duration::from_secs(cfg.summary_timeout_secs.clamp(1, 1800));
+            // Bound one background pass even when each individual request is healthy.
+            let budget = if manual {
+                Duration::from_secs(1800)
+            } else {
+                (per_block * 4).min(Duration::from_secs(600)).max(per_block)
+            };
+            let deadline = tokio::time::Instant::now() + budget;
+            let mut timed_out = false;
+            let mut interrupted = false;
+            let can_publish_prefix = !preview && !manual && rebuild.is_none();
             let start = Instant::now();
             let work = async {
                 let model = route::resolve(
@@ -492,7 +503,24 @@ impl CompactionManager {
                 } else {
                     &mut index.tree
                 };
-                for r in ranges {
+                let mut completed = 0;
+                let mut generated = 0;
+                for (i, r) in ranges.into_iter().enumerate() {
+                    // Cached blocks do not count towards the request batch. A
+                    // projection below the savings floor can extend next pass.
+                    if can_publish_prefix && generated >= 4 {
+                        break;
+                    }
+                    // timeout_at polls a ready future even past its deadline.
+                    // Do not start another request after the batch budget expires.
+                    if tokio::time::Instant::now() >= deadline {
+                        timed_out = true;
+                        interrupted = true;
+                        if can_publish_prefix && completed > 0 {
+                            break;
+                        }
+                        anyhow::bail!("adaptive batch timeout");
+                    }
                     let references = target.references();
                     let block = &source[r.clone()];
                     let mut key = Sha256::new();
@@ -516,7 +544,7 @@ impl CompactionManager {
                         model.reasoning_effort()
                     ));
                     let key: Key = key.finalize().into();
-                    let hit = if rebuild.is_some() || cfg.adaptive.selective_forgetting {
+                    let hit = if rebuild.is_some() {
                         None
                     } else {
                         let memory = cache.lock().unwrap().get(&key).cloned();
@@ -536,22 +564,52 @@ impl CompactionManager {
                     let units = if let Some(hit) = hit {
                         hit
                     } else {
-                        let units = tiers::adaptive(
+                        let request = tiers::adaptive(
                             model.clone(),
                             block,
                             &references,
-                            cfg.adaptive.selective_forgetting && !shadow,
-                        )
-                        .await?;
-                        if let Some(id) = scope.as_deref() {
-                            preview_store::save(id, &key, &units);
-                        }
-                        if rebuild.is_none() && !cfg.adaptive.selective_forgetting {
-                            let mut map = cache.lock().unwrap();
-                            if map.len() >= 256 {
-                                map.clear();
+                            cfg.adaptive.selective_forgetting && !preview,
+                        );
+                        let until = deadline.min(tokio::time::Instant::now() + per_block);
+                        let response = tokio::time::timeout_at(until, request).await;
+                        timed_out = response.is_err();
+                        let units = match response
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("adaptive block timeout")))
+                        {
+                            Ok(units) => units,
+                            Err(err) => {
+                                interrupted = true;
+                                crate::logging::warn(&format!(
+                                    "[compaction] adaptive block {}/{} failed (timeout={}, completed_messages={})",
+                                    i + 1,
+                                    total,
+                                    timed_out,
+                                    completed
+                                ));
+                                if can_publish_prefix && completed > 0 {
+                                    break;
+                                }
+                                return Err(err);
                             }
-                            map.insert(key, units.clone());
+                        };
+                        generated += 1;
+                        if rebuild.is_none() {
+                            // Never cache an authorization to modify source history,
+                            // even in the in-process cache that bypasses serde.
+                            let mut checkpoint = units.clone();
+                            for (_, digest) in &mut checkpoint {
+                                digest.meta.retention = tiers::Retention::Keep;
+                            }
+                            if let Some(id) = scope.as_deref() {
+                                preview_store::save(id, &key, &checkpoint);
+                            }
+                            let mut map = cache.lock().unwrap();
+                            if map.len() >= 256 && !map.contains_key(&key) {
+                                if let Some(old) = map.keys().next().copied() {
+                                    map.remove(&old);
+                                }
+                            }
+                            map.insert(key, checkpoint);
                         }
                         units
                     };
@@ -565,6 +623,10 @@ impl CompactionManager {
                         cursor = stop;
                     }
                     anyhow::ensure!(cursor == block.len(), "incomplete history");
+                    completed = r.end;
+                    if let Some(status) = &activity {
+                        status.progress(i + 1, total);
+                    }
                 }
                 if let Some(r) = rebuild.as_ref() {
                     if r.start == 0 && r.end == covered {
@@ -577,6 +639,11 @@ impl CompactionManager {
                         );
                     }
                 }
+                let covered = if rebuild.is_some() {
+                    covered
+                } else {
+                    offset + completed
+                };
                 index.covered = covered;
                 Ok(CompactionResult {
                     hierarchy: Some(index),
@@ -584,12 +651,15 @@ impl CompactionManager {
                     openai_encrypted_content: None,
                     covers_up_to_turn: covered,
                     duration_ms: start.elapsed().as_millis() as u64,
-                    summarized_messages: end,
+                    summarized_messages: completed,
                 })
             };
-            let result = tokio::time::timeout(Duration::from_secs(cfg.summary_timeout_secs), work)
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("adaptive compaction timeout")));
+            let result = work.await;
+            if (result.is_err() || interrupted)
+                && let Some(status) = &activity
+            {
+                status.failed(timed_out);
+            }
             crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
             result
         });

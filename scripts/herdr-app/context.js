@@ -332,6 +332,18 @@ function usage(t,data,state) {
     .child(detail(t,ctx,state,source,total));
 }
 
+function compactionLabel(data) {
+  if (data.compacting === true) {
+    const counts = data.compactionProgress;
+    if (!Array.isArray(counts) || counts.length !== 2) return '';
+    const [done, total] = counts;
+    return Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total
+      ? `压缩中 ${done}/${total}` : '';
+  }
+  if (data.compacting !== false || typeof data.compactionFailedTimeout !== 'boolean') return '';
+  return data.compactionFailedTimeout ? '压缩超时，待重试' : '压缩失败，待重试';
+}
+
 const metric=n=>n==null?'—':amount(n);
 export function context(t,data,state) {
   const header=h_flex().items_center().gap(9).h(31).flex_none()
@@ -342,6 +354,8 @@ export function context(t,data,state) {
       .child(text(ratio==null?'—':pct(ratio),t.foreground,13).font_semibold());
   }
   const box=v_flex().w_full().flex_none();
+  const status = compactionLabel(data);
+  if (status) box.child(text(status, data.compacting ? t.working : t.ansi1).h(22).flex_none());
   if(state.folded) {
     const cache=data.context?.cache;
     box.child(button(header,'usage',()=>{state.folded=false;}));

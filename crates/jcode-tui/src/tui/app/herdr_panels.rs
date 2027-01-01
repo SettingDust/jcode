@@ -598,6 +598,8 @@ fn snapshot(app: &App, title: &str, workers: &str) -> Value {
         "used": used,
         "limit": app.context_limit,
         "compacting": app.remote_compacting,
+        "compactionProgress": app.remote_compaction_progress,
+        "compactionFailedTimeout": app.remote_compaction_failed_timeout,
         "tasks": tasks,
         "agents": app.worker_groups(),
         "workerTasks": worker_tasks(app),
@@ -888,6 +890,22 @@ mod tests {
                 {"path":"new.bin","status":"?","added":null,"removed":null}
             ])
         );
+    }
+
+    #[test]
+    fn panel_compaction_fields_follow_remote_state() {
+        let mut app = App::new_for_remote(None);
+        app.remote_compacting = true;
+        app.remote_compaction_progress = Some((0, 3));
+        let running = snapshot(&app, "test", "");
+        assert_eq!(running["compactionProgress"], json!([0, 3]));
+        assert_eq!(running["compactionFailedTimeout"], Value::Null);
+        app.remote_compacting = false;
+        app.remote_compaction_progress = None;
+        app.remote_compaction_failed_timeout = Some(false);
+        let failed = snapshot(&app, "test", "");
+        assert_eq!(failed["compactionProgress"], Value::Null);
+        assert_eq!(failed["compactionFailedTimeout"], false);
     }
 
     #[test]

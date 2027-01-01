@@ -22,7 +22,7 @@ use crate::provider::Provider;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,
 };
-pub use activity::background_compaction_active;
+pub use activity::{CompactionActivity, background_compaction_active, background_compaction_activity};
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
