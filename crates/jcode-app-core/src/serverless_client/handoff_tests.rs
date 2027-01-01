@@ -21,6 +21,106 @@ mod result_lookup_tests;
 pub(super) mod upload;
 
 #[tokio::test]
+async fn mobile_command_is_only_on_the_matching_first_authorized_native_post() -> Result<()> {
+    use crate::message::Role;
+    use crate::session::{Session, StoredDisplayRole};
+    use continuity::tests::{Fixture, SID};
+    use continuity::{Tracking, with_mobile_command};
+    use reqwest::header::{AUTHORIZATION, HeaderValue};
+
+    const HEADER: &str = "x-jcode-mobile-command";
+    let _home = Fixture::new().await?;
+    let command = uuid::Uuid::new_v4();
+    let first_input = async |owner: &str, sid: &str, role| -> Result<Arc<continuity::LocalInput>> {
+        let mut session = Session::create_with_id(sid.into(), None, None);
+        session.provider_key = Some("serverless".into());
+        let permit = continuity::admit(&session, "serverless")?;
+        session.add_message_with_display_role(Role::User, Message::user("phone").content, role);
+        with_mobile_command(owner, Some(command), async {
+            let bind = |session: &Session| Tracking::new(session, "serverless", permit.as_ref());
+            let current = || async { Tracking::current().unwrap() };
+            let first = bind(&session)?.bind(current()).await;
+            // A second input under the same outer turn has no receipt.
+            session.add_message(Role::User, Message::user("next").content);
+            let next = bind(&session)?.bind(current()).await;
+            assert!(next.mobile_command(sid).is_none());
+            Ok(first)
+        })
+        .await
+    };
+    for (owner, sid, role) in [
+        (SID, SID, Some(StoredDisplayRole::System)),
+        ("session_other", SID, None),
+        ("native", "native", None),
+        ("session_", "session_", None),
+        ("session_exec-a", "session_exec-a", None),
+    ] {
+        assert!(
+            first_input(owner, sid, role)
+                .await?
+                .mobile_command(sid)
+                .is_none()
+        );
+    }
+    let input = first_input(SID, SID, None).await?;
+    // Like ServerlessGatewayProvider::complete, carry the input, not task
+    // locals, across the spawn. Build real requests without contacting prod.
+    tokio::spawn(async move {
+        assert!(Tracking::current().is_none());
+        let bearer = || Some(HeaderValue::from_static("Bearer fixture"));
+        for kind in [PostKind::Initial, PostKind::WithoutDevice] {
+            for scoped in [false, true] {
+                let (client, post, url) = turn_post(
+                    DEFAULT_SERVERLESS_URL,
+                    SID,
+                    kind,
+                    scoped,
+                    None,
+                    Some(&input),
+                    bearer,
+                )?;
+                let path = if scoped { "scoped-turn" } else { "turn" };
+                assert!(url.ends_with(&format!("/{SID}/{path}")));
+                let turn_id = uuid::Uuid::new_v4().to_string();
+                let request = post.header(TURN_ID_HEADER, &turn_id).build()?;
+                let headers = request.headers();
+                assert!(headers.contains_key(AUTHORIZATION));
+                assert_eq!(headers.get_all(HEADER).iter().count(), 1);
+                assert_eq!(headers[HEADER], command.to_string());
+                assert_eq!(headers[TURN_ID_HEADER], turn_id);
+                assert!(!client.get(url).build()?.headers().contains_key(HEADER));
+            }
+        }
+        for (url, sid, kind, auth) in [
+            (DEFAULT_SERVERLESS_URL, SID, PostKind::Initial, false),
+            (DEFAULT_SERVERLESS_URL, SID, PostKind::Resume, true),
+            (
+                DEFAULT_SERVERLESS_URL,
+                "session_other",
+                PostKind::Initial,
+                true,
+            ),
+            (
+                "https://runtime.jcode.sh.example",
+                SID,
+                PostKind::Initial,
+                true,
+            ),
+            ("https://runtime.jcode.sh/", SID, PostKind::Initial, true),
+        ] {
+            for scoped in [false, true] {
+                let (_, post, _) = turn_post(url, sid, kind, scoped, None, Some(&input), || {
+                    if auth { bearer() } else { None }
+                })?;
+                assert!(!post.build()?.headers().contains_key(HEADER));
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
     use reqwest::header::{AUTHORIZATION, HeaderValue};
     let (client, post, _) = turn_post(
@@ -28,6 +128,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         None,
         || {
             let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
@@ -47,6 +148,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "turns.v1,turns.recovery.v1,env.sandbox.v1"
     );
     assert_eq!(post.headers()[AUTHORIZATION], "Bearer synthetic-key");
+    assert!(!post.headers().contains_key("x-jcode-mobile-command"));
     assert!(post.headers()[AUTHORIZATION].is_sensitive());
     assert!(!format!("{post:?}").contains("synthetic-key"));
     let other = client
@@ -73,6 +175,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             },
             false,
             None,
+            None,
             || panic!("unexpected login lookup"),
         )
         .unwrap();
@@ -93,6 +196,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             PostKind::WithoutDevice,
             false,
             None,
+            None,
             || None
         )
         .is_err()
@@ -102,6 +206,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::WithoutDevice,
         true,
+        None,
         None,
         || Some(HeaderValue::from_static("Bearer fixture")),
     )
@@ -114,6 +219,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         None,
         || None,
     )
@@ -984,154 +1090,5 @@ async fn next_lookup_headers(
     }
 }
 
-#[tokio::test]
-async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Result<()> {
-    live_vault_repair(false).await
-}
-
-#[tokio::test]
-async fn live_relay_can_renew_before_inference_without_reposting() -> Result<()> {
-    live_vault_repair(true).await
-}
-
-async fn live_vault_repair(renewal: bool) -> Result<()> {
-    use jcode_serverless::auth_proxy::{AuthProxyServer, TenantGrantSigner, TenantSecretVault};
-    use jcode_serverless::gateway::{
-        GatewayHandlers, LiveVaultSync, ServerlessGateway, TurnResult,
-    };
-    use jcode_serverless::{SecretString, TenantId};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
-    let _token = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "test-account-only");
-    let label = crate::auth::codex::upsert_account_from_tokens(
-        &crate::auth::codex::primary_account_label(),
-        "fixture-oauth",
-        "fixture-refresh",
-        None,
-        Some(9_999_999_999_999),
-    )?;
-    let key = format!("openai:{label}");
-    let _keys = jcode_env::EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, &key);
-    let signer = TenantGrantSigner::new(SecretString::new("sync-test"));
-    let tenant = TenantId::remote("sync-tenant")?;
-    let vault = TenantSecretVault::new();
-    let proxy = AuthProxyServer::start(
-        "127.0.0.1:0".parse()?,
-        "127.0.0.1:1".parse()?,
-        signer.clone(),
-        vault.clone(),
-    )
-    .await?;
-    let grant = signer.issue(&tenant, "openai", 600);
-    let root = tempfile::tempdir()?;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let attempts = calls.clone();
-    let observed = vault.clone();
-    let expected = key.clone();
-    let gateway = ServerlessGateway::start_with_handlers(
-        "127.0.0.1:0".parse()?,
-        root.path().into(),
-        format!("http://{}", proxy.addr()),
-        signer,
-        GatewayHandlers {
-            account_verifier: Some(Arc::new(|token| {
-                Box::pin(async move {
-                    anyhow::ensure!(token == "test-account-only", "invalid token");
-                    TenantId::remote("sync-tenant")
-                })
-            })),
-            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _, _| {
-                Box::pin(async move {
-                    let _ = socket.read_u8().await;
-                })
-            })),
-            turn_executor: Some(Arc::new(move |ctx, _, req| {
-                let observed = observed.clone();
-                let expected = expected.clone();
-                assert_eq!(attempts.fetch_add(1, Ordering::SeqCst), 0);
-                Box::pin(async move {
-                    // A scheduled worker may start before the first text/tool event.
-                    let signal = LiveVaultSync::capture();
-                    assert!(!signal.request());
-                    if renewal {
-                        assert!(signal.request_renewal(&expected));
-                        assert!(!signal.request_renewal(&expected));
-                    } else {
-                        tokio::spawn(async move {
-                            signal.worker_dispatched();
-                            assert!(signal.request());
-                            assert!(signal.request());
-                        })
-                        .await?;
-                    }
-                    let owner = ctx.tenant_id().as_key();
-                    while observed.routing_snapshot(owner)["routing_revision"] == 0 {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                    assert_eq!(
-                        observed.routing_snapshot(owner)["routing"]["routes"][0]["account_key"],
-                        expected
-                    );
-                    Ok(TurnResult {
-                        response: "continued".into(),
-                        served_account: Some(expected),
-                        context: req.context,
-                        usage: None,
-                    })
-                })
-            })),
-            ..Default::default()
-        },
-    )
-    .await?;
-    let provider = ServerlessGatewayProvider {
-        inference: None,
-        gateway_url: format!("http://{}", gateway.addr()),
-        grant: grant.expose().into(),
-        grant_lifecycle: None,
-        selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
-        serving: Default::default(),
-        interrupts: Default::default(),
-        execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
-    };
-    provider.set_session_id("repair-test");
-    provider.set_model(&format!("openai-oauth@{label}:gpt-future-2077"))?;
-    let (_, context) = conversation::prepare_turn(&[Message::user("one turn")], "")?;
-    let wrong = reupload_local_vault(
-        &provider.gateway_url,
-        "openai",
-        Some((&context, "other:openai:0.sig")),
-    )
-    .await
-    .unwrap_err();
-    assert!(wrong.to_string().contains("account changed"));
-    assert_eq!(
-        vault.routing_snapshot(tenant.as_key())["routing_revision"],
-        0
-    );
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let mut stream = provider
-            .complete(&[Message::user("one turn")], &[], "", None)
-            .await?;
-        let mut reply = String::new();
-        while let Some(event) = stream.next().await {
-            if let StreamEvent::TextDelta(text) = event? {
-                reply.push_str(&text);
-            }
-        }
-        assert_eq!(reply, "continued");
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        vault.routing_snapshot(tenant.as_key())["routing_revision"],
-        1
-    );
-    assert_eq!(provider.serving_account_key().as_ref(), Some(&key));
-    Ok(())
-}
+#[path = "handoff_repair_tests.rs"]
+mod handoff_repair_tests;

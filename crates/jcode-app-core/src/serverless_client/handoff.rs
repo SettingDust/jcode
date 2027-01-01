@@ -321,6 +321,7 @@ fn turn_post(
     kind: PostKind,
     scoped: bool,
     transport: Option<&prewarm::TurnClient>,
+    input: Option<&continuity::LocalInput>,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
@@ -354,10 +355,15 @@ fn turn_post(
                 }
             })
     {
-        let post = client
+        let mut post = client
             .post(&url)
             .header(CAPABILITIES_HEADER, format!("{BASE},{CAP_ENV_SANDBOX_V1}"))
             .header(reqwest::header::AUTHORIZATION, bearer);
+        // Correlate only this authenticated native submission. Never put the
+        // receipt on the shared client, in the turn body, or on a resume.
+        if let Some(command) = input.and_then(|input| input.mobile_command(session)) {
+            post = post.header("x-jcode-mobile-command", command.to_string());
+        }
         return Ok((client, post, url));
     }
     anyhow::ensure!(
@@ -671,12 +677,14 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
+        let input = initial.and_then(|native| native.local_input);
         let (client, post, url) = turn_post(
             self.gateway_url,
             self.session_id,
             kind,
             scoped,
             prepared.map(|p| &p.client),
+            input,
             || enrollment?.authorization(initial?.grant_lifecycle?),
         )?;
         let mut post = post
@@ -684,6 +692,7 @@ impl Submission<'_> {
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(jcode_form_wire::TURN_HEADER, jcode_form_wire::TURN_OFFER)
             .header(SERVING_MODEL_HEADER, "1")
             .header(RESPONSE_USAGE_HEADER, "1")
             .header(SESSION_API_COST_HEADER, "1")
@@ -707,7 +716,7 @@ impl Submission<'_> {
             "execution workspace changed before turn submission"
         );
         let _pending_body;
-        if let Some(input) = initial.and_then(|native| native.local_input) {
+        if let Some(input) = input {
             // Worker attachment can outlive a session or cursor change.
             input.validate(self.session_id, self.gateway_url, self.grant)?;
             (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
@@ -810,19 +819,15 @@ impl Submission<'_> {
             && jcode_serverless::gateway::valid_session_id(self.session_id)
             && resp.url().as_str() == url
             && body_refusal_headers(self.gateway_url, kind, status, resp.headers());
-        let streamed = status == StatusCode::OK
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .is_some_and(|value| {
-                    value.to_str().is_ok_and(|content_type| {
-                        let mime = content_type
-                            .split_once(';')
-                            .map_or(content_type, |(mime, _)| mime);
-                        mime.trim().eq_ignore_ascii_case("text/event-stream")
-                    })
-                });
-        let (status, body) = if streamed {
+        let format = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| match value.to_str() {
+                Ok(mime) => jcode_form_wire::Format::response(mime, true),
+                Err(_) => None,
+            })
+            .filter(|_| status == StatusCode::OK);
+        let (status, body) = if let Some(format) = format {
             // A follow-up can arrive as soon as the final frame is shown.
             // Prepare only the next independent transports during this body.
             // These headers say nothing about the outcome of the current turn.
@@ -853,8 +858,9 @@ impl Submission<'_> {
                 &mut offset,
                 self.sync_missing_route(),
                 can_lookup,
+                format,
             );
-            // The SSE is authoritative. Dropping the watcher also cancels
+            // The stream is authoritative. Dropping the watcher also cancels
             // any in-progress check or upgrade before a handoff or lookup.
             let result = if let Some(watcher) = &mut repair {
                 let watch = watcher.watch(self, client);
@@ -900,7 +906,7 @@ impl Submission<'_> {
             }
             (status, body.to_owned())
         };
-        let native_vault = streamed
+        let native_vault = format.is_some()
             && self.revision_supported
             && kind == PostKind::Initial
             && local.is_some()

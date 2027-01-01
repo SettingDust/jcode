@@ -11,6 +11,7 @@ pub use background::LiveBashHandoff;
 /// permit across startup and coalesces bursts while either is busy.
 #[derive(Default)]
 pub(super) struct LiveProgress {
+    pub(super) inference: std::sync::OnceLock<InferenceLog>,
     pub(super) started_at_ms: std::sync::OnceLock<u64>,
     pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
     data: StdMutex<LiveTurnProgress>,
@@ -107,6 +108,11 @@ pub struct LiveTurnProgress {
     #[doc(hidden)]
     #[serde(skip)]
     pub serving_updates: super::serving::ServingUpdates,
+    /// Drained once by the original mobile response writer, never a polling
+    /// snapshot, progress observer or reattachment. Not a display event.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pending_speech: Vec<String>,
     /// The selected reverse worker's display name. Empty clears a detached
     /// worker, absent means unchanged on a delta (or an older gateway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +127,9 @@ pub struct LiveTurnProgress {
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
+    /// Independent display hint: a preview was omitted during this turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_preview_omitted: bool,
     /// Prompt tokens (including cache reads/writes) of the current model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -170,6 +179,21 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
+    pub(super) fn queue_speech(&mut self, text: &str) -> bool {
+        if self.delivery_lost
+            || self.pending_speech.len() >= 16
+            || text.len() > 4096
+            || text.chars().count() > 2000
+            || text.trim().is_empty()
+            || text.contains('\0')
+        {
+            return false;
+        }
+        self.pending_speech.push(text.to_owned());
+        self.seq += 1;
+        true
+    }
+
     /// For full snapshots only. A legacy owner may have sent just the display
     /// prefix, which is not evidence of the original length or changes.
     pub(in crate::gateway) fn tool_receipt(
@@ -206,6 +230,7 @@ impl LiveTurnProgress {
             execution_machine: self.execution_machine.clone(),
             execution_environments: self.execution_environments.clone(),
             silent_video_preview: self.silent_video_preview,
+            video_preview_omitted: self.video_preview_omitted,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             worker_live: self.worker_live.clone(),
@@ -457,13 +482,18 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
     })
 }
 
-/// Relay only the known video notice, never arbitrary provider diagnostics.
-pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
+/// Relay only known video notices, never arbitrary provider diagnostics.
+pub fn live_video_preview_reporter() -> Option<impl Fn(bool) + Send + Sync + 'static> {
     let progress = current_progress()?;
-    Some(move || {
+    Some(move |omitted| {
         progress.update(|p| {
-            if !p.silent_video_preview {
-                p.silent_video_preview = true;
+            let flag = if omitted {
+                &mut p.video_preview_omitted
+            } else {
+                &mut p.silent_video_preview
+            };
+            if !*flag {
+                *flag = true;
                 p.seq += 1;
             }
         });
@@ -761,9 +791,11 @@ impl TurnCancellations {
             served_model: None,
             session_api_cost: None,
             serving_updates: Default::default(),
+            pending_speech: Vec::new(),
             execution_machine: None,
             execution_environments: None,
             silent_video_preview: p.silent_video_preview,
+            video_preview_omitted: p.video_preview_omitted,
             text: p.text.clone(),
             events: p.events.clone(),
             truncated_tool_receipts: BTreeMap::new(),
@@ -913,6 +945,25 @@ impl LiveProgress {
     }
 }
 
+/// Validate before sending any input to an executor, local or draining.
+pub(super) fn interleave_input(body: &[u8]) -> Result<InterleaveRequest, &'static str> {
+    let request: InterleaveRequest =
+        serde_json::from_slice(body).map_err(|_| "invalid interleave")?;
+    if request.content.trim().is_empty() && request.images.is_empty() {
+        return Err("empty interleave");
+    }
+    if let Some(warning) = jcode_provider_metadata::chat_key_warning(&request.content) {
+        return Err(warning);
+    }
+    if !matches!(
+        request.display_role.as_deref(),
+        None | Some("user" | "jarvis_user")
+    ) {
+        return Err("invalid interleave role");
+    }
+    Ok(request)
+}
+
 /// `POST /v1/sessions/<sid>/turns/<tid>/interleave`: inject a message into
 /// the running turn at its next safe point. 409 once the turn has finished,
 /// so the client falls back to sending it as the next turn.
@@ -943,33 +994,12 @@ pub(super) async fn handle_interleave(
         )
         .await;
     }
-    let Ok(request) = serde_json::from_slice::<InterleaveRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid interleave",
-        )
-        .await;
+    let request = match interleave_input(body) {
+        Ok(request) => request,
+        Err(message) => {
+            return respond(stream, "400 Bad Request", "text/plain", message.as_bytes()).await;
+        }
     };
-    if request.content.trim().is_empty() && request.images.is_empty() {
-        return respond(stream, "400 Bad Request", "text/plain", b"empty interleave").await;
-    }
-    if let Some(warning) = jcode_provider_metadata::chat_key_warning(&request.content) {
-        return respond(stream, "400 Bad Request", "text/plain", warning.as_bytes()).await;
-    }
-    if !matches!(
-        request.display_role.as_deref(),
-        None | Some("user" | "jarvis_user")
-    ) {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid interleave role",
-        )
-        .await;
-    }
     let registry = Arc::clone(
         &metrics
             .lock()

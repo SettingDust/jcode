@@ -84,6 +84,7 @@ impl Agent {
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut receipts = super::streaming::ToolReceipts::default();
+        let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
@@ -995,6 +996,21 @@ impl Agent {
                         });
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        // A headless phone session has no TUI to surface this
+                        // notice. Project it in the provisional status slot,
+                        // never as a new message in the model conversation.
+                        if detail == crate::message::video::PREVIEW_OMITTED
+                            && !preview_omission_recorded
+                            && self.provider.owns_agent_loop()
+                        {
+                            preview_omission_recorded = true;
+                            self.session.record_replay_display_message(
+                                "system",
+                                None,
+                                crate::message::video::PREVIEW_OMITTED,
+                            );
+                            self.persist_session_best_effort("video preview omission");
+                        }
                         self.last_status_detail = Some(detail.clone());
                         let _ = event_tx.send(ServerEvent::StatusDetail { detail });
                     }
@@ -1483,6 +1499,30 @@ impl Agent {
                                 message: notice,
                             });
                         }
+                        // Only an explicit hosted todo dependency may keep a
+                        // clean reply open. Never restart a refused, truncated,
+                        // interrupted or otherwise incomplete request.
+                        if saw_message_end
+                            && !text_content.trim().is_empty()
+                            && !lease.was_interrupted(&self.graceful_shutdown)
+                            && crate::serverless_runtime::todo_events::can_wait_after(
+                                stop_reason.as_deref(),
+                            )
+                        {
+                            crate::serverless_runtime::todo_events::wait(
+                                self.session_id(),
+                                self.soft_interrupt_queue(),
+                            )
+                            .await?;
+                            let injected = self.inject_soft_interrupts();
+                            if !injected.is_empty() {
+                                for event in Self::build_soft_interrupt_events(injected, "B", None)
+                                {
+                                    let _ = event_tx.send(event);
+                                }
+                                continue;
+                            }
+                        }
                         break;
                     }
                     NoToolCallOutcome::ContinueWithoutEvent => continue,
@@ -1763,11 +1803,15 @@ impl Agent {
                                 blocks,
                                 Some(tool_elapsed.as_millis() as u64),
                             );
-                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                                self.checkpoint_stopped_tools()?;
-                                return Err(e);
-                            }
                             tool_results_dirty = true;
+                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                self.finish_uncertain_round(
+                                    e,
+                                    &tool_calls[tool_index + 1..],
+                                    Some(&event_tx),
+                                )?;
+                                break;
+                            }
                         }
                     }
                 } else if self.is_graceful_shutdown() {

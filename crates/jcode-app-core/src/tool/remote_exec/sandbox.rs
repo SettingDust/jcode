@@ -39,6 +39,9 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Retention only, never authority or a device selection. A turn can
+    // outlive a socket and see a replacement from this same gateway.
+    pub(super) roll_pool: std::sync::Weak<mobile_device::Pool>,
     // Only weak references to the request credentials. The pointer identity,
     // not the public session ID, distinguishes two turns of the same chat.
     pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
@@ -49,12 +52,7 @@ impl Permit {
         &self,
         workspace: &jcode_serverless::gateway::MobileWorkspace,
     ) -> bool {
-        self.env_allowed
-            && workspace.device_authorized()
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.same_turn(workspace))
+        workspace.permits_selection(self.workspace.as_ref(), self.env_allowed)
     }
 }
 
@@ -85,6 +83,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
         authorized,
         Permit {
             env_allowed,
+            roll_pool: Default::default(),
             workspace: None,
         },
     )
@@ -92,6 +91,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
 
 pub(crate) fn enter_workspace(
     workspace: &jcode_serverless::gateway::MobileWorkspace,
+    devices: &Arc<mobile_device::Pool>,
     selected: bool,
     env_allowed: bool,
 ) -> Turn {
@@ -101,14 +101,19 @@ pub(crate) fn enter_workspace(
         true,
         Permit {
             env_allowed,
+            roll_pool: Arc::downgrade(devices),
             workspace: Some(workspace.clone()),
         },
     )
 }
 
-fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
-    let permit = Arc::new(permit);
+fn install(session: &str, selected: bool, authorized: bool, mut permit: Permit) -> Turn {
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    // Serialize the cutoff and publication with the drain-side permit check.
+    if !permit.env_allowed || !jcode_serverless::gateway::handoff::before_drain() {
+        permit.roll_pool = Default::default();
+    }
+    let permit = Arc::new(permit);
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
         Arc::downgrade(&permit)
@@ -236,6 +241,13 @@ pub(super) fn not_run(session: &str, entry: Option<&SessionEnvs>) -> anyhow::Err
     };
     let hint = match (permit.is_some_and(|p| p.env_allowed), active) {
         (true, Some(SLOT)) => SANDBOX_RECOVERY,
+        (true, _)
+            if entry
+                .and_then(|e| e.shared.as_ref())
+                .is_some_and(mobile_device::Selection::lost_owner) =>
+        {
+            "For work on that computer, use env action=list now. If needed, use env action=wait for its exact name. Once listed as owner-enrolled, use env action=switch separately and verify the checkout. No new user message is needed for a reconnect. Only for portable work, call env action=sandbox next. Device files are not copied."
+        }
         (true, _) => DEVICE_RECOVERY,
         (false, _) => {
             "Wait for the original environment to reconnect. Do not substitute another workspace."
@@ -257,6 +269,18 @@ pub(crate) fn allowed(name: &str) -> bool {
 
 pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if managed(session) && !allowed(name) {
+        // Never retain a host tool named `speak` in the base registry. The
+        // gateway installs its own sink after filtering, for this turn only.
+        if name == "speak"
+            && SESSION_ENVS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(session)
+                .and_then(|entry| entry.sandbox_turn.upgrade())
+                .is_some_and(|p| p.workspace.as_ref().is_some_and(|w| w.spoken_replies()))
+        {
+            return Ok(());
+        }
         anyhow::bail!(
             "Tool '{name}' is unavailable in Cloud chat. For shell or file operations use env action=sandbox and a supported workspace tool."
         );
@@ -312,12 +336,18 @@ pub(crate) fn reuse(session: &str) -> bool {
     client(session).is_some_and(|(client, _)| client.touch())
 }
 
-/// Probe privately before publishing the stream. EOF, timeout, and cancellation
-/// during startup all drop the only strong reference to the worker pump.
+/// Socket-local provenance. Only the opaque ledger ID may be published.
+pub(crate) struct Guest {
+    pub id: [u8; 32],
+    pub github: Option<jcode_serverless::gateway::GitHubGuest>,
+}
+
+/// Probe privately before publishing the stream. The startup exchange is the
+/// only RPC on the socket until we know which codec its I/O pump should use.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
-    guest_id: [u8; 32],
+    guest: Guest,
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -329,24 +359,55 @@ where
         policy::scoped(&session) && !session.starts_with(SWARM_CHILD_PREFIX),
         "not a serverless workspace"
     );
-    let (reader, writer) = tokio::io::split(stream);
-    let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    anyhow::ensure!(
-        client.guest.set(guest_id).is_ok(),
-        "sandbox worker already has a guest identity"
-    );
-    let mut probe = client.submit(Frame::ProbeEnv {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+    let guest_id = guest.id;
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let probe = Frame::ProbeEnv {
+        id,
         working_dir: Some(cwd.clone()),
         health_only: false,
-    })?;
-    let Frame::EnvInfo { info, .. } = probe.recv(Duration::from_secs(15)).await? else {
+        wire_form_v1: true,
+    };
+    let response = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut bytes = Vec::new();
+        Wire::Json.encode(&probe, &mut bytes)?;
+        writer.write_all(&bytes).await?;
+        writer.flush().await?;
+        Wire::Json.read(&mut reader).await
+    })
+    .await
+    .context("sandbox worker probe deadline")??;
+    let Some(Frame::EnvInfo {
+        id: reply_id,
+        info,
+        status_v1,
+        wire_form_v1_ack,
+    }) = response
+    else {
         anyhow::bail!("sandbox worker probe failed");
     };
     anyhow::ensure!(
-        info.working_dir.as_ref() == Some(&cwd) && info.os == "linux" && client.touch(),
+        id != 0 && reply_id == id && info.working_dir.as_ref() == Some(&cwd) && info.os == "linux",
         "sandbox worker is not ready"
     );
+    // Pass through the original buffer, including bytes following the ACK.
+    let (client, disconnected) = spawn_client_io(
+        reader,
+        writer,
+        None,
+        Some(NAME.into()),
+        None,
+        Wire::negotiated(wire_form_v1_ack),
+    );
+    anyhow::ensure!(
+        client.guest.set(guest).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
+    anyhow::ensure!(client.touch(), "sandbox worker disconnected");
+    if status_v1 {
+        client.enable_status();
+    }
     {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.entry(session.clone()).or_default();

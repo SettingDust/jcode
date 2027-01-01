@@ -18,7 +18,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 mod admin_session;
+mod admin_status;
 mod cancellation;
+mod inference_log;
+pub use inference_log::{InferenceCursor, InferenceLog, InferenceStep};
 mod client_identity;
 pub mod client_view;
 mod continuity;
@@ -26,8 +29,9 @@ mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 mod github;
+use github::delivery as git_delivery;
 mod github_oauth;
-pub use github::GitHubCommand;
+pub use github::{GitHubCommand, GitHubGuest};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -37,11 +41,12 @@ mod metrics;
 mod mobile;
 mod mobile_device;
 mod mobile_http;
+mod workspace_access;
 pub use mobile_device::{
-    DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
-    MobileDeviceHandler, valid_device_name, valid_mobile_id,
+    DeviceCheck, DeviceLease, DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL,
+    MOBILE_SHARE_HEADER, MobileDevice, MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
-pub use mobile_http::MobileWorkspace;
+pub use mobile_http::{AccountCheckUnavailable, MobileWorkspace};
 mod onboarding;
 pub mod oplog;
 pub use onboarding::{
@@ -58,7 +63,10 @@ mod session_cost;
 pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
 pub use session_cost::live_api_cost_reporter;
 mod session_file;
+pub use session_file::valid_session_id;
 pub mod session_index;
+mod session_search;
+pub use session_search::{HostedSessionSearch, SearchTranscript};
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
@@ -89,8 +97,8 @@ pub use metrics::{
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
-pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
+pub use usage::{meter as meter_worker, park_for_todo_event};
 pub use vault_routes::{LiveVaultRoutes, account_oauth_mode};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
@@ -134,90 +142,8 @@ pub fn byok_default_model(provider: &str) -> String {
     jcode_env::var(key).unwrap_or_else(|_| fallback.to_owned())
 }
 
-/// Saved transcripts are only written when a turn completes. Merge the turn
-/// checkpoint so sessions whose first (or latest) turn is still running, or
-/// died mid-turn, still show their conversation including the pending prompt.
-fn admin_transcript_view(
-    (tenant, session): (&str, &str),
-    transcript: Option<Vec<u8>>,
-    checkpoint: Option<Vec<u8>>,
-    progress: Option<LiveTurnProgress>,
-    view: Option<client_view::ClientView>,
-) -> Option<Vec<u8>> {
-    let checkpoint: Option<serde_json::Value> =
-        checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
-    let unfinished = checkpoint
-        .as_ref()
-        .and_then(|c| c.get("unfinished").or_else(|| c.get("in_flight")))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default();
-    let pending = checkpoint
-        .as_ref()
-        .filter(|_| unfinished || transcript.is_none());
-    let mut saved: serde_json::Value = match &transcript {
-        Some(bytes) => serde_json::from_slice(bytes).ok()?,
-        None => serde_json::json!({ "turns": [] }),
-    };
-    if let Some(obj) = saved.as_object_mut() {
-        session_file::remove_receipts(obj);
-        // A user-supplied session file cannot stand in for a client report.
-        obj.remove("client_view");
-        if let Some(view) = &view {
-            obj.insert("client_view".into(), serde_json::to_value(view).ok()?);
-        }
-        let awaiting_admission =
-            pending.is_some_and(|cp| admin_awaiting_admission(tenant, session, cp));
-        // Saved transcripts can be uploaded by clients. Never trust queue fields there.
-        obj.remove("pending_dispatch");
-        obj.remove("pending_turn_id");
-        obj.insert("awaiting_admission".into(), awaiting_admission.into());
-    }
-    let encode = |mut view| {
-        session_index::redact_replay(&mut view);
-        serde_json::to_vec(&view).ok()
-    };
-    let Some(cp) = pending else {
-        return (transcript.is_some() || view.is_some())
-            .then(|| encode(saved))
-            .flatten();
-    };
-    let prompt = cp["prompt"].as_str().unwrap_or_default();
-    let mut history = cp["context"]["history"]
-        .as_array()
-        .cloned()
-        .or_else(|| {
-            saved["context"]["history"]
-                .as_array()
-                .filter(|h| !h.is_empty())
-                .cloned()
-        })
-        .or_else(|| saved["relay_history"].as_array().cloned())
-        .unwrap_or_default();
-    match &cp["context"]["current_message"] {
-        serde_json::Value::Null if !prompt.is_empty() => history.push(serde_json::json!({
-            "role": "user",
-            "content": [{"type": "text", "text": prompt}],
-        })),
-        serde_json::Value::Null => {}
-        message => history.push(message.clone()),
-    }
-    if history.is_empty() {
-        return (transcript.is_some() || view.is_some())
-            .then(|| encode(saved))
-            .flatten();
-    }
-    // The viewer prefers `context.history`; drop the stale one so the merged
-    // relay history (which includes the pending turn) is shown.
-    if let Some(obj) = saved.as_object_mut() {
-        obj.remove("context");
-        obj.insert("relay_history".into(), serde_json::Value::Array(history));
-        obj.insert("in_flight".into(), unfinished.into());
-        // Only this generation's registry can supply live progress.
-        obj.insert("live_progress".into(), serde_json::json!(progress));
-        obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
-    }
-    encode(saved)
-}
+mod admin_transcript;
+use admin_transcript::admin_transcript_view;
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -252,26 +178,23 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
-    CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
-    CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
+    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
+    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_INFERENCE_JOBS_V1,
+    CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1,
+    CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1, CAP_NATIVE_INBOX_V1, CAP_OUTPUT_CHUNK_V1,
+    CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_RELAY_V1,
     CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1,
     CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
     CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_WORKER_INFERENCE_V1, CAP_WORKER_WIRE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES,
+    check_capabilities,
 };
 
 mod turn_types;
 pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
-/// Called under the tenant's shared account-health lock. Only the credential
-/// kind crosses this boundary, not the name of the selected vault account.
-pub type MobileOAuth = fn(
-    &crate::TenantStore,
-    &jcode_provider_core::VaultRoutingManifest,
-    &str,
-) -> Result<Option<bool>>;
+mod account_preview;
+pub use account_preview::{MobileAccountPreview, MobileOAuth};
 
 pub use inventory::scan_inflight_checkpoints;
 
@@ -289,11 +212,6 @@ async fn respond(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Session identifiers accepted by the gateway and safe as local store keys.
-pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(
@@ -333,6 +251,7 @@ async fn handle_request(
     let mut turn_account = None;
     let github_auth = path.starts_with(github_oauth::PREFIX);
     let mut github_length = None;
+    let mut mobile_command = None;
     let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
@@ -348,6 +267,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = None;
     let mut stream_turn = false;
+    let mut turn_wire = None;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
     let mut viewer = continuity::Viewer::default();
@@ -400,7 +320,11 @@ async fn handle_request(
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
                         || path == github_oauth::TOKEN
-                        || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
+                        || path == git_delivery::PATH
+                        || matches!(
+                            path,
+                            "/v1/mobile/turn" | "/v1/mobile/native-turn" | continuity::inbox::PATH
+                        )
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
                 {
@@ -433,6 +357,7 @@ async fn handle_request(
                     "x-jcode-phone-local"
                         | "x-jcode-phone-tool-intents"
                         | "x-jcode-phone-tool-metrics"
+                        | "x-jcode-phone-history-prefix"
                 )
             {
                 if !viewer.record(&key, val) {
@@ -455,7 +380,28 @@ async fn handle_request(
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
+                if capabilities_header.is_some()
+                    && (matches!(path, "/v1/mobile/cloud" | continuity::inbox::PATH)
+                        || (path.starts_with("/v1/sessions/") && path.ends_with("/worker")))
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate capabilities",
+                    )
+                    .await;
+                }
+                if path == git_delivery::PATH && capabilities_header.is_some() {
+                    return github_oauth::bad_request(&mut stream).await;
+                }
                 capabilities_header = Some(val.to_string());
+            } else if key == git_delivery::HEADER {
+                let Some(id) = git_delivery::command_id(val).filter(|_| mobile_command.is_none())
+                else {
+                    return github_oauth::bad_request(&mut stream).await;
+                };
+                mobile_command = Some(id);
             } else if matches!(
                 key.as_str(),
                 CLIENT_VERSION_HEADER | CLIENT_OS_HEADER | CLIENT_ENV_HEADER
@@ -506,6 +452,19 @@ async fn handle_request(
                 supersede_stale_turn = Some(val.to_owned());
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == jcode_form_wire::TURN_HEADER {
+                if turn_wire
+                    .replace(val == jcode_form_wire::TURN_OFFER)
+                    .is_some()
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate turn format",
+                    )
+                    .await;
+                }
             } else if key == PROGRESS_FROM_HEADER {
                 receipts.set_progress_read(val);
             } else if key == SERVING_MODEL_HEADER {
@@ -561,6 +520,16 @@ async fn handle_request(
         .filter(|(_, action)| {
             matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
         });
+    if mobile_command.is_some()
+        && !(method == "POST"
+            && migration.resume.is_none()
+            && turn_account.is_some()
+            && turn_route.is_some_and(|(session, action)| {
+                matches!(action, "turn" | "scoped-turn") && continuity::native_id(session)
+            }))
+    {
+        return github_oauth::bad_request(&mut stream).await;
+    }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
         // This local check grants upload time only. Verify again after reading
@@ -584,6 +553,18 @@ async fn handle_request(
     }
     drop(reader);
 
+    if path == git_delivery::PATH {
+        return git_delivery::serve(
+            &mut stream,
+            method,
+            capabilities_header.as_deref(),
+            body,
+            turn_account,
+            &handlers,
+            &metrics,
+        )
+        .await;
+    }
     if github_auth {
         let broker = metrics
             .lock()
@@ -603,24 +584,9 @@ async fn handle_request(
     }
 
     if method == "GET" && path == "/health" {
-        let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
-        let capabilities = SERVER_SUPPORTED_CAPABILITIES
-            .iter()
-            .filter(|&&cap| match cap {
-                CAP_ENV_SANDBOX_V1 => sandbox,
-                CAP_TURN_BACKGROUND_V1 => handlers.turn_executor.is_some(),
-                CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
-                    sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
-                }
-                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => {
-                    sandbox && handlers.mobile_models.is_some()
-                }
-                _ => true,
-            })
-            .collect::<Vec<_>>();
         let body = serde_json::json!({
             "ok": true,
-            "capabilities": capabilities,
+            "capabilities": capabilities::advertised(&handlers),
         })
         .to_string();
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
@@ -756,92 +722,15 @@ async fn handle_request(
     }
 
     if method == "GET" && path == "/v1/admin/status" {
-        if let Some(expected) = &handlers.admin_token {
-            match admin_token_hdr {
-                None => {
-                    return respond(
-                        &mut stream,
-                        "401 Unauthorized",
-                        "text/plain",
-                        b"missing admin token",
-                    )
-                    .await;
-                }
-                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
-                    return respond(
-                        &mut stream,
-                        "403 Forbidden",
-                        "text/plain",
-                        b"invalid admin token",
-                    )
-                    .await;
-                }
-                Some(_) => {}
-            }
-        }
-        let authenticated = handlers
-            .admin_token
-            .as_ref()
-            .is_some_and(|t| !t.expose().is_empty());
-        let (mut snap, projection) = {
-            let mut metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                metrics.snapshot(authenticated),
-                authenticated.then(|| metrics.session_usage.projection.clone()),
-            )
-        };
-        if let Some(projection) = projection {
-            session_usage::resolutions::annotate(
-                storage_root.clone(),
-                projection,
-                &mut snap.session_usage,
-            )
-            .await?;
-        }
-        let proxy_addr = proxy_endpoint
-            .strip_prefix("http://")
-            .unwrap_or(proxy_endpoint.as_str());
-        if let Ok(Ok(mut proxy_sock)) =
-            tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(proxy_addr)).await
-        {
-            let req = format!(
-                "GET /v1/vault/summary HTTP/1.1\r\nHost: {proxy_addr}\r\nConnection: close\r\n\r\n"
-            );
-            if proxy_sock.write_all(req.as_bytes()).await.is_ok()
-                && proxy_sock.flush().await.is_ok()
-            {
-                let mut raw = String::new();
-                if tokio::time::timeout(
-                    Duration::from_millis(500),
-                    proxy_sock.read_to_string(&mut raw),
-                )
-                .await
-                .is_ok()
-                    && raw.starts_with("HTTP/1.1 200")
-                    && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
-                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
-                    && let Ok(mut tenants) =
-                        serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
-                {
-                    // Enrich each tenant entry with their account email from disk.
-                    for entry in &mut tenants {
-                        let meta_path = storage_root
-                            .join("tenants")
-                            .join(&entry.tenant_id)
-                            .join("account.json");
-                        if let Ok(raw) = std::fs::read_to_string(&meta_path)
-                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-                            && let Some(email) = v["email"].as_str()
-                        {
-                            entry.email = Some(email.to_string());
-                        }
-                    }
-                    snap.vault = tenants;
-                }
-            }
-        }
-        let json = serde_json::to_vec(&snap)?;
-        return respond(&mut stream, "200 OK", "application/json", &json).await;
+        return admin_status::respond_status(
+            &mut stream,
+            &handlers,
+            admin_token_hdr,
+            &metrics,
+            &storage_root,
+            &proxy_endpoint,
+        )
+        .await;
     }
 
     if method == "POST"
@@ -969,7 +858,21 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id @ TenantId::Remote(_)) = verifier(req.account_token.clone()).await else {
+        let verified = verifier(req.account_token.clone()).await;
+        if req.provider == "worker"
+            && verified
+                .as_ref()
+                .is_err_and(|e| e.is::<AccountCheckUnavailable>())
+        {
+            return respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain",
+                b"account check unavailable",
+            )
+            .await;
+        }
+        let Ok(tenant_id @ TenantId::Remote(_)) = verified else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1020,7 +923,7 @@ async fn handle_request(
             .await;
         }
         let store = crate::TenantStore::for_tenant(&storage_root, tenant_id.clone())?;
-        const GRANT_TTL_SECS: u64 = 3600;
+        use workspace_access::GRANT_TTL_SECS;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;
         let mut stored_providers: Vec<String> = Vec::new();
@@ -1184,6 +1087,26 @@ async fn handle_request(
             )
             .await;
     }
+    let inbox = if method == "POST" && path == continuity::inbox::PATH {
+        let Some(runtime) = continuity::inbox::Runtime::new(
+            &storage_root,
+            &proxy_endpoint,
+            &signer,
+            &handlers,
+            &metrics,
+        ) else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"inbox unavailable",
+            )
+            .await;
+        };
+        Some(runtime)
+    } else {
+        None
+    };
     // This fixed grant serves ordinary requests, not the lifetime of a turn.
     // Only the metered executor can renew the authenticated grant's exact scope.
     let Ok(mut ctx) = TenantContext::hosted(
@@ -1203,24 +1126,32 @@ async fn handle_request(
         .await;
     };
     ctx.grant_provider = Some(grant_provider.clone());
+    let format = jcode_form_wire::Format::negotiate(stream_turn, turn_wire == Some(true));
 
     if method == "POST"
         && matches!(
             path,
-            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/native-turn"
+            "/v1/mobile/cloud"
+                | "/v1/mobile/turn"
+                | "/v1/mobile/native-turn"
+                | continuity::inbox::PATH
         )
     {
-        let native = path == "/v1/mobile/native-turn";
+        let native = path == "/v1/mobile/native-turn" || inbox.is_some();
+        let required = if inbox.is_some() {
+            CAP_NATIVE_INBOX_V1
+        } else {
+            CAP_NATIVE_CONTINUITY_V1
+        };
         if native
             && (stream_turn
                 || migration.enabled
                 || migration.resume.is_some()
                 || supersede_stale_turn.is_some()
                 || viewer.revision.is_some()
-                || !capabilities_header.as_deref().is_some_and(|raw| {
-                    raw.split(',')
-                        .any(|cap| cap.trim() == CAP_NATIVE_CONTINUITY_V1)
-                }))
+                || !capabilities_header
+                    .as_deref()
+                    .is_some_and(|raw| raw.split(',').any(|cap| cap.trim() == required)))
         {
             return respond(
                 &mut stream,
@@ -1237,8 +1168,10 @@ async fn handle_request(
             &body,
             handlers,
             metrics,
+            (capabilities_header.as_deref(), grant_expires),
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
                 native,
+                inbox,
                 grant_expires,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
@@ -1247,7 +1180,7 @@ async fn handle_request(
                         .any(|cap| cap.trim() == CAP_SANDBOX_GITHUB_V1)
                 }),
                 turn_id: turn_id_header,
-                stream: stream_turn,
+                stream: format,
                 client_version: version_header,
                 client_os: os_header,
             }),
@@ -1276,6 +1209,17 @@ async fn handle_request(
     }
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session, turn)) = rest.split_once("/inbox/") {
+            if method != "GET"
+                || !viewer.mobile
+                || !body.is_empty()
+                || turn_id_header.is_some()
+                || !matches!(grant_provider.as_str(), "openai" | "anthropic")
+            {
+                return respond(&mut stream, "404 Not Found", "text/plain", b"no receipt").await;
+            }
+            return continuity::inbox::receipt(&mut stream, &ctx, session, turn).await;
+        }
         // Reserve marked turn requests before any desktop read or worker
         // routing. A malformed view must not claim the original /result or
         // fall through to an unfiltered progress response.
@@ -1297,6 +1241,17 @@ async fn handle_request(
             return request
                 .handle(&mut stream, &ctx, &grant_provider, &token, &metrics)
                 .await;
+        }
+        // Direct Cloud doesn't attach a native worker. Its live result and
+        // inbox belong to the lease holder even if it runs an older binary.
+        #[cfg(target_os = "linux")]
+        if !viewer.local_only
+            && !viewer.mobile
+            && turn_id_header.is_none()
+            && let Some(request) = continuity::phone::Direct::parse(rest, method, &body, &receipts)
+            && request.relay(&mut stream, &ctx, &token, &metrics).await?
+        {
+            return Ok(());
         }
         #[cfg(target_os = "linux")]
         if method == "GET"
@@ -1447,6 +1402,9 @@ async fn handle_request(
                 )
                 .await;
             }
+            let inference_pin = (grant_provider == "worker" && client_env_header.is_some())
+                .then(|| worker::inference_pin(capabilities_header.as_deref()))
+                .flatten();
             let binding = worker::Binding {
                 ctx,
                 session: session_id.to_owned(),
@@ -1457,8 +1415,12 @@ async fn handle_request(
                     client: client_env_header,
                     idle_close: offers(CAP_IDLE_CLOSE_V1),
                     capabilities: WorkerCapabilities {
+                        inference_pin,
+                        inference_link: inference_pin.map(|_| uuid::Uuid::new_v4()),
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
+                        status: offers(CAP_ENV_STATUS_V1),
+                        form_v1: offers(CAP_WORKER_WIRE_V1),
                     },
                 },
                 attach,
@@ -1569,13 +1531,14 @@ async fn handle_request(
                         account,
                         verify,
                         grant_provider: &grant_provider,
+                        mobile_command,
                     })
                 }
             };
             migration.grant_expires = grant_expires;
             migration.expected_revision = viewer.revision;
             return handle_live_turn(
-                &mut stream,
+                Some(&mut stream),
                 &ctx,
                 session_id,
                 &body,
@@ -1585,7 +1548,7 @@ async fn handle_request(
                 handlers.turn_admission,
                 handlers.turn_executor,
                 supersede_stale_turn.as_deref(),
-                stream_turn,
+                format,
                 capabilities_header.as_deref().is_some_and(|caps| {
                     check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
                 }),

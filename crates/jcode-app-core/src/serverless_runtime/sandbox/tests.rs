@@ -6,6 +6,7 @@ mod devices;
 mod github;
 mod native;
 mod owner;
+mod voice;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
 use jcode_serverless::SecretString;
@@ -53,7 +54,7 @@ impl Connector for Fixture {
         &self,
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
         ensure!(
             !self.reject.load(Ordering::SeqCst),
             "fixture declined admission"
@@ -61,7 +62,11 @@ impl Connector for Fixture {
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
-            return Ok((ssh::fixture().await?, [1; 32]));
+            return Ok((
+                ssh::fixture().await?,
+                [1; 32],
+                std::net::Ipv4Addr::new(192, 0, 2, 1),
+            ));
         }
         let (stream, peer) = tokio::io::duplex(65536);
         let commands = self.guest_commands.clone();
@@ -101,7 +106,11 @@ impl Connector for Fixture {
                     .unwrap();
             }
         });
-        Ok((Box::new(stream), [1; 32]))
+        Ok((
+            Box::new(stream),
+            [1; 32],
+            std::net::Ipv4Addr::new(192, 0, 2, 1),
+        ))
     }
 }
 
@@ -132,7 +141,7 @@ impl Provider for Fixture {
             tools.iter().any(|t| t.name == "env"
                 && t.description.contains("action=sandbox")
                 && t.input_schema["properties"]["action"]["enum"]
-                    == json!(["list", "switch", "wait", "sandbox"])),
+                    == json!(["list", "status", "switch", "wait", "sandbox"])),
             "missing mobile env tool"
         );
         ensure!(
@@ -376,4 +385,11 @@ async fn cold_chat_blocked_nested_tools_explicit_sandbox_reuse_and_cleanup() -> 
 async fn pinned_execution_guest_end_to_end() -> Result<()> {
     exercise(true).await?;
     native::exercise_mixed(true).await
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated execution guest with a Form-capable worker"]
+async fn pinned_execution_guest_wire_pair() -> Result<()> {
+    crate::tool::remote_exec::benchmark::measure_guest(ssh::fixture().await?, ssh::fixture().await?)
+        .await
 }

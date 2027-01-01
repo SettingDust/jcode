@@ -1037,7 +1037,8 @@ pub(super) async fn handle_client(
             connection_client_name = Some(name.clone());
         }
         let pending_check = match PendingCheck::prepare(
-            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent, &sessions,
+            &request, client_is_processing, &mut stopped_submission, &client_session_id,
+            &agent, &sessions, &swarm_members,
         ).await {
             Ok(check) => check,
             Err(message) => {
@@ -1773,6 +1774,9 @@ pub(super) async fn handle_client(
                 }
                 client_subscribed = true;
                 provisional_session = false;
+                // Terminals reattach with Subscribe and may already hold the
+                // transcript, so they never ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::GetHistory { id } => {
@@ -1954,16 +1958,7 @@ pub(super) async fn handle_client(
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
-                let resumed_id = client_session_id.clone();
-                tokio::spawn(async move {
-                    let pending = crate::background::global()
-                        .take_reload_pending_completions(&resumed_id)
-                        .await;
-                    for completed in pending {
-                        crate::bus::Bus::global()
-                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
-                    }
-                });
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::ResumeAllSessions { id } => {
@@ -3500,27 +3495,11 @@ use client_processing::{
     start_processing_message, try_available_models_snapshot,
 };
 
-/// Process a message and stream events (mpsc channel - per-client)
 #[cfg(test)]
-pub(super) async fn process_message_streaming_mpsc(
-    agent: Arc<Mutex<Agent>>,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let mut agent = agent.lock().await;
-    let lease = agent.claim_server_turn()?;
-    process_reserved_message_streaming_mpsc(
-        &mut agent,
-        &lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-    )
-    .await
-}
+#[path = "client_stream_test.rs"]
+mod stream_test;
+#[cfg(test)]
+pub(super) use stream_test::process_message_streaming_mpsc;
 
 /// Execute only with this runtime's non-cloneable turn reservation.
 pub(super) async fn process_reserved_message_streaming_mpsc(
