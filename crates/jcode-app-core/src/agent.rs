@@ -5,6 +5,7 @@ mod cache_monitor_tests;
 mod compaction;
 mod conversation_reset;
 mod environment;
+mod forget_memory;
 mod idle_hibernation;
 mod inline_tail;
 mod interrupts;
@@ -815,6 +816,53 @@ impl Agent {
         self.persist_session_best_effort("active skill announcement");
     }
 
+    fn publish_compaction(
+        &mut self,
+        manager: &mut crate::compaction::CompactionManager,
+        event: &mut CompactionEvent,
+    ) -> bool {
+        self.sync_session_compaction_state_from_manager(manager);
+        if !self.provider.uses_jcode_compaction() {
+            return false;
+        }
+        let enabled = self.memory_enabled();
+        match manager.apply_selective_forgetting(&mut self.session, |s, text| {
+            enabled && forget_memory::covered(s, text)
+        }) {
+            Ok(Some(removed)) => {
+                self.rewind_undo_snapshot = None;
+                self.reset_mobile_receipts();
+                self.sync_memory_dedup_state_from_session();
+                self.provider_session_id = None;
+                self.cache_tracker.reset();
+                self.kv_cache_monitor.reset();
+                self.locked_tools = None;
+                crate::session_telemetry::clear_context(&self.session.id);
+                crate::session_metrics::invalidate_context(&self.session.id);
+                manager.clear_observed_input_tokens();
+                event.messages_dropped = Some(removed);
+                event.summary_chars = Some(manager.summary_chars());
+                event.active_messages =
+                    Some(self.session.messages.len() - manager.compacted_count());
+                event.post_tokens =
+                    Some(manager.token_estimate_with(self.session.provider_messages()) as u64);
+                event.tokens_saved = event
+                    .pre_tokens
+                    .zip(event.post_tokens)
+                    .map(|(pre, post)| pre.saturating_sub(post));
+                logging::info(&format!(
+                    "Selective history rewrite committed ({removed} messages removed)"
+                ));
+                true
+            }
+            Ok(None) => false,
+            Err(err) => {
+                logging::warn(&format!("History rewrite skipped: {err}"));
+                false
+            }
+        }
+    }
+
     fn sync_session_compaction_state_from_manager(
         &mut self,
         manager: &crate::compaction::CompactionManager,
@@ -927,8 +975,12 @@ impl Agent {
                 }
                 manager.messages_for_api_with(all_messages)
             };
-            let event = manager.take_compaction_event();
-            if event.is_some() || discarded_oversized_native {
+            let mut event = manager.take_compaction_event();
+            if let Some(e) = event.as_mut() {
+                if self.publish_compaction(&mut manager, e) {
+                    messages = manager.messages_for_api_with(self.session.provider_messages());
+                }
+            } else if discarded_oversized_native {
                 self.sync_session_compaction_state_from_manager(&manager);
             }
             drop(manager);

@@ -380,6 +380,8 @@ pub struct AdaptiveCompactionConfig {
     pub force_threshold: f32,
     #[serde(deserialize_with = "deserialize_cache_ttl_secs")]
     pub cache_ttl_secs: u64,
+    /// Permanently rewrite eligible SQLite transcript segments after publication.
+    pub selective_forgetting: bool,
     pub persist_previews: bool,
     pub tool_reduction: bool,
     pub agent_reduction: bool,
@@ -395,6 +397,7 @@ impl Default for AdaptiveCompactionConfig {
             execute_threshold: 0.65,
             force_threshold: 0.88,
             cache_ttl_secs: 25 * 60,
+            selective_forgetting: true,
             persist_previews: true,
             tool_reduction: true,
             agent_reduction: true,

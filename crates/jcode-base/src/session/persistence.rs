@@ -27,7 +27,7 @@ impl JournalReplayStats {
 /// Held (shared) for the duration of every session save. Shutdown takes it
 /// exclusively so `process::exit` cannot land between a checkpoint's snapshot
 /// write and its journal delete (#1632).
-static SAVES_IN_FLIGHT: std::sync::RwLock<()> = std::sync::RwLock::new(());
+pub(super) static SAVES_IN_FLIGHT: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// Block until no session save is in progress (or `timeout` elapses), then
 /// keep new saves from starting. Call right before exiting the process.
@@ -988,17 +988,21 @@ impl Session {
             fields.push(("error", crate::util::format_error_chain(error)));
             crate::logging::event_warn("SESSION_PERSISTENCE", fields);
         } else {
-            super::reload_handoff::remove_reload_handoff(&self.id);
-            crate::mobile_sync::notify_session_persisted(&self.id);
-            if let Err(error) = crate::recent_session_index::upsert_session(self) {
-                crate::logging::warn(&format!(
-                    "Failed to update recent-session metadata for {}: {error}",
-                    self.id
-                ));
-            }
+            self.notify_persisted();
             crate::logging::event_info("SESSION_PERSISTENCE", fields);
         }
         result
+    }
+
+    pub(super) fn notify_persisted(&self) {
+        super::reload_handoff::remove_reload_handoff(&self.id);
+        crate::mobile_sync::notify_session_persisted(&self.id);
+        if let Err(error) = crate::recent_session_index::upsert_session(self) {
+            crate::logging::warn(&format!(
+                "Failed to update recent-session metadata for {}: {error}",
+                self.id
+            ));
+        }
     }
 }
 

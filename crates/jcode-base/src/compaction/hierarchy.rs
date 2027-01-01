@@ -37,7 +37,7 @@ impl Stage {
         }
     }
 }
-fn fingerprint(messages: &[Message]) -> Result<Key> {
+pub(super) fn fingerprint(messages: &[Message]) -> Result<Key> {
     let mut digest = Sha256::new();
     serde_json::to_writer(&mut digest, messages)?;
     Ok(digest.finalize().into())
@@ -47,16 +47,16 @@ fn chars(messages: &[Message]) -> usize {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Index {
-    version: u8,
-    covered: usize,
-    legacy: String,
+    pub(super) version: u8,
+    pub(super) covered: usize,
+    pub(super) legacy: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reduced: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     distant: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    snapshot: String,
-    tree: tree::Tree,
+    pub(super) snapshot: String,
+    pub(super) tree: tree::Tree,
 }
 
 pub(super) fn sections(text: &str) -> Vec<ContentBlock> {

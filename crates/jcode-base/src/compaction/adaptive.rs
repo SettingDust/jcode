@@ -184,6 +184,10 @@ impl CompactionManager {
         );
     }
     pub(in super::super) fn install_index(&mut self, index: Option<Index>) {
+        self.retention = index
+            .as_ref()
+            .map(|i| i.tree.suggestions())
+            .unwrap_or_default();
         self.index = index
             .as_ref()
             .map(|i| serde_json::to_string(i).expect("serializable history index"));
@@ -198,7 +202,7 @@ impl CompactionManager {
 
     /// Compute savings on the two complete views. An already reduced receipt
     /// in the new summary prefix must not be charged a second time.
-    pub(super) fn project_history(
+    pub(in super::super) fn project_history(
         &mut self,
         all: &[Message],
         index: &mut Index,
@@ -376,7 +380,10 @@ impl CompactionManager {
             return Ok(());
         }
         let preview = shadow || (!manual && matches!(pass, Pass::Prepare | Pass::Ready));
-        let scope = if cfg.adaptive.persist_previews && rebuild.is_none() {
+        let scope = if cfg.adaptive.persist_previews
+            && !cfg.adaptive.selective_forgetting
+            && rebuild.is_none()
+        {
             self.schedule.scope.clone()
         } else {
             None
@@ -509,7 +516,7 @@ impl CompactionManager {
                         model.reasoning_effort()
                     ));
                     let key: Key = key.finalize().into();
-                    let hit = if rebuild.is_some() {
+                    let hit = if rebuild.is_some() || cfg.adaptive.selective_forgetting {
                         None
                     } else {
                         let memory = cache.lock().unwrap().get(&key).cloned();
@@ -529,11 +536,17 @@ impl CompactionManager {
                     let units = if let Some(hit) = hit {
                         hit
                     } else {
-                        let units = tiers::adaptive(model.clone(), block, &references).await?;
+                        let units = tiers::adaptive(
+                            model.clone(),
+                            block,
+                            &references,
+                            cfg.adaptive.selective_forgetting && !shadow,
+                        )
+                        .await?;
                         if let Some(id) = scope.as_deref() {
                             preview_store::save(id, &key, &units);
                         }
-                        if rebuild.is_none() {
+                        if rebuild.is_none() && !cfg.adaptive.selective_forgetting {
                             let mut map = cache.lock().unwrap();
                             if map.len() >= 256 {
                                 map.clear();

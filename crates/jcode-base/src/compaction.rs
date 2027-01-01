@@ -17,11 +17,12 @@
 
 use crate::message::{ContentBlock, Message, Role};
 mod activity;
-pub use activity::background_compaction_active;
+mod forgetting;
 use crate::provider::Provider;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,
 };
+pub use activity::background_compaction_active;
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -87,6 +88,8 @@ pub use image_history::compact_request_images;
 /// records `compacted_count` — the number of leading messages that have
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
+    retention_key: Option<[u8; 32]>,
+    retention: Vec<(usize, usize, tiers::Retention)>,
     stage: hierarchy::Stage,
     receipts: hierarchy::Receipts,
     schedule: scheduler::Schedule,
@@ -195,6 +198,8 @@ impl CompactionManager {
             compacted_count: 0,
             active_summary: None,
             active_chars: ActiveCharEstimate::default(),
+            retention_key: None,
+            retention: vec![],
             stage: Default::default(),
             receipts: Default::default(),
             schedule: Default::default(),
@@ -417,6 +422,8 @@ impl CompactionManager {
         self.semantic_embed_cache_counter = 0;
         self.total_turns = total_messages;
         self.compacted_count = state.compacted_count.min(total_messages);
+        self.retention.clear();
+        self.retention_key = None;
         self.index = state.hierarchy.clone();
         self.receipts = Default::default();
         self.active_chars
@@ -1255,6 +1262,13 @@ impl CompactionManager {
 
                 self.active_summary = Some(summary);
                 self.install_index(result.hierarchy);
+                self.retention_key = if self.retention.is_empty() {
+                    None
+                } else {
+                    all_messages
+                        .get(..self.compacted_count)
+                        .and_then(|prefix| hierarchy::fingerprint(prefix).ok())
+                };
                 self.discard_oversized_openai_native_compaction();
                 self.clear_observed_input_tokens();
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;

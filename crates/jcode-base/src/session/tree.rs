@@ -8,8 +8,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Branch {
     id: String,
-    parent: Option<String>,
-    messages: Vec<StoredMessage>,
+    pub(super) parent: Option<String>,
+    pub(super) messages: Vec<StoredMessage>,
 }
 
 fn text(m: &StoredMessage) -> String {

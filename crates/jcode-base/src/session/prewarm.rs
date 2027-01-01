@@ -208,6 +208,11 @@ fn spawn_prewarm_with_min_bytes(session_ids: Vec<String>, min_bytes: u64) {
         });
 }
 
+pub(super) fn invalidate(session_id: &str) {
+    lock_entries().remove(session_id);
+    PREWARM.changed.notify_all();
+}
+
 fn prewarm_one(session_id: &str) {
     {
         let mut entries = lock_entries();
