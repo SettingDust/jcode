@@ -1,5 +1,7 @@
 //! Herdr Core or a standalone ConPTY host holds the PTY across server reloads. Never reap its PID as a task.
 pub mod native;
+#[cfg(test)]
+mod recovery_tests;
 use super::*;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,16 @@ fn root() -> Result<PathBuf> {
     std::fs::create_dir_all(&root)?;
     Ok(root)
 }
+pub(super) fn pending_receipt(id: &str) -> bool {
+    Shell::record(id).is_ok_and(|shell| matches!(shell.receipt_code(), Ok(None)))
+}
+
+pub(super) fn owner_here(state: &TaskStatusFile) -> bool {
+    state.owner_pid == Some(std::process::id())
+        && state.owner_instance.as_deref() == Some(model::process_instance_token())
+        && crate::storage::session_owned_elsewhere(&state.session_id).is_none()
+}
+
 fn lock(path: &Path) -> Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -469,20 +481,114 @@ impl BackgroundTaskManager {
         Ok((shell, created))
     }
 
+    // Metadata writers wait for a concurrent receipt, then reread the status.
+    // Never block a Tokio thread or hold the manager lock while acquiring this.
+    pub(super) async fn lock_terminal_update(&self, id: &str) -> Result<Option<std::fs::File>> {
+        // Local futures enqueue on progress_updates on their first poll. Do
+        // not put an async disk read in front of that ordering guarantee.
+        if !ownership::valid_id(id) || self.is_live_task(id) {
+            return Ok(None);
+        }
+        let dir = root()?;
+        if !dir.join(format!("{id}.shell")).try_exists()? {
+            return Ok(None);
+        }
+        let path = dir.join(format!("{id}.refresh"));
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)?;
+            file.lock()?;
+            Ok(Some(file))
+        })
+        .await?
+    }
+
+    // Only an attached session can adopt a shell. A directory sweep on a
+    // different daemon must never consume the receipt on its own event bus.
+    pub async fn resume_session_terminals(&self, session: &str) -> Result<()> {
+        let manager = self.clone();
+        let sid = session.to_owned();
+        let tasks =
+            tokio::task::spawn_blocking(move || manager.indexed_detached_tasks(&sid)).await?;
+        for task in tasks.into_iter().filter(|s| s.tool_name == "terminal") {
+            let id = &task.task_id;
+            if let Err(error) = self.adopt_terminal(session, id).await {
+                crate::logging::warn(&format!("Cannot resume terminal {id}: {error:#}"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn adopt_terminal(&self, session: &str, id: &str) -> Result<()> {
+        let Some(guard) = self.lock_terminal_update(id).await? else {
+            return Ok(());
+        };
+        let path = self.status_path_for(id);
+        let Some(mut state) = self.read_status_file(&path).await else {
+            return Ok(());
+        };
+        if state.status != BackgroundTaskStatus::Running
+            || !state.detached
+            || state.tool_name != "terminal"
+            || state.session_id != session
+            || state.task_id != id
+            || crate::storage::session_owned_elsewhere(session).is_some()
+        {
+            return Ok(());
+        }
+        Shell::record(id)?;
+        if state.owner_pid.is_some_and(|pid| {
+            pid != std::process::id() && crate::platform::is_process_running(pid)
+        }) {
+            // A rolling restart can leave both processes alive. Require a positive transfer.
+            let here = crate::storage::active_pids_dir()
+                .and_then(|d| std::fs::read_to_string(d.join(session)).ok())
+                .and_then(|s| s.trim().parse::<u32>().ok());
+            if here != Some(std::process::id()) {
+                return Ok(());
+            }
+        }
+        if state.owner_pid != Some(std::process::id())
+            || state.owner_instance.as_deref() != Some(model::process_instance_token())
+        {
+            state.owner_pid = Some(std::process::id());
+            state.owner_instance = Some(model::process_instance_token().into());
+            Self::replace_status_file(&path, &state).await?;
+            if pending_receipt(id) {
+                self.arm_elapsed_review("terminal", id);
+            }
+        }
+        self.refresh_locked_terminal(id, &path, &guard).await?;
+        Ok(())
+    }
+
     pub(super) async fn refresh_terminal(
         &self,
         status: &TaskStatusFile,
         path: &Path,
     ) -> Result<TaskStatusFile> {
         let id = &status.task_id;
+        ensure!(ownership::valid_id(id), "Invalid terminal task");
+        let guard = lock(&root()?.join(format!("{id}.refresh")))?;
+        self.refresh_locked_terminal(id, path, &guard).await
+    }
+
+    pub(super) async fn refresh_locked_terminal(
+        &self,
+        id: &str,
+        path: &Path,
+        _guard: &std::fs::File,
+    ) -> Result<TaskStatusFile> {
         let shell = Shell::record(id)?;
         let dir = root()?;
-        let _guard = lock(&dir.join(format!("{id}.refresh")))?;
         let mut state = self
             .read_status_file(path)
             .await
             .context("Missing terminal status")?;
-        if state.status != BackgroundTaskStatus::Running {
+        if state.status != BackgroundTaskStatus::Running || !owner_here(&state) {
             return Ok(state);
         }
         let receipt = dir.join(format!("{id}.done"));

@@ -13,6 +13,8 @@ impl BackgroundTaskManager {
     /// Returns the effective (clamped) window, or `None` when the task does
     /// not exist or is no longer running.
     pub async fn arm_stall_watchdog(&self, task_id: &str, stall_wake_seconds: u64) -> Option<u64> {
+        #[cfg(windows)]
+        let _terminal = self.lock_terminal_update(task_id).await.ok()?;
         let status_guard = self.progress_updates.lock().await;
         let stall_wake_seconds = stall_wake_seconds.max(Self::MIN_STALL_WAKE_SECONDS);
         let status_path = self.status_path_for(task_id);
@@ -145,6 +147,10 @@ impl BackgroundTaskManager {
         if let Some(handle) = removed {
             handle.abort();
         }
+        #[cfg(windows)]
+        let Ok(_terminal) = self.lock_terminal_update(task_id).await else {
+            return disarmed;
+        };
         let _status_guard = self.progress_updates.lock().await;
         let status_path = self.status_path_for(task_id);
         if let Some(mut status) = self.read_status_file(&status_path).await

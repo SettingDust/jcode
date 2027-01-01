@@ -51,6 +51,19 @@ pub(super) fn redeliver_after_reload(session_id: &str) {
     let session_id = session_id.to_string();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        #[cfg(windows)]
+        if crate::storage::session_owned_elsewhere(&session_id).is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        if let Err(error) = crate::background::global()
+            .resume_session_terminals(&session_id)
+            .await
+        {
+            crate::logging::warn(&format!(
+                "Cannot resume terminals for {session_id}: {error:#}"
+            ));
+        }
         for completed in crate::background::global()
             .take_reload_pending_completions(&session_id)
             .await
@@ -176,7 +189,11 @@ pub(super) async fn dispatch_background_task_completion(
     if !undelivered {
         return;
     }
-    if crate::background::global().was_resumed(&task.task_id) {
+    // External shells can finish on either side of the reload boundary.
+    // Their receipt is durable even without a Unix process handoff.
+    if (cfg!(windows) && task.tool_name == "terminal")
+        || crate::background::global().was_resumed(&task.task_id)
+    {
         // The command crossed a reload and finished before its session
         // reconnected. Resuming the session delivers this again.
         crate::background::global()

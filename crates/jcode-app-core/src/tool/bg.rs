@@ -483,8 +483,8 @@ impl Tool for BgTool {
                     "enum": ["running", "completed", "failed", "superseded", "terminal"]
                 },
                 "max_age_hours": { "type": "integer", "description": "cleanup: default 24." },
-                "notify": { "type": "boolean", "description": "delivery: default true." },
-                "wake": { "type": "boolean", "description": "delivery: default true." },
+                "notify": { "type": "boolean", "description": "delivery: default true. Long commands wake for review after 5m, then at doubling intervals up to 1h, even with wake=false." },
+                "wake": { "type": "boolean", "description": "delivery: wake on completion, default true." },
                 "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
                 "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks only. Long waits return for review at 5m of runtime, then every 10m." },
                 "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },

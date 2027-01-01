@@ -487,11 +487,11 @@ impl BackgroundTaskManager {
             completed_at: None,
             duration_secs: None,
             pid: (pid != 0).then_some(pid),
-            // The parent, which alone can report the exit. It keeps this PID
-            // across reloads. The process may still outlive it, so there is
-            // no owning instance to reconcile against.
-            owner_pid: (pid != 0).then_some(std::process::id()),
-            owner_instance: None,
+            // A Unix parent reaps the child. For PTYs this identifies only
+            // the server delivering the receipt, never a PID to signal.
+            owner_pid: (pid != 0 || tool_name == "terminal").then_some(std::process::id()),
+            owner_instance: (tool_name == "terminal")
+                .then(|| model::process_instance_token().to_owned()),
             detached: true,
             notify,
             wake,
@@ -500,7 +500,11 @@ impl BackgroundTaskManager {
             stall_wake_seconds: None,
         };
         Self::write_status_file(&info.status_file, &status).await;
-        self.track_detached(&info.task_id, true);
+        // The Unix handoff set holds child processes only. Windows shells
+        // are rediscovered from the session index, never transferred as PIDs.
+        if pid != 0 {
+            self.track_detached(&info.task_id, true);
+        }
         self.arm_elapsed_review(tool_name, &info.task_id);
         Self::publish_task_started_activity(
             &info.task_id,
@@ -1181,6 +1185,8 @@ impl BackgroundTaskManager {
         notify: bool,
         wake: bool,
     ) -> Result<Option<TaskStatusFile>> {
+        #[cfg(windows)]
+        let _terminal = self.lock_terminal_update(task_id).await?;
         let _status_guard = self.progress_updates.lock().await;
         let (notify, wake) = normalize_delivery(notify, wake);
         let status_path = self.status_path_for(task_id);
@@ -1306,22 +1312,47 @@ impl BackgroundTaskManager {
                 CancelOutcome::Cancelled
             })
         } else {
+            #[cfg(windows)]
+            let _terminal = self.lock_terminal_update(task_id).await?;
             let _status_guard = self.progress_updates.lock().await;
 
             let status_path = self.status_path_for(task_id);
             let Some(mut status) = self.read_status_file(&status_path).await else {
                 return Ok(CancelOutcome::NotRunning);
             };
-            status = self
-                .finalize_detached_status_if_needed(status, &status_path)
-                .await;
+            #[cfg(windows)]
+            if let Some(ref guard) = _terminal {
+                drop(_status_guard);
+                status = self
+                    .refresh_locked_terminal(task_id, &status_path, guard)
+                    .await?;
+                anyhow::ensure!(
+                    terminal::owner_here(&status) || status.status != BackgroundTaskStatus::Running,
+                    "Terminal belongs to another server"
+                );
+            }
+            if !cfg!(windows) || status.tool_name != "terminal" {
+                status = self
+                    .finalize_detached_status_if_needed(status, &status_path)
+                    .await;
+            }
             if status.status != BackgroundTaskStatus::Running || !status.detached {
                 return Ok(CancelOutcome::NotRunning);
             }
 
             #[cfg(windows)]
             if status.tool_name == "terminal" {
-                terminal::Shell::record(task_id)?.stop().await?;
+                let shell = terminal::Shell::record(task_id)?;
+                let stopped = shell.stop().await;
+                if shell.receipt_code()?.is_some() {
+                    let guard = _terminal
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("Missing terminal lock"))?;
+                    self.refresh_locked_terminal(task_id, &status_path, guard)
+                        .await?;
+                    return Ok(CancelOutcome::NotRunning);
+                }
+                stopped?;
             } else if let Some(pid) = status.pid {
                 let _ = crate::platform::signal_detached_process_group(pid, 0);
             } else {
@@ -1353,7 +1384,8 @@ impl BackgroundTaskManager {
                 &mut status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            Self::write_status_file(&status_path, &status).await;
+            Self::replace_status_file(&status_path, &status).await?;
+            self.track_detached(task_id, false);
             let output_path = self.output_path_for(&status.task_id);
             status.publish_completion(output_path, "Cancelled by user".to_string());
             Ok(CancelOutcome::Cancelled)
@@ -1408,6 +1440,19 @@ impl BackgroundTaskManager {
         &self,
         session_id: &str,
     ) -> Vec<TaskStatusFile> {
+        let mut matches = self.indexed_detached_tasks(session_id);
+        matches.retain(|status| {
+            #[cfg(windows)]
+            if status.tool_name == "terminal" {
+                return terminal::pending_receipt(&status.task_id);
+            }
+            status.pid.is_some_and(crate::platform::is_process_running)
+        });
+        matches.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        matches
+    }
+
+    fn indexed_detached_tasks(&self, session_id: &str) -> Vec<TaskStatusFile> {
         // The task directory accumulates thousands of status files and every
         // History bootstrap asks this question, so a reconnect storm re-read,
         // re-parsed, and re-stat'ed all of them per client. Keep one index of
@@ -1415,6 +1460,7 @@ impl BackgroundTaskManager {
         // (its mtime moves when a status file is created, renamed, or removed;
         // status files are replaced atomically) or after a short TTL.
         struct Index {
+            directory: PathBuf,
             dir_mtime: Option<std::time::SystemTime>,
             built_at: Instant,
             running: Vec<TaskStatusFile>,
@@ -1434,7 +1480,8 @@ impl BackgroundTaskManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let fresh = guard.as_ref().is_some_and(|index| {
-            index.dir_mtime.is_some()
+            index.directory == self.output_dir
+                && index.dir_mtime.is_some()
                 && index.dir_mtime == dir_mtime
                 && index.built_at.elapsed() < TTL
         });
@@ -1458,12 +1505,13 @@ impl BackgroundTaskManager {
                 }
             }
             *guard = Some(Index {
+                directory: self.output_dir.clone(),
                 dir_mtime,
                 built_at: Instant::now(),
                 running,
             });
         }
-        let mut matches: Vec<TaskStatusFile> = guard
+        let matches: Vec<TaskStatusFile> = guard
             .as_ref()
             .map(|index| {
                 index
@@ -1475,9 +1523,7 @@ impl BackgroundTaskManager {
             })
             .unwrap_or_default();
         drop(guard);
-        matches.retain(|status| status.pid.is_some_and(crate::platform::is_process_running));
 
-        matches.sort_by(|a, b| a.task_id.cmp(&b.task_id));
         matches
     }
 }

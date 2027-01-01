@@ -203,12 +203,39 @@ async fn reload_grace_lets_short_tasks_finish_and_redelivers_completion() -> Res
         .ok_or_else(|| anyhow!("status should exist"))?;
     assert_eq!(status.status, BackgroundTaskStatus::Completed);
 
+    // Draining the grace-period completion must leave the other session's PTY receipt intact.
+    manager
+        .keep_completion_for_resume(BackgroundTaskCompleted {
+            task_id: "pty-task".into(),
+            tool_name: "terminal".into(),
+            display_name: None,
+            session_id: "session-pty".into(),
+            status: BackgroundTaskStatus::Failed,
+            exit_code: Some(17),
+            output_preview: String::new(),
+            output_file: tmp.path().join("pty-task.output"),
+            duration_secs: 1.0,
+            notify: true,
+            wake: false,
+        })
+        .await;
     let pending = manager
         .take_reload_pending_completions("session-reload-grace")
         .await;
     assert_eq!(pending.len(), 1, "completion must survive the reload");
     assert_eq!(pending[0].task_id, info.task_id);
     assert_eq!(pending[0].status, BackgroundTaskStatus::Completed);
+
+    let pty = manager.take_reload_pending_completions("session-pty").await;
+    assert_eq!(pty.len(), 1);
+    assert_eq!(pty[0].task_id, "pty-task");
+    assert_eq!(pty[0].exit_code, Some(17));
+    assert!(
+        manager
+            .take_reload_pending_completions("session-pty")
+            .await
+            .is_empty()
+    );
     Ok(())
 }
 

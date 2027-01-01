@@ -128,6 +128,8 @@ impl Tool for Terminal {
             "text".into(),
             json!({"type":"string","description":"One line to submit to the running task"}),
         );
+        props["notify"]["description"] = json!("run: default true. Long commands wake for review after 5m, then at doubling intervals up to 1h, even with wake=false.");
+        props["wake"]["description"] = json!("run: wake on completion, default false.");
         props.insert("task_id".into(), json!({"type":"string"}));
         props.insert("justification".into(),json!({"type":"string","description":"Only when reissuing a command refused by the destructive gate"}));
         props.insert("wait_ms".into(),json!({"type":"integer","minimum":0,"maximum":600000,"description":"run foreground budget. Zero returns the original task immediately."}));

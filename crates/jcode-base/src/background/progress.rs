@@ -27,6 +27,8 @@ impl BackgroundTaskManager {
         progress: BackgroundTaskProgress,
         event_kind: BackgroundTaskEventKind,
     ) -> Result<Option<TaskStatusFile>> {
+        #[cfg(windows)]
+        let _terminal = self.lock_terminal_update(task_id).await?;
         let _progress_update_guard = self.progress_updates.lock().await;
         let status_path = self.status_path_for(task_id);
         let Some(mut status) = self.read_status_file(&status_path).await else {

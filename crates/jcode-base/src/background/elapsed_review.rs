@@ -9,12 +9,17 @@ fn next_review_gap(gap: Duration) -> Duration {
     (gap * 2).min(MAX_REVIEW_GAP)
 }
 
+fn supports_review(tool: &str) -> bool {
+    matches!(tool, "bash" | "selfdev-build") || (cfg!(windows) && tool == "terminal")
+}
+
 impl BackgroundTaskManager {
     pub(super) fn arm_elapsed_review(&self, tool_name: &str, task_id: &str) {
         // Waiting on a worker or another task is not itself a slow command.
-        if !matches!(tool_name, "bash" | "selfdev-build") {
+        if !supports_review(tool_name) {
             return;
         }
+        let terminal = tool_name == "terminal";
         let status_path = self.status_path_for(task_id);
         let output_path = self.output_path_for(task_id);
         let updates = self.progress_updates.clone();
@@ -23,7 +28,11 @@ impl BackgroundTaskManager {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep_until(deadline).await;
-                let tail = bounded_tail(&output_path).await;
+                let tail = if terminal {
+                    String::new()
+                } else {
+                    bounded_tail(&output_path).await
+                };
                 let guard = updates.lock().await;
                 let Ok(bytes) = fs::read(&status_path).await else {
                     return;
@@ -31,9 +40,19 @@ impl BackgroundTaskManager {
                 let Ok(status) = serde_json::from_slice::<TaskStatusFile>(&bytes) else {
                     return;
                 };
+                #[cfg(windows)]
+                if terminal && !terminal::owner_here(&status) {
+                    return;
+                }
                 // None means the task finished, opted out of notifications, or
                 // its detached process died: stop reviewing.
-                let Some(event) = review_event(status, output_path.clone(), tail) else {
+                let Some(event) = review_event(
+                    status,
+                    output_path.clone(),
+                    tail,
+                    #[cfg(windows)]
+                    |id| terminal::Shell::record(id)?.receipt_code(),
+                ) else {
                     return;
                 };
                 Bus::global().publish(BusEvent::BackgroundTaskStalled(event));
@@ -55,6 +74,36 @@ fn review_gap_doubles_up_to_cap() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_long_commands_get_reviews() {
+        assert!(supports_review("bash"));
+        assert!(supports_review("selfdev-build"));
+        assert_eq!(supports_review("terminal"), cfg!(windows));
+        for tool in ["bg", "swarm", "wait"] {
+            assert!(!supports_review(tool));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminal_review_uses_receipt_instead_of_pid_zero() -> Result<()> {
+        let mut status: TaskStatusFile = serde_json::from_value(serde_json::json!({
+            "tool_name": "terminal", "task_id": "cmd", "session_id": "session",
+            "status": BackgroundTaskStatus::Running, "started_at": Utc::now().to_rfc3339(),
+            "detached": true, "pid": 0, "wake": false
+        }))?;
+        let review =
+            |task, code| review_event(task, PathBuf::new(), "private".into(), |_| Ok(code));
+        let event = review(status.clone(), None).unwrap();
+        assert!(event.elapsed_review && event.wake && event.output_tail.is_empty());
+        for code in [0, 7] {
+            assert!(review(status.clone(), Some(code)).is_none());
+        }
+        status.notify = false;
+        assert!(review(status, None).is_none());
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn wait_distinguishes_an_elapsed_review_from_a_stall() -> Result<()> {
@@ -152,14 +201,25 @@ fn review_event(
     status: TaskStatusFile,
     output_file: PathBuf,
     mut output_tail: String,
+    #[cfg(windows)] receipt: impl FnOnce(&str) -> Result<Option<i32>>,
 ) -> Option<crate::bus::BackgroundTaskStalled> {
-    if !status.notify
-        || status.status != BackgroundTaskStatus::Running
-        || (status.detached && !status.pid.is_some_and(crate::platform::is_process_running))
-    {
+    if !status.notify || status.status != BackgroundTaskStatus::Running {
         return None;
     }
-    if let Some(progress) = &status.progress {
+    if status.tool_name == "terminal" {
+        // PID 0 is a placeholder. The shell can outlive the command.
+        #[cfg(windows)]
+        {
+            if receipt(&status.task_id).ok()?.is_some() {
+                return None;
+            }
+            output_tail.clear();
+        }
+        #[cfg(not(windows))]
+        return None;
+    } else if status.detached && !status.pid.is_some_and(crate::platform::is_process_running) {
+        return None;
+    } else if let Some(progress) = &status.progress {
         output_tail = format!(
             "Current progress: {}\n{}",
             format_progress_summary(progress),
