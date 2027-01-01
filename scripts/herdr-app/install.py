@@ -324,6 +324,11 @@ def update_tree(*, refresh_float=True):
         save(layout, tree)
 
 
+def update_graphite():
+    import graphite_install
+    return graphite_install.refresh(src, mods, layout, node, write, save, call)
+
+
 def install():
     original = json.loads(call('status'))['layout']
     if original != 'main' or layout.exists():
@@ -378,8 +383,9 @@ def install():
         directory.mkdir(parents=True, exist_ok=True)
         update_documents(refresh_float=False)
         update_tree(refresh_float=False)
+        update_graphite()
         (directory / 'enabled').touch()
-    except Exception:
+    except (Exception, SystemExit):
         action('layout.switch', name=original)
         raise
 
@@ -391,8 +397,16 @@ if __name__ == '__main__':
     parser.add_argument('--update-panel', action='store_true', help='Refresh only the existing Timeline and Context views')
     parser.add_argument('--update-float', action='store_true', help='Refresh only the existing session cards')
     parser.add_argument('--update-agents', action='store_true', help='Group visible workers in the Agents list')
+    graphite = parser.add_mutually_exclusive_group()
+    graphite.add_argument('--update-graphite', action='store_true', help='Refresh only the Graphite sidebar and tab bar')
+    graphite.add_argument('--restore-graphite', type=Path, metavar='BACKUP', help='Restore a Graphite backup directory')
     args = parser.parse_args()
-    if args.update_tree:
+    if args.restore_graphite:
+        import graphite_install
+        graphite_install.restore(args.restore_graphite)
+    elif args.update_graphite:
+        update_graphite()
+    elif args.update_tree:
         update_tree()
     elif args.update_agents:
         update_agents()
