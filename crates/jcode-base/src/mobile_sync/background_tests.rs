@@ -606,7 +606,9 @@ async fn sidecar_refresh_after_external_plan_only_change() {
     no_upload(&client, &listener).await;
     // A cold daemon must not repost historical plans, but should notice a
     // subsequent deletion. Neither a failed refresh nor its backoff is an ACK.
-    File::open(&path)
+    File::options()
+        .write(true)
+        .open(&path)
         .unwrap()
         .set_modified(UNIX_EPOCH + Duration::from_secs(60))
         .unwrap();
@@ -1064,18 +1066,25 @@ async fn periodic_owner_fails_over_across_processes() {
     }
     // Reconciliation is newest first. Hold the first request while another
     // process saves and uploads the second candidate in the same inventory.
-    File::open(sessions.join("fresh.json"))
+    File::options()
+        .write(true)
+        .open(sessions.join("fresh.json"))
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(60))
         .unwrap();
-    let mut child = jcode_env::tokio_command(std::env::current_exe().unwrap())
+    let mut command = jcode_env::tokio_command(std::env::current_exe().unwrap());
+    command.env_clear();
+    // Winsock loads its providers relative to SystemRoot. Keep the fixture
+    // otherwise isolated from the parent's network and account configuration.
+    #[cfg(windows)]
+    command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    let mut child = command
         .args([
             "--exact",
             "mobile_sync::background::tests::periodic_owner_child",
             "--ignored",
             "--nocapture",
         ])
-        .env_clear()
         .env("JCODE_MOBILE_SYNC_CHILD", "1")
         .env("JCODE_HOME", home.path())
         .env("TMPDIR", home.path())
