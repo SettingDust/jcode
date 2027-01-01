@@ -81,15 +81,15 @@ impl Agent {
                 // Idle checkpoints and global completion notifications visit
                 // unrelated agents. Keep their provider caches cold unless
                 // applying a task or clamping an offset after a rewind.
-                let event = if manager.is_compacting()
+                let mut event = if manager.is_compacting()
                     || manager.compacted_count() > self.session.messages.len()
                 {
                     manager.poll_compaction_event_with(self.session.provider_messages())
                 } else {
                     manager.take_compaction_event()
                 };
-                if event.is_some() {
-                    self.sync_session_compaction_state_from_manager(&manager);
+                if let Some(e)=event.as_mut() {
+                    self.publish_compaction(&mut manager,e);
                 }
                 event
             }

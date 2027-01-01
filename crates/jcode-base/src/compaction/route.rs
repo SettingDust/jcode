@@ -84,6 +84,9 @@ mod tests {
                 std::env::var("JCODE_TEST_PREVIEW_REPLAY").as_deref() != Ok("read"),
                 "offline"
             );
+            if self.model() == "retention" && instruction.contains("memorized") {
+                return Ok((r#"{"units":[{"end":2,"retention":"obsolete","digest":{"summary":{"p1":"detail","p2":"verification","p3":"partial","p4":"gist"},"importance":20,"facts":[],"constraints":[],"decisions":[],"openTasks":[],"events":[],"userObservations":[]}}]}"#.into(), Default::default()));
+            }
             if self.model() == "retry" && !instruction.contains("Previous output invalid") {
                 return Ok(("{}".into(), Default::default()));
             }
@@ -158,7 +161,7 @@ mod tests {
     async fn malformed_adaptive_response_retries_once() {
         let p = chat();
         p.set_model("retry").unwrap();
-        let units = tiers::adaptive(p, &[Message::user("local only")], "")
+        let units = tiers::adaptive(p, &[Message::user("local only")], "", false)
             .await
             .unwrap();
         assert_eq!(units.len(), 1);
@@ -174,6 +177,32 @@ mod tests {
         .await
         .unwrap();
     }
+    #[tokio::test]
+    async fn retention_defaults_on_and_only_runs_on_fresh_publication() {
+        let history = vec![
+            Message::user(&"x".repeat(4096)),
+            Message::assistant_text("done"),
+            Message::user("next"),
+            Message::user("now"),
+        ];
+        for enabled in [false, true] {
+            let mut manager = CompactionManager::with_config(Default::default());
+            assert!(manager.compaction_config.adaptive.selective_forgetting);
+            manager.compaction_config.adaptive.selective_forgetting = enabled;
+            manager.compaction_config.keep_recent_turns = 2;
+            let p = chat();
+            p.set_model("retention").unwrap();
+            manager.start_adaptive(&history, p, true, None).unwrap();
+            settle(&mut manager, &history).await;
+            let state = manager.persisted_state().unwrap();
+            assert_eq!(manager.retention.len(), usize::from(enabled));
+            assert_eq!(manager.retention_key.is_some(), enabled);
+            assert!(!state.hierarchy.as_ref().unwrap().contains("obsolete"));
+            manager.restore_persisted_state(&state, history.len());
+            assert!(manager.retention.is_empty() && manager.retention_key.is_none());
+        }
+    }
+
     #[tokio::test]
     async fn adaptive_publish_restore_and_rebuild() {
         let mut manager = CompactionManager::with_config(Default::default());
@@ -313,6 +342,7 @@ mod tests {
             return;
         };
         let mut m = CompactionManager::with_config(Default::default()).with_budget(100_000);
+        m.compaction_config.adaptive.selective_forgetting = false;
         m.set_preview_session("durable");
         m.compaction_config.chunk_tokens = 512;
         let h = vec![
@@ -328,6 +358,7 @@ mod tests {
         assert_eq!(m.compacted_count, if phase == "read" { 2 } else { 0 });
         if phase == "read" {
             let mut other = CompactionManager::with_config(Default::default());
+            other.compaction_config.adaptive.selective_forgetting = false;
             other.set_preview_session("different");
             other.compaction_config.chunk_tokens = 512;
             other.force_compact_with(&h, chat()).unwrap();

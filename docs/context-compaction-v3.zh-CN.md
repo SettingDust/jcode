@@ -2,6 +2,15 @@
 
 本文说明 Jcode 自管压缩且历史可读时的行为。提供方原生加密压缩使用独立路径。
 
+## 选择性遗忘（V4 实验功能）
+
+`[compaction.adaptive]` 下的 `selective_forgetting` 默认开启。Jcode 在发布新的自管 adaptive 摘要时，允许模型建议保留、摘要替换、合并冗余轮次、删除过期片段或删除已有记忆覆盖的问答。模型可能误判信息价值。如需保留完整历史，请设置 `selective_forgetting = false`。关闭开关无法恢复已删除的原文。
+
+- 仅处理完整的本地 SQLite 会话。保留近期轮次、共享分支前缀、含附件或非只读工具的片段，以及标有约束、待办、决策或重要事实的摘要单元。判断语义依赖仍依赖模型正确标注。
+- 记忆核对要求当前可用的项目或全局记忆与用户文本完全一致，仅限一问一答。调试会话和子会话跳过此项。压缩器不写长期记忆。
+- 启用期间跳过摘要预览缓存复用。历史消息与重建的摘要索引在同一个 SQLite 事务中保存。恢复会话不会重新执行删除建议。历史重写会清空会话的回放事件和记忆注入记录。
+- 这是逻辑删除。已导出的记录、旧缓存文件、外部备份和服务商保存的副本不在清理范围内。提供方原生加密压缩不执行此操作。
+
 ## 当前实现与配置
 
 [compaction] 下的 strategy 默认为 adaptive，也支持 legacy 和 shadow。legacy 发布普通累计摘要。shadow 在准备阶段试算分级摘要，试算不会发布；实际自动和手动压缩沿用 legacy。旧值 hierarchical 自动映射至 adaptive，五叉合并和 merge_model 已停用。mode 继续控制常规触发条件，摘要模型 model 和 reasoning_effort 可独立配置，模型需由同一提供方支持。
@@ -22,6 +31,8 @@ force_threshold = 0.88
 # 默认连续空闲 25 分钟后，在下次请求时评估是否合并发布。
 cache_ttl_secs = 1500
 persist_previews = true
+# 开启后，合格的旧片段可能永久从 SQLite 会话中删除或被摘要替代。
+selective_forgetting = true
 cache_aware = true
 tool_reduction = true
 agent_reduction = true

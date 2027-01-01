@@ -181,6 +181,14 @@ impl Session {
         Ok(revision)
     }
 
+    pub(super) fn rewrite_existing_sqlite(&mut self, path: &Path) -> Result<()> {
+        // Never recreate a session that disappeared after it was loaded.
+        let revision = self.write_database(path, false, true, false)?;
+        self.persist_state.sqlite_revision = Some(revision);
+        self.reset_persist_state(true);
+        Ok(())
+    }
+
     fn staged_database(&mut self, target: &Path) -> Result<tempfile::TempPath> {
         let dir = target.parent().context("missing session directory")?;
         fs::create_dir_all(dir)?;

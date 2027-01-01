@@ -31,6 +31,68 @@ impl Tree {
         self.nodes.len()
     }
 
+    pub(super) fn suggestions(&self) -> Vec<(usize, usize, tiers::Retention)> {
+        self.roots
+            .iter()
+            .filter_map(|id| {
+                let n = self.nodes.get(id)?;
+                let action = n.meta.retention;
+                (n.level == 1
+                    && n.children.is_empty()
+                    && action != tiers::Retention::Keep
+                    && !n.meta.protected()
+                    && (!n.meta.has_preference() || action == tiers::Retention::Memorized))
+                    .then_some((n.start, n.end, action))
+            })
+            .collect()
+    }
+
+    pub(super) fn p2(&self, start: usize, end: usize) -> Option<&str> {
+        self.nodes
+            .values()
+            .find(|n| n.start == start && n.end == end && n.level == 1)
+            .map(|n| n.layers[1].as_str())
+    }
+
+    // Keep surviving node IDs stable. Never recycle removed IDs or retain
+    // ancestor digests, frozen text or evidence offsets from the old tree.
+    pub(super) fn rewrite(
+        &mut self,
+        changes: &HashMap<(usize, usize), Option<String>>,
+    ) -> Option<usize> {
+        let mut out = Self {
+            next_id: self.next_id.max(self.nodes.len()),
+            ..Default::default()
+        };
+        let mut cursor = 0;
+        let mut count = 0;
+        for id in self.units() {
+            let mut node = self.nodes.get(id)?.clone();
+            if node.start != cursor || node.end <= cursor {
+                return None;
+            }
+            cursor = node.end;
+            let width = match changes.get(&(node.start, node.end)) {
+                Some(None) => continue,
+                Some(Some(summary)) => {
+                    node.layers = std::array::from_fn(|_| summary.clone());
+                    node.meta = Default::default();
+                    2
+                }
+                None => node.end - node.start,
+            };
+            node.start = count;
+            count += width;
+            node.end = count;
+            node.children.clear();
+            node.level = 1;
+            out.roots.push(id.to_owned());
+            out.nodes.insert(id.to_owned(), node);
+        }
+        *self = out;
+        Some(count)
+    }
+
     fn insert(&mut self, node: Node) -> String {
         self.next_id = self.next_id.max(self.len()) + 1;
         while self.nodes.contains_key(&format!("n{}", self.next_id)) {
