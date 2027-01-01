@@ -5,31 +5,26 @@ export function priority(a, b) {
   return Number(!!b.pinned) - Number(!!a.pinned) || (rank[b.status] || 0) - (rank[a.status] || 0) || b.seq - a.seq;
 }
 
-export function navigation(space, list, panes, parents, previous, showAll) {
+// Keep worker tabs reachable even while their parent snapshot is loading.
+export function mainAgents(list, tabs, parents, nativeParents) {
+  return list.filter(a => {
+    const name=tabs.get(a.tab)?.name || '';
+    return !/^Workers · .+ · [\w-]{10}$/.test(name) &&
+      !(parents[a.tab] && parents[a.tab] !== a.address) && !nativeParents.has(a.address);
+  });
+}
+
+export function navigation(space, list, panes, parents, previous) {
   const tabs = space?.tabs ?? [];
   const active = tabs.find(t => t.active);
   const here = list.filter(a => a.space === space?.id);
-  const owners = new Map(here.map(a => [a.address, a]));
-  const members = new Map();
-  for (const a of here) {
-    if (!members.has(a.tab)) members.set(a.tab, new Set());
-    members.get(a.tab).add(a.address);
-  }
-  for (const tab of tabs) {
-    const parent = parents[tab.id];
-    if (owners.has(parent) && owners.get(parent).tab !== tab.id) {
-      if (!members.has(tab.id)) members.set(tab.id, new Set());
-      members.get(tab.id).add(parent);
-    }
-  }
-  const focused = here.find(a => a.focused);
-  const group = members.get(active?.id);
-  const last = owners.get(previous);
-  const selected = (group?.has(previous) && parents[active.id] === previous ? last : focused)
-    ?? (last && (!group || group.has(previous)) ? last : owners.get(group?.values().next().value));
-  const visible = tabs.filter(t => showAll || !selected || t.active || !members.has(t.id) || members.get(t.id).has(selected.address));
+  const owner = here.find(a => a.address === parents[active?.id]);
+  const current = here.filter(a => a.tab === active?.id);
+  const selected = owner ?? current.find(a => a.focused) ?? current[0]
+    ?? here.find(a => a.address === previous);
+  // Parent links affect focus only. The space owns the tab list.
   const pane = panes.find(p => p.pane === selected?.pane) ?? panes.find(p => p.focused);
-  return {selected, active, visible, path:pane?.cwd || space?.folder || '~'};
+  return {selected, active, visible:tabs, path:pane?.cwd || space?.folder || '~'};
 }
 
 export function matches(rows, query) {
@@ -49,19 +44,42 @@ export function pathKey(path) {
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
-// Derive a stable hue from the whole path, independent of list order or theme.
+// OKLCH -> linear sRGB -> display sRGB. Clamp out-of-gamut channels.
+function oklchHex(lightness, chroma, angle) {
+  const a=chroma*Math.cos(angle), b=chroma*Math.sin(angle);
+  const l=(lightness+0.39633778*a+0.21580376*b)**3;
+  const m=(lightness-0.10556135*a-0.06385417*b)**3;
+  const s=(lightness-0.08948418*a-1.29148555*b)**3;
+  return '#'+[
+    4.07674166*l-3.30771159*m+0.23096993*s,
+    -1.26843800*l+2.60975740*m-0.34131940*s,
+    -0.00419609*l-0.70341861*m+1.70761470*s,
+  ].map(channel=>{
+    const x=Math.max(0,Math.min(1,channel));
+    const encoded=x<=0.0031308 ? 12.92*x : 1.055*x**(1/2.4)-0.055;
+    return Math.round(encoded*255).toString(16).padStart(2,'0');
+  }).join('');
+}
+
 export function projectTint(path, base, selected=false, stripe=false) {
   let hash=2166136261;
   for (const cp of pathKey(path)) hash=Math.imul(hash ^ cp.codePointAt(0),16777619);
-  const hue=((hash ^ (hash >>> 16)) >>> 0) % 360;
-  const mix=stripe ? .78 : selected ? .20 : .10;
-  const color=[0,8,4].map((shift,i)=>{
-    const k=(shift+hue/30)%12;
-    const pigment=136-72*Math.max(-1,Math.min(k-3,9-k,1));
-    const channel=parseInt(base.slice(1+i*2,3+i*2),16);
-    return Math.round(channel*(1-mix)+pigment*mix).toString(16).padStart(2,'0');
-  });
-  return '#'+color.join('');
+  // Avalanche the path hash before splitting into hue, chroma and lightness.
+  hash=Math.imul(hash ^ (hash>>>16),0x85ebca6b);
+  hash=Math.imul(hash ^ (hash>>>13),0xc2b2ae35);
+  hash^=hash>>>16;
+  const angle=(hash>>>16)*Math.PI/32768;
+  const saturation=(hash&255)/255;
+  const variation=((hash>>>8)&255)/255-0.5;
+  const rgb=parseInt(base.slice(1,7),16);
+  const tone=(0.2126*(rgb>>>16)+0.7152*((rgb>>>8)&255)+0.0722*(rgb&255))/255;
+  // The stripe uses the foreground as reference, backgrounds use canvas or raised.
+  if(stripe) return oklchHex((tone>0.5 ? 0.76 : 0.51)+variation*0.06,0.12+saturation*0.04,angle);
+  const light=tone>0.5;
+  const surface=light ? Math.max(0.92,0.96+(tone-0.94)*0.35) : Math.min(0.24,0.18+(tone-0.07)*0.4);
+  const offset=(selected ? 0.105 : 0.055)+variation*0.055;
+  const chroma=(selected ? 0.045 : 0.018)+saturation*0.019;
+  return oklchHex(surface+(light ? -offset : offset),chroma,angle);
 }
 
 export function projectLabel(path, fallback) {

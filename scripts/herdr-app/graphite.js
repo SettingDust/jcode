@@ -6,8 +6,8 @@ import {agents, panes, spaces, theme, exec, shared, setShared, run, knownAgents,
 import {findNode, toggleSidebar} from './sidebar.js';
 import {formatShortcut, icon} from './menus.js';
 import {icons} from './icons.js';
-import {readable} from './data.js';
-import {matches, moveTarget, navigation, priority, projectLabel, projectTint} from './graphite-model.js';
+import {readable, snapshot} from './data.js';
+import {mainAgents, matches, moveTarget, navigation, priority, projectLabel, projectTint} from './graphite-model.js';
 
 const activeSpace = () => spaces().find(s => s.active);
 const stop = (_, cx) => cx.stop_propagation();
@@ -33,8 +33,12 @@ function identity(a) {
 }
 function titleFor(tab, lead) {
   const program = lead?.program?.name;
-  if (tab.named && tab.name !== program) return tab.name;
-  if (lead?.app === 'jcode' && lead.title) return readable(lead.title).replace(/^\p{Emoji_Presentation}\uFE0F?\s+/u,'');
+  const live=lead?.app==='jcode' && lead.title ? readable(lead.title) : '';
+  if (tab.named && tab.name !== program) {
+    const emoji=live.match(/^\p{Extended_Pictographic}\uFE0F?/u)?.[0];
+    return emoji && !/^\p{Extended_Pictographic}/u.test(tab.name) ? `${emoji} ${tab.name}` : tab.name;
+  }
+  if (live) return live;
   if (lead?.name) return lead.name;
   const title = lead?.title?.trim();
   if (title && title !== lead.terminal && !/^(?:[A-Za-z]:[\\/]|[~/])/.test(title)) return title;
@@ -124,7 +128,7 @@ export default class Graphite extends SheetSide {
     this.projects={};
     if (!this.popup && !checking()) {
       this.refreshProjects(cx);
-      cx.timer.every(5000,ctx=>{if(window()?.visible) this.refreshProjects(ctx);});
+      cx.timer.every(5000,ctx=>{if(window()?.visible) {this.refreshProjects(ctx);this.refreshCaption(ctx);}});
     }
     this.lastAgent = new Map();
     this.lastTabs = new Map();
@@ -133,6 +137,30 @@ export default class Graphite extends SheetSide {
       this.handle.focus();
     }
     if (this.popup || !activeSpace()?.tabs.length) this.loadChoices(cx);
+  }
+  caption(agent,cx) {
+    const id=agent?.app==='jcode' && /^[\w-]+$/.test(agent.address || '') ? agent.address : null;
+    if(this.captionState?.id!==id) {
+      this.captionState={id};
+      if(id && !checking()) this.refreshCaption(cx);
+    }
+    return this.captionState.label || identity(agent);
+  }
+  refreshCaption(cx) {
+    const state=this.captionState;
+    if(!state?.id || state.loading) return;
+    state.loading=true;
+    cx.spawn(async ctx=>{
+      try {
+        const data=await snapshot(state.id);
+        if(state!==this.captionState) return;
+        const raw=data?.timeline?.label ?? data?.timelineLabel;
+        let label=typeof raw==='string' ? raw.trim() : '';
+        const animal=label.match(/^(\S+) ([a-z][\w-]*)$/);
+        if(animal && icons[animal[2]]===animal[1]) label=`${animal[1]} ${animal[2][0].toUpperCase()}${animal[2].slice(1)}`;
+        if(label!==state.label) {state.label=label;ctx.notify();}
+      } finally {state.loading=false;}
+    });
   }
   refreshProjects(cx) {
     if(this.loadingProjects) return;
@@ -335,7 +363,6 @@ export default class Graphite extends SheetSide {
       .child(wash(`hover-${a.address}`,colors.hover,this.hoverKey===`agent-${a.address}`,110))
       .on_mouse_down('right',(_,cx)=>this.agents.togglePin(a,cx))
       .on_click((_,cx)=>{
-        this.showAll=false;
         this.searching=false;
         this.searchTabs.set_value('');
         const prior=this.lastTabs.get(a.address);
@@ -364,17 +391,19 @@ export default class Graphite extends SheetSide {
     const tabs=new Map(all.flatMap(s=>s.tabs).map(t=>[t.id,t]));
     const parents={...shared('jcode.workerParents')};
     const nativeParents=new Map(terms.filter(k=>k.parent).map(k=>[k.address,k.parent]));
-    for(const p of ps) if(!parents[p.tab] && nativeParents.has(p.terminal)) parents[p.tab]=nativeParents.get(p.terminal);
-    const nav=navigation(space,list,ps,parents,this.lastAgent.get(space?.id),this.showAll);
+    const roots=mainAgents(list,tabs,parents,nativeParents);
+    const rootTabs=new Set(roots.map(a=>a.tab));
+    for(const p of ps) if(!rootTabs.has(p.tab) && !parents[p.tab] && nativeParents.has(p.terminal)) parents[p.tab]=nativeParents.get(p.terminal);
+    const nav=navigation(space,roots,ps,parents,this.lastAgent.get(space?.id));
     const agent=nav.selected;
     if (agent) {
       this.lastAgent.set(space.id,agent.address);
       if(nav.active && (nav.active.id===agent.tab || parents[nav.active.id]===agent.address)) this.lastTabs.set(agent.address,nav.active.id);
     }
     this.agents.track(list,Date.now());
-    const rows=list.map(a=>{
+    const rows=roots.map(a=>{
       const p=byPane.get(a.pane),tab=tabs.get(a.tab);
-      const title=tab?titleFor(tab.name.startsWith('Workers · ') ? {...tab,named:false} : tab,p || a):a.title || a.address;
+      const title=tab?titleFor(tab,p || a):a.title || a.address;
 
       const cwd=(a.app==='jcode' && this.projects[a.address]) || p?.cwd || all.find(s=>s.id===a.space)?.folder;
       return {...a,label:title,cwd,branch:p?.branch};
@@ -393,9 +422,8 @@ export default class Graphite extends SheetSide {
     const filtered=matches(visible,this.searching?this.searchTabs.value():'');
     this.first=filtered[0]?.id;
     const left=Math.round(width*164/344), right=width-left;
-    if (nav.active?.id!==this.activeId || this.oldScope!==this.showAll) {
+    if (nav.active?.id!==this.activeId) {
       this.activeId=nav.active?.id;
-      this.oldScope=this.showAll;
       const at=filtered.findIndex(t=>t.active);
       if(at>=0) this.scrollTabs.scroll_to_item(at);
     }
@@ -405,7 +433,6 @@ export default class Graphite extends SheetSide {
       if(at>=0) this.scrollAgents.scroll_to_item(at);
     }
     const order=(_,cx)=>{this.bySpace=!this.bySpace;cx.notify();};
-    const scope=(_,cx)=>{this.showAll=!this.showAll;cx.notify();};
     const search=(_,cx)=>{
       this.searching=!this.searching;
       this.searchTabs.set_value('');
@@ -415,7 +442,7 @@ export default class Graphite extends SheetSide {
     };
     const picker=()=>panel(space?.id,'new',right,446,{x:left,y:94});
     if(!visible.length) this.loadChoices(cx);
-    const caption=this.showAll?'全部标签':identity(agent);
+    const caption=this.caption(agent,cx);
     return h_flex().size_full().min_h(0).bg(t.canvas).text_color(t.foreground).pb(8)
       .on_window_mouse_move((ev,cx)=>{if(this.drag && ev.pressed_button!=='left'){this.drag=this.over=null;cx.notify();}})
       .on_mouse_up('left',(_,cx)=>{this.drag=this.over=null;cx.notify();})
@@ -439,7 +466,7 @@ export default class Graphite extends SheetSide {
         .child(v_flex().h(40).flex_none().pl(10).pr(5).pt(8)
           .child(h_flex().h(24).items_center().gap(4)
             .child(text(caption,t.foreground,14).font_semibold().tooltip(caption+' · '+(this.projects[agent?.address] || nav.path)))
-            .child(badge(visible.length,t).id('tab-scope').tooltip(this.showAll?'只看当前 Agent':'查看工作区全部标签').cursor_pointer().on_click(scope))
+            .child(badge(visible.length,t).tooltip('当前工作区的标签总数'))
             .child(div().flex_1()).when(visible.length>0,e=>e.child(button(t,'find-tab','search','搜索标签',search)))
             .child(button(t,'new-tab','plus','新建标签',picker).text_color(t.accent)))
           )

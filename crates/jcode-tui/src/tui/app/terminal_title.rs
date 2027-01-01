@@ -101,16 +101,11 @@ impl HerdrTodos {
 
 fn core_label(name: &str, task: Option<&str>) -> String {
     let label = crate::process_title::terminal_session_label(name, None);
-    let task = task.unwrap_or_default().trim();
-    let text = if task.is_empty() || task.eq_ignore_ascii_case(name) {
-        label
-    } else {
-        format!("{label} · {task}")
-    };
+    let task = task.map(str::trim).filter(|t| !t.eq_ignore_ascii_case(name));
     crate::process_title::terminal_window_title(
         crate::id::session_icon(name),
-        Some(&text),
-        None,
+        task,
+        Some(&label),
         false,
     )
 }
@@ -381,12 +376,11 @@ mod tests {
     }
 
     #[test]
-    fn core_title_keeps_identity_when_the_task_changes() {
-        assert_eq!(core_label("calf", Some("Calf")), "🐮 Calf");
-        assert_eq!(
-            core_label("calf", Some("右侧工作区")),
-            "🐮 Calf · 右侧工作区"
-        );
+    fn core_title_uses_emoji_and_display_name() {
+        assert_eq!(core_label("calf", Some(" 右侧工作区 ")), "🐮 右侧工作区");
+        for title in [None, Some("  "), Some("calf"), Some("Calf")] {
+            assert_eq!(core_label("calf", title), "🐮 Calf");
+        }
     }
 
     #[test]
