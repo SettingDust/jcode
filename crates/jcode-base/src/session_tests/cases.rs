@@ -95,6 +95,7 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     let hint = 240;
     written.compaction = Some(
         StoredCompactionState {
+            hierarchy: None,
             summary_text: "earlier turns".into(),
             openai_encrypted_content: None,
             covers_up_to_turn: hint,

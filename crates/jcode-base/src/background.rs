@@ -107,9 +107,9 @@ pub struct BackgroundTaskManager {
     /// readers cannot both report it or lose its exit code to each other.
     detached_exit: Arc<Mutex<()>>,
     /// Detached commands started or inherited by this process.
-    detached: std::sync::Mutex<std::collections::HashSet<String>>,
+    detached: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Tasks inherited from the previous process image.
-    resumed: std::sync::Mutex<std::collections::HashSet<String>>,
+    resumed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     output_dir: PathBuf,
 }
 

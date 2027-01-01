@@ -277,6 +277,8 @@ pub(super) fn pending_headless_of_this_server() -> Vec<String> {
         })
         .map(|record| record.session_id)
         .collect()
+}
+
 pub(super) fn has_pending_for_session(session_id: &str) -> bool {
     match peek_for_session(session_id) {
         Ok(record) => record.is_some_and(|record| record.status == ReloadRecoveryStatus::Pending),
