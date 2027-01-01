@@ -127,6 +127,22 @@ impl CompactionManager {
                 if kind == Job::Preview {
                     return true;
                 }
+                // Validate the original job before shrinking its commit boundary.
+                // Only a complete leading sequence may replace the active prefix.
+                let n = result.summarized_messages;
+                let Some(index) = result.hierarchy.as_mut() else {
+                    return true;
+                };
+                if n == 0
+                    || n > self.pending_cutoff
+                    || index.covered != offset + n
+                    || result.covers_up_to_turn != index.covered
+                    || !index.tree.valid(index.covered)
+                {
+                    return true;
+                }
+                self.pending_cutoff = n;
+                index.snapshot = work::snapshot(&all[..index.covered]);
                 kind == Job::Manual
             }
         };

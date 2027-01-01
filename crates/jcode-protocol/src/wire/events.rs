@@ -541,7 +541,14 @@ pub enum ServerEvent {
 
     /// Session-scoped background work, independent of turn completion.
     #[serde(rename = "compaction_activity")]
-    CompactionActivity { session_id: String, active: bool },
+    CompactionActivity {
+        session_id: String,
+        active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<(usize, usize)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed_timeout: Option<bool>,
+    },
     /// Context compaction occurred (background summary or emergency drop)
     #[serde(rename = "compaction")]
     Compaction {

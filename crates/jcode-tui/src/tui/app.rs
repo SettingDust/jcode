@@ -1415,6 +1415,8 @@ pub struct App {
     remote_service_tier_confirmation_pending: bool,
     remote_transport: Option<String>,
     remote_compacting: bool,
+    remote_compaction_progress: Option<(usize, usize)>,
+    remote_compaction_failed_timeout: Option<bool>,
     remote_compaction_mode: Option<crate::config::CompactionMode>,
     remote_available_entries: Vec<String>,
     remote_model_options: Vec<crate::provider::ModelRoute>,

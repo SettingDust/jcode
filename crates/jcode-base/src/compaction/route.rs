@@ -62,7 +62,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    struct Fake(Mutex<String>, Mutex<Option<String>>);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Fake(Mutex<String>, Mutex<Option<String>>, Arc<AtomicUsize>);
 
     #[async_trait::async_trait]
     impl Provider for Fake {
@@ -84,7 +85,16 @@ mod tests {
                 std::env::var("JCODE_TEST_PREVIEW_REPLAY").as_deref() != Ok("read"),
                 "offline"
             );
-            if self.model() == "retention" && instruction.contains("memorized") {
+            let call = self.2.fetch_add(1, Ordering::SeqCst);
+            if self.model() == "slow_batch" {
+                tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            }
+            if self.model() == "stall" && call == 1 {
+                return std::future::pending().await;
+            }
+            if (self.model() == "retention" || self.model() == "stall" && call == 0)
+                && instruction.contains("memorized")
+            {
                 return Ok((r#"{"units":[{"end":2,"retention":"obsolete","digest":{"summary":{"p1":"detail","p2":"verification","p3":"partial","p4":"gist"},"importance":20,"facts":[],"constraints":[],"decisions":[],"openTasks":[],"events":[],"userObservations":[]}}]}"#.into(), Default::default()));
             }
             if self.model() == "retry" && !instruction.contains("Previous output invalid") {
@@ -113,7 +123,11 @@ mod tests {
             Ok(())
         }
         fn fork(&self) -> Arc<dyn Provider> {
-            Arc::new(Self(Mutex::new(self.model()), Default::default()))
+            Arc::new(Self(
+                Mutex::new(self.model()),
+                Default::default(),
+                self.2.clone(),
+            ))
         }
         fn available_models(&self) -> Vec<&'static str> {
             vec!["small", "redirect", "ignored"]
@@ -127,7 +141,11 @@ mod tests {
     }
 
     fn chat() -> Arc<dyn Provider> {
-        Arc::new(Fake(Mutex::new("chat".into()), Default::default()))
+        Arc::new(Fake(
+            Mutex::new("chat".into()),
+            Default::default(),
+            Default::default(),
+        ))
     }
 
     #[test]
@@ -201,6 +219,83 @@ mod tests {
             manager.restore_persisted_state(&state, history.len());
             assert!(manager.retention.is_empty() && manager.retention_key.is_none());
         }
+    }
+
+    include!("long_checkpoint_tests.rs");
+
+    fn checkpoint_fixture(count: usize) -> (CompactionManager, Vec<Message>, Arc<Fake>) {
+        let mut manager = CompactionManager::with_config(Default::default()).with_budget(100_000);
+        manager.compaction_config.keep_recent_turns = 2;
+        manager.compaction_config.chunk_tokens = 512;
+        manager.compaction_config.summary_timeout_secs = 1;
+        manager.compaction_config.adaptive.persist_previews = false;
+        let mut history = vec![];
+        for i in 0..count {
+            history.push(Message::user(&format!("block {i} {}", "x".repeat(4096))));
+            history.push(Message::assistant_text("finished"));
+        }
+        history.extend([Message::user("next"), Message::user("now")]);
+        let model = Arc::new(Fake(
+            Mutex::new("stall".into()),
+            Default::default(),
+            Default::default(),
+        ));
+        (manager, history, model)
+    }
+
+    #[tokio::test]
+    async fn timeout_resumes_at_failed_block_without_replaying_retention() {
+        let (mut m, h, p) = checkpoint_fixture(3);
+        m.start_adaptive(&h, p.clone(), true, None).unwrap();
+        settle(&mut m, &h).await;
+        assert!(m.persisted_state().is_none());
+        assert_eq!(p.2.load(Ordering::SeqCst), 2);
+        m.start_adaptive(&h, p.clone(), true, None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(m.compacted_count, 6);
+        assert_eq!(p.2.load(Ordering::SeqCst), 4);
+        assert!(m.retention.is_empty() && m.retention_key.is_none());
+    }
+
+    #[tokio::test]
+    async fn automatic_timeout_commits_only_complete_prefix() {
+        let (mut m, h, p) = checkpoint_fixture(3);
+        m.compaction_config.adaptive.cache_aware = false;
+        m.schedule.pass = scheduler::Pass::Force;
+        m.start_adaptive(&h, p.clone(), false, None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(m.compacted_count, 2);
+        assert_eq!(
+            m.take_compaction_event().unwrap().messages_compacted,
+            Some(2)
+        );
+        assert_eq!(m.active_messages(&h).len(), 6);
+        assert!(
+            !m.persisted_state()
+                .unwrap()
+                .summary_text
+                .contains("block 1")
+        );
+        m.start_adaptive(&h, p.clone(), false, None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(p.2.load(Ordering::SeqCst), 4);
+        assert_eq!(m.compacted_count, 6);
+    }
+
+    #[tokio::test]
+    async fn bounded_publication_extends_cached_prefix_below_savings_floor() {
+        let (mut m, h, p) = checkpoint_fixture(6);
+        p.set_model("chat").unwrap();
+        m.schedule.pass = scheduler::Pass::Force;
+        m.start_adaptive(&h, p.clone(), false, None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(p.2.load(Ordering::SeqCst), 4);
+        assert_eq!(m.compacted_count, 0);
+        m.compaction_config.adaptive.cache_aware = false;
+        m.start_adaptive(&h, p.clone(), true, None).unwrap();
+        settle(&mut m, &h).await;
+        assert_eq!(p.2.load(Ordering::SeqCst), 6);
+        assert_eq!(m.compacted_count, 12);
     }
 
     #[tokio::test]
@@ -342,7 +437,7 @@ mod tests {
             return;
         };
         let mut m = CompactionManager::with_config(Default::default()).with_budget(100_000);
-        m.compaction_config.adaptive.selective_forgetting = false;
+        assert!(m.compaction_config.adaptive.selective_forgetting);
         m.set_preview_session("durable");
         m.compaction_config.chunk_tokens = 512;
         let h = vec![
@@ -358,7 +453,6 @@ mod tests {
         assert_eq!(m.compacted_count, if phase == "read" { 2 } else { 0 });
         if phase == "read" {
             let mut other = CompactionManager::with_config(Default::default());
-            other.compaction_config.adaptive.selective_forgetting = false;
             other.set_preview_session("different");
             other.compaction_config.chunk_tokens = 512;
             other.force_compact_with(&h, chat()).unwrap();

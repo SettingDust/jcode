@@ -40,10 +40,14 @@ fn remote_compaction_activity_is_session_scoped() {
                 crate::protocol::ServerEvent::CompactionActivity {
                     session_id: session.into(),
                     active,
+                    progress: active.then_some((1, 3)),
+                    failed_timeout: (!active).then_some(true),
                 },
                 &mut remote,
             );
             assert_eq!(app.remote_compacting, expected);
+            assert_eq!(app.remote_compaction_progress, expected.then_some((1, 3)));
+            assert_eq!(app.remote_compaction_failed_timeout, (!active && !expected).then_some(true));
         }
     });
 }
