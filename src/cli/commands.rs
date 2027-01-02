@@ -2587,6 +2587,7 @@ async fn run_single_message_with_agent(
     // one-shot exit from looking like a stale-PID crash on the next startup
     // (issue #988).
     agent.mark_closed();
+    crate::beads::finish_run(agent.session_id()).await;
     result
 }
 

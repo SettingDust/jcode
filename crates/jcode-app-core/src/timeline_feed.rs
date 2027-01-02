@@ -1715,7 +1715,9 @@ pub(crate) fn record_workers(session: &str, items: &[TodoItem]) -> Result<()> {
         &TodoPlan::default(),
         items,
         Origin::Worker,
-    )
+    )?;
+    crate::beads::workers_changed(session);
+    Ok(())
 }
 
 fn publish_plan(

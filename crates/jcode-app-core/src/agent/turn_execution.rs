@@ -1,3 +1,4 @@
+mod beads_context;
 mod local_resume;
 #[path = "tool_unlock.rs"]
 mod tool_unlock;
@@ -395,6 +396,9 @@ impl Agent {
         }
 
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
+        if starts_turn && display_role.is_none() {
+            self.append_initial_beads_context(crate::beads::context);
+        }
         let input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
         if starts_turn {
             self.begin_model_usage_turn(&input_id);

@@ -561,6 +561,7 @@ impl Agent {
 
     /// Set the working directory for this session
     pub fn set_working_dir(&mut self, dir: &str) {
+        crate::beads::prepare(&self.session.id, std::path::Path::new(dir));
         if self.session.working_dir.as_deref() == Some(dir) {
             return;
         }

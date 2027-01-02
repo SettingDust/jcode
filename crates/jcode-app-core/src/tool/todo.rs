@@ -1271,6 +1271,7 @@ impl TodoTool {
             || params.goals.is_some()
             || params.plan.is_some();
         let operation = if is_write { "write" } else { "read" };
+        let publish = is_write || activity.is_some();
         let result = if is_write {
             // Goals/plan-only writes keep the stored todo list.
             let mut todos = params.todos.unwrap_or_else(|| previous.clone());
@@ -1453,6 +1454,9 @@ impl TodoTool {
             record_todo_telemetry(&previous, &previous, &goals, &plan);
             build_todo_output(previous, plan, goals, None, None, Vec::new())
         };
+        if publish && result.is_ok() && let Some(cwd) = &ctx.working_dir {
+            crate::beads::schedule(cwd, &ctx.session_id);
+        }
         result.map(Some).map_err(|err| {
             crate::logging::warn(&format!(
                 "[tool:todo] operation failed operation={} session_id={} error={}",
