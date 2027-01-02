@@ -1,123 +1,306 @@
-import {div} from 'gpui-kit';
+import {div, svg} from 'gpui-kit';
 import {h_flex, v_flex, Input, InputState, ScrollHandle} from 'gpui-base';
+import {icons} from './icons.js';
+import {closed, taskTree, when, sectioned} from './beads-list.js';
+import {taskMeta} from './beads-meta.js';
 
-const closed = item => item.status === 'closed';
-const states = {open:'待开始', in_progress:'进行中', blocked:'受阻', deferred:'已推迟', closed:'已完成'};
 const row = () => h_flex().flex_none().items_center().gap(6);
 const label = (value,color,size=12) => div().min_w(0).text_color(color).text_size(size).child(String(value));
-const field = (t,state) => div().flex_1().min_w(0).rounded(5).bg(t.raised).px(8).py(5).child(Input.new(state));
-
+const clip = (value,color,size) => label(value,color,size).flex_1().truncate().tooltip(String(value));
+const field = (t,state) => div().flex_1().min_w(0).rounded(5).bg(t.background).px(8).py(6).child(Input.new(state));
+const chrome = new Set(['chevron-left','chevron-down','chevron-right','search','plus','x','check','spinner','circle-check','clock','file-text','folder']);
+function icon(name,color,size=15) {
+  const path=chrome.has(name)?'workspace-chrome/':'jcode-panel/beads-';
+  const el=svg(`mods/${path}${name}.svg`).size(size).flex_none().text_color(color);
+  return name==='spinner'?el.spin(900):el;
+}
 function input(placeholder,change) {
   const state=InputState.new({placeholder});
   state.on('change',(_,cx)=>{change?.();cx.notify();});
   return state;
 }
+function owner(item,meta) {
+  const name=meta.name;
+  return name ? [icons[name],name[0].toUpperCase()+name.slice(1)].filter(Boolean).join(' ') : item.assignee || '';
+}
+function toggle(set,key) { if(!set.delete(key)) set.add(key); }
+function control(t,id,glyph,text,click,options={}) {
+  const {primary,active,disabled,tip}=options;
+  const color=disabled?t.dim:primary?t.background:active?t.accent:t.foreground;
+  const b=row().id('beads-'+id).rounded(5).h(primary?35:29).px(primary?12:6).justify_center();
+  if(primary) b.bg(disabled?t.raised:t.accent);
+  if(tip) b.tooltip(tip);
+  if(glyph) b.child(icon(glyph,color));
+  if(text) b.child(label(text,color,13).font_semibold());
+  if(!disabled) b.cursor_pointer().hover(e=>e.bg(primary?t.accent:t.hover)).on_click((_,cx)=>click(cx));
+  return b;
+}
+const interactive=(el,t,id,cb)=>el.id('beads-'+id).cursor_pointer().rounded(5)
+  .hover(e=>e.bg(t.hover)).on_click((_,ctx)=>cb(ctx));
+function statusIcon(t,i,child=false) {
+  if(closed(i)) return icon(child?'check':'circle-check',child?t.dim:t.done,child?13:16);
+  if(i.status==='blocked') return label('!',t.blocked,11).font_semibold().px(5).rounded(4).bg(t.blocked+'26');
+  if(i.status==='in_progress') return icon('spinner',t.working,13);
+  return icon(i.status==='deferred'?'clock':'circle',t.dim,13);
+}
+const divider=t=>div().flex_none().h(1).bg(t.border);
+const mutedGroups=['等待依赖','已推迟','近 7 天的其他任务','更早'];
 
 export class BeadsView {
   constructor() {
     this.done=false;
     this.scroll=ScrollHandle.new();
-    this.search=input('搜索标题、编号、描述或标签',()=>this.scroll.scroll_to_item(0));
+    this.search=input('搜索任务、编号或成果',()=>this.scroll.scroll_to_item(0));
     this.title=input('新任务标题');
     this.title.on('submit',(_,cx)=>this.create?.(cx));
     this.results=new Map();
+    this.comments=new Map();
+    this.folds=new Set(mutedGroups);
+    this.expanded=new Set();
+    this.completed=new Set();
+    this.stack=[];
   }
-
-  // The controller publishes raw snapshots. Only clear a submitted title once
-  // a new matching issue appears, preserving edits made while the request ran.
   reconcile(model) {
-    if(model.loading) return;
+    if(model.loading || model.missing) return;
     const pending=this.pending;
-    if(model.error || model.missing) {if(!model.missing) this.pending=null;return;}
-    if(pending && model.items.some(i=>i.title===pending.title && !pending.ids.has(i.id))) {
-      if(this.title.value().trim()===pending.title) this.title.set_value('');
+    if(pending && !model.error && model.items.some(i=>i.title===pending.title && !pending.ids.has(i.id))) {
+      if(this.title.value().trim()===pending.title) {
+        this.title.set_value('');this.creating=false;
+      }
       this.pending=null;
     }
-    for(const item of model.items) if(closed(item)) this.results.delete(item.id);
+    const comment=this.sent;
+    if(comment && model.detail?.id===comment.id && !model.error &&
+        model.detail.comments?.filter(c=>c.text===comment.text).length>comment.before) {
+      if(comment.state.value().trim()===comment.text) comment.state.set_value('');
+      this.sent=null;
+    }
+    for(const item of model.items) if(closed(item)) {
+      this.results.delete(item.id);
+      if(this.confirm===item.id) this.confirm=null;
+    }
   }
-
   render(t,cx,model,act) {
     this.reconcile(model);
     const {items,loading,error,missing,detail}=model;
-    const button=(id,name,click,active=false,disabled=false)=>{
-      const b=row().id('beads-'+id).rounded(4).h(26).px(6).text_size(12)
-        .text_color(disabled?t.dim:active?t.accent:t.foreground).child(name);
-      if(active) b.bg(t.selected);
-      if(!disabled) b.cursor_pointer().hover(s=>s.bg(t.hover)).on_click((_,ctx)=>click(ctx));
-      return b;
-    };
-    const root=v_flex().size_full().min_h(0).rounded(6).bg(t.background).p(10).gap(8)
-      .child(row().child(label('任务',t.foreground,16).font_semibold().flex_1())
-        .child(button('history','会话记录',ctx=>act('history',{},ctx)))
-        .child(button('refresh','刷新',ctx=>act('refresh',{},ctx),false,loading))
-        .child(button('exit','×',ctx=>act('closePanel',{},ctx)).tooltip('关闭面板')));
-    const path=missing ? model.root : model.project || model.root;
-    if(path) root.child(label(path,t.muted,11).id('beads-root').truncate().tooltip(path));
-    if(loading) root.child(label('正在加载…',t.muted));
-    if(error) root.child(label(error,t.blocked));
-    this.create=null;
-    if(missing) return loading || !model.waiting ? root : root.child(label('Jcode 收到第一条实质性目标后会自动启用任务管理。仍可查看会话记录。',t.muted));
-
-    const list=v_flex().id('beads-list').flex_1().min_h(0).gap(4).overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
-    const current=items.find(i=>i.id===this.selected);
-    const item=detail && detail.id===this.selected ? {...current,...detail,status:current?.status??detail.status,close_reason:current?.close_reason||detail.close_reason,closed_at:current?.closed_at||detail.closed_at} : current;
-    const status=i=>label(states[i.status]??i.status,closed(i)?t.done:i.status==='in_progress'?t.working:i.status==='blocked'?t.blocked:t.muted);
-    if(item) {
-      root.child(row().child(button('back','‹ 返回',ctx=>{this.selected=null;ctx.notify();}))
-        .child(status(item)).child(label(item.id,t.muted).truncate()));
-      const body=v_flex().id('beads-detail').flex_1().min_h(0).gap(8).overflow_y_scrollbar().mode('hover');
-      body.child(label(item.title,t.foreground,15).font_semibold());
-      const meta=[item.priority!=null?`P${item.priority}`:'',item.issue_type,item.assignee,...(item.labels||[])].filter(Boolean);
-      if(meta.length) body.child(label(meta.join(' · '),t.muted));
-      if(!closed(item)) {
-        if(item.status!=='in_progress') body.child(row().child(button('start','开始',ctx=>act('start',{id:item.id},ctx),true,loading)));
-        if(!this.results.has(item.id)) this.results.set(item.id,input('填写完成结果'));
-        const result=this.results.get(item.id);
-        body.child(row().child(field(t,result)).child(button('close','完成',ctx=>{
-          const reason=result.value().trim();
-          if(reason) act('close',{id:item.id,reason},ctx);
-        },true,loading||!result.value().trim())));
-      }
-      for(const [key,name] of [['close_reason','完成结果'],['description','描述'],['acceptance_criteria','验收标准'],['notes','备注'],['closed_at','完成时间']]) {
-        if(item[key]) body.child(label(name,t.muted,11)).child(label(item[key],t.foreground));
-      }
-      if(item.comments?.length) {
-        body.child(label('交接与讨论',t.muted,11));
-        for(const c of item.comments) body.child(label(c.text,t.foreground))
-          .child(label([c.author,c.created_at?.slice(0,10)].filter(Boolean).join(' · '),t.muted,11));
-      }
-      return root.child(body);
+    if(items!==this.snapshot) {
+      this.snapshot=items;
+      this.meta=new Map(items.map(i=>[i.id,taskMeta(i)]));
+      this.tree=taskTree(items,this.meta);
     }
-
-    const count=items.filter(closed).length;
-    const tab=(done,name,n)=>button(done?'done':'active',`${name} ${n}`,ctx=>{
-      this.done=done;this.scroll.scroll_to_item(0);ctx.notify();
-    },this.done===done);
-    root.child(row().child(tab(false,'工作中',items.length-count)).child(tab(true,'已完成',count)))
-      .child(row().child(field(t,this.search)));
-    if(!this.done) {
+    const current=!missing && this.tree.byId.get(this.selected);
+    const item=current && detail?.id===current.id?{...current,...detail,status:current.status}:current;
+    const open=(id,ctx)=>{
+      if(loading) return;
+      this.confirm=null;this.more=false;this.discuss=false;this.notes=false;
+      this.selected=id;model.sessionError=null;
+      if(id) act('show',{id},ctx);
+      ctx.notify();
+    };
+    const change=fn=>ctx=>{fn();ctx.notify();};
+    const btn=(...args)=>control(t,...args);
+    const root=v_flex().size_full().min_h(0).rounded(6).bg(t.background).px(9);
+    const bar=row().h(49).gap(3);
+    if(item) bar.child(btn('back','chevron-left','',ctx=>open(this.stack.pop(),ctx),{tip:'返回'}));
+    else bar.child(div().px(6).child(icon('list-checks',t.accent,18)));
+    bar.child(label(item?'任务详情':'任务',t.foreground,16).font_semibold().flex_1().truncate()
+      .tooltip(model.project || model.root || '任务'));
+    if(!item && !missing) {
+      bar.child(btn('search','search','',change(()=>{
+        this.searching=!this.searching;
+        if(this.searching) this.search.focus();else this.search.set_value('');
+      }),{active:this.searching,tip:'搜索任务'}));
+      bar.child(btn('new','plus','',change(()=>{
+        this.creating=!this.creating;this.done=false;
+        if(this.creating) this.title.focus();
+      }),{tip:'新建任务',active:this.creating}));
+    }
+    if(!missing) bar.child(btn('more','ellipsis','',change(()=>this.more=!this.more),{tip:'更多操作',active:this.more}));
+    bar.child(btn('exit','x','',ctx=>act('closePanel',{},ctx),{tip:'关闭面板'}));
+    root.child(bar).child(divider(t));
+    if(this.more || missing || error) root.child(row().py(4)
+      .child(btn('refresh','refresh-cw','刷新',ctx=>{this.more=false;act(item?'show':'refresh',item?{id:item.id}:{},ctx);},{disabled:loading}))
+      .when(!!item,e=>e.child(btn('discussion','messages-square','交接备注',change(()=>this.discuss=!this.discuss)))));
+    if(loading) root.child(row().px(7).py(5).child(icon('spinner',t.dim,12)).child(label('正在加载…',t.muted)));
+    if(error || model.sessionError) root.child(label(error || model.sessionError,t.blocked).p(7).flex_none());
+    this.create=null;
+    const env={t,model,open,btn,act,change,loading};
+    if(item) return this.details(root,item,env);
+    if(!missing) this.list(root,env);
+    else root.child(div().flex_1().p(7).when(!!model.waiting,e=>e.child(label('Jcode 收到第一条实质性目标后会自动启用任务管理。仍可查看会话记录。',t.muted))));
+    return root.child(divider(t)).child(interactive(row().h(45).px(7),t,'history',ctx=>act('history',{},ctx))
+      .child(icon('history',t.dim)).child(label('会话记录',t.muted,13).flex_1()).child(icon('chevron-right',t.dim,14)));
+  }
+  list(root,env) {
+    const {model,t,btn,act,change,loading}=env;
+    const q=this.search.value().trim().toLowerCase();
+    const active=sectioned(this.tree,false,q,this.priorityOnly,this.meta);
+    const done=sectioned(this.tree,true,q,this.priorityOnly,this.meta);
+    const tab=(isDone,name,groups)=>{
+      const on=this.done===isDone;
+      const count=groups.reduce((total,[,items])=>total+items.length,0);
+      return interactive(row().h(42).px(7),t,isDone?'done':'active',change(()=>{
+        this.done=isDone;this.scroll.scroll_to_item(0);
+      })).border_b(2).border_color(on?t.accent:t.background)
+        .child(label(name,on?t.accent:t.muted,13).font_semibold()).child(label(count,on?t.accent:t.dim));
+    };
+    root.child(row().child(tab(false,'工作中',active)).child(tab(true,'已完成',done)).child(div().flex_1())
+      .child(btn('filter','list-filter','',change(()=>{this.priorityOnly=!this.priorityOnly;this.scroll.scroll_to_item(0);}),
+        {tip:this.priorityOnly?'显示全部优先级':'只看高优先级 P0 / P1',active:this.priorityOnly}))).child(divider(t));
+    if(this.priorityOnly) root.child(row().child(btn('reset-filter','x','仅 P0 / P1',change(()=>this.priorityOnly=false),{active:true})));
+    if(this.searching) root.child(row().mt(7).rounded(5).bg(t.raised).p(3).child(field(t,this.search)));
+    if(this.creating && !this.done) {
       this.create=ctx=>{
         const title=this.title.value().trim();
         if(!title || loading) return;
-        this.pending={title,ids:new Set(items.map(i=>i.id))};
+        this.pending={title,ids:new Set(model.items.map(i=>i.id))};
         act('create',{title},ctx);
       };
-      root.child(row().child(field(t,this.title)).child(button('create','创建',this.create,true,loading||!this.title.value().trim())));
+      root.child(row().mt(7).rounded(5).bg(t.raised).p(4).child(field(t,this.title))
+        .child(btn('create',null,'创建',this.create,{primary:true,disabled:loading||!this.title.value().trim()})));
     }
-    const q=this.search.value().trim().toLowerCase();
-    const visible=items.filter(i=>closed(i)===this.done && (!q || [i.id,i.title,i.description,i.labels,i.close_reason,i.notes].join(' ').toLowerCase().includes(q)));
-    if(this.done) visible.sort((a,b)=>Date.parse(b.closed_at || b.updated_at)-Date.parse(a.closed_at || a.updated_at));
-    if(!visible.length && !loading && !error) list.child(label(q?'没有匹配的任务':this.done?'暂无已完成任务':'暂无工作中的任务',t.muted));
-    for(const i of visible) {
-      list.child(v_flex().id('beads-item-'+i.id).flex_none().rounded(3).p(7).gap(4).cursor_pointer()
-        .hover(s=>s.bg(t.hover)).tooltip(i.title).on_click((_,ctx)=>{
-          this.selected=i.id;act('show',{id:i.id},ctx);ctx.notify();
-        }).child(label(i.title,t.foreground,13).truncate().font_semibold())
-        .when(closed(i) && !!i.close_reason,e=>e.child(label(i.close_reason,t.muted).truncate().tooltip(i.close_reason)))
-        .child(row().child(status(i)).child(label(i.id,t.muted,11).truncate().flex_1())
-          .when(closed(i) && !!i.closed_at,e=>e.child(label(i.closed_at.slice(0,10),t.muted,11)))
-          .child(label(i.priority==null?'':`P${i.priority}`,t.muted,11))));
+    const list=v_flex().id('beads-list').flex_1().min_h(0).overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
+    const groups=this.done?done:active;
+    if(!groups.length && !loading && !model.error) list.child(label(q||this.priorityOnly?'没有匹配的任务':this.done?'暂无已完成任务':'暂无工作中的任务',t.muted).p(12));
+    for(const [name,items] of groups) {
+      const key=q || this.priorityOnly?'filter-'+name:name;
+      const folded=this.folds.has(key);
+      const color=name==='需要处理'||name==='受阻'?t.blocked:name==='进行中'?t.working:t.dim;
+      list.child(interactive(row().h(38).px(5).mt(5),t,'group-'+name,change(()=>toggle(this.folds,key)))
+        .child(icon(folded?'chevron-right':'chevron-down',t.dim,13)).child(label(name,color).font_semibold()).child(label(items.length,t.dim)));
+      if(!folded) for(const item of items) list.child(this.entry(item,env));
     }
-    return root.child(list);
+    root.child(list);
+  }
+  entry(item,env) {
+    const {t,open,change}=env, meta=this.meta.get(item.id), id=item.id;
+    const kids=this.tree.children.get(id)||[], done=kids.filter(closed), expanded=kids.length && this.expanded.has(id);
+    const group=this.tree.groups.get(id), needs=group==='需要处理';
+    const card=v_flex().flex_none().rounded(6).mb(3);
+    if(expanded) card.bg(t.raised);
+    const top=row().gap(0);
+    if(kids.length) top.child(interactive(row().w(23).h(36).justify_center(),t,'expand-'+id,change(()=>toggle(this.expanded,id)))
+      .child(icon(expanded?'chevron-down':'chevron-right',t.dim,13)).tooltip(expanded?'收起子任务':'展开子任务'));
+    else top.child(div().w(this.done?5:23).flex_none());
+    const main=interactive(row().min_w(0).flex_1().px(4).py(8).gap(9),t,'item-'+id,ctx=>{this.stack=[];open(id,ctx);});
+    const content=v_flex().flex_1().min_w(0).gap(3);
+    const first=row().child(clip(item.title,t.foreground,14).when(!!expanded,e=>e.font_semibold()));
+    if(kids.length) first.child(label(`${done.length} / ${kids.length}`,t.muted).flex_none());
+    if(this.done) first.child(label(when(item).text,t.dim,11).flex_none());
+    else if(item.priority!=null && item.priority<=1) first.child(icon('flag',item.priority===0?t.blocked:t.working,13));
+    content.child(first);
+    const person=owner(item,meta);
+    const progress=!expanded && kids.find(i=>i.status==='in_progress')?.title;
+    const sub=this.done?meta.summary:needs&&!meta.needsUser?'子任务等待确认':
+      [person,meta.blockedReason||progress].filter(Boolean).join('   ·   ');
+    if(sub && sub!==item.title) content.child(clip(sub,needs?t.blocked:t.dim,12));
+    main.child(statusIcon(t,needs?{status:'blocked'}:item)).child(content);
+    card.child(top.child(main));
+    if(expanded) {
+      const box=v_flex().flex_none().px(12).pb(8).child(divider(t));
+      const show=this.completed.has(id);
+      if(done.length) box.child(interactive(row().h(30).px(12),t,'completed-'+id,change(()=>toggle(this.completed,id)))
+        .child(icon(show?'chevron-down':'chevron-right',t.dim,13)).child(label(`已完成 ${done.length} 项`,t.dim)));
+      if(show) for(const child of done) box.child(this.childRow(child,env,30,id));
+      for(const child of kids) if(!closed(child)) box.child(this.childRow(child,env,12,id));
+      card.child(box);
+    }
+    return card;
+  }
+  childRow(child,env,padding,parentId) {
+    const {t,open}=env;
+    const el=interactive(row().h(28).pl(padding).pr(5).gap(10),t,'child-'+parentId+'-'+child.id,ctx=>{
+      if(this.selected) this.stack.push(this.selected);
+      open(child.id,ctx);
+    });
+    return el.child(statusIcon(t,child,true)).child(clip(child.title,closed(child)?t.dim:t.foreground,13)
+      .when(child.status==='in_progress',n=>n.font_semibold()));
+  }
+  details(root,item,env) {
+    const {t,btn,act,model,change,loading}=env, id=item.id;
+    const meta=taskMeta(item), isDone=closed(item), kids=this.tree.children.get(id)||[];
+    const count=kids.filter(closed).length, waiting=!isDone && meta.needsUser;
+    const confirming=!isDone && this.confirm===id;
+    const body=v_flex().id('beads-detail-'+id).flex_1().min_h(0).gap(10).px(7).overflow_y_scrollbar().mode('hover');
+    const heading=name=>label(name,t.foreground,14).font_semibold().flex_none().mt(10);
+    const para=(s,color=t.muted)=>label(s,color,13).flex_none().line_height('21px');
+    const section=(title,value)=>{if(value) body.child(heading(title)).child(para(value));};
+    const state=isDone?'已完成':waiting?'待确认':this.tree.groups.get(id);
+    const color=isDone?t.done:waiting||item.status==='blocked'?t.blocked:item.status==='in_progress'?t.working:t.dim;
+    body.child(row().mt(12).child(clip(id,t.dim)).child(statusIcon(t,item)).child(label(state,color).font_semibold()));
+    body.child(label(item.title,t.foreground,18).font_semibold().flex_none());
+    const info=[owner(item,meta),isDone?when(item).full:item.priority!=null?'P'+item.priority:null,...(item.labels||[])].filter(Boolean);
+    if(info.length) body.child(para(info.join('  ·  '),t.dim));
+    if(isDone) {
+      const summary=row().mt(8).child(label('工作成果',t.foreground,14).font_semibold().flex_1());
+      if(meta.session && meta.summary && item.notes?.includes('result · '+meta.summary))
+        summary.child(icon('sparkles',t.accent,13)).child(label('Agent 自动记录',t.dim,11));
+      body.child(divider(t)).child(summary).child(para(meta.summary || '未记录成果摘要',t.foreground));
+      body.child(heading('交付记录'));
+      for(const [glyph,name,value,yes,no] of [
+        ['circle-check','验证',meta.verified,'验证通过','未通过'],
+        ['git-commit-horizontal','提交',meta.committed,'已提交','尚未提交'],
+        ['cloud','部署',meta.deployed,'已部署','未部署或已回滚']]) {
+        body.child(row().h(28).child(icon(glyph,t.dim)).child(label(name,t.muted,13).flex_1())
+          .child(label(value==null?'未记录':value?yes:no,value==null?t.dim:value?t.done:t.muted,13)));
+      }
+      if(meta.head) body.child(label('交付时 HEAD  ·  '+meta.head.slice(0,9),t.dim).tooltip(meta.head).flex_none());
+    } else if(waiting || item.status==='blocked' || state==='等待依赖') {
+      const reason=meta.blockedReason || item.blocked_by?.join?.('、') || (waiting?'请到关联会话确认。':'尚未记录阻塞原因。');
+      body.child(v_flex().flex_none().rounded(6).bg(t.raised).p(12).gap(8)
+        .child(label(waiting?'需要你确认':state,t.blocked,14).font_semibold()).child(para(reason)));
+    }
+    section('任务描述',item.description);
+    section('验收标准',item.acceptance_criteria);
+    if(kids.length) {
+      body.child(row().mt(10).child(label('子任务',t.foreground,14).font_semibold().flex_1())
+        .child(label(`${count} / ${kids.length}`,t.muted)));
+      const list=v_flex().flex_none();
+      for(const child of kids) list.child(this.childRow(child,env,2,id));
+      body.child(list);
+    }
+    const disclosure=(key,glyph,text,fn)=>interactive(row().h(36).px(4),t,key,change(fn))
+      .child(icon(glyph,t.dim)).child(label(text,t.foreground,13).flex_1())
+      .child(icon(this[key]?'chevron-down':'chevron-right',t.dim,13));
+    body.child(divider(t));
+    if(meta.notes) {
+      body.child(disclosure('notes','file-text','工作记录',()=>this.notes=!this.notes));
+      if(this.notes) body.child(para(meta.notes));
+    }
+    const comments=item.comments || [];
+    body.child(disclosure('discuss','messages-square','交接与讨论  ·  '+(item.comment_count??comments.length),()=>this.discuss=!this.discuss));
+    if(this.discuss) {
+      for(const c of comments) body.child(label([c.author,c.created_at?.slice(0,10)].filter(Boolean).join(' · '),t.dim).flex_none()).child(para(c.text,t.foreground));
+      if(!this.comments.has(id)) this.comments.set(id,input('添加交接备注'));
+      const state=this.comments.get(id);
+      body.child(row().bg(t.raised).p(4).rounded(5).child(field(t,state))
+        .child(btn('send','send','',ctx=>{
+          const text=state.value().trim();
+          if(!text) return;
+          this.sent={id,text,state,before:comments.filter(c=>c.text===text).length};
+          act('comment',{id,text},ctx);
+        },{disabled:loading||!state.value().trim(),tip:'发送备注'})));
+    }
+    body.child(div().h(8).flex_none());
+    root.child(body);
+    if(confirming) {
+      if(!this.results.has(id)) this.results.set(id,input('补充备注（选填）'));
+      const result=this.results.get(id);
+      const confirm=v_flex().flex_none().rounded(6).bg(t.raised).p(12).gap(10).mb(8)
+        .child(label('完成任务',t.foreground,14).font_semibold());
+      if(kids.length) confirm.child(label(count===kids.length?`${count} 个子任务均已完成，可直接确认。`:
+        `仍有 ${kids.length-count} 个子任务未完成。`,count===kids.length?t.muted:t.working));
+      confirm.child(row().child(field(t,result))).child(row()
+        .child(btn('cancel',null,'取消',change(()=>this.confirm=null),{disabled:loading})).child(div().flex_1())
+        .child(btn('confirm','check','确认完成',ctx=>act('close',{id,reason:result.value().trim()},ctx),{primary:true,disabled:loading})));
+      return root.child(confirm);
+    }
+    const footer=row().py(10).gap(2);
+    if(meta.session) footer.child(btn('session',waiting?'arrow-up-right':'messages-square',waiting?'前往处理':'打开会话',ctx=>act('session',{session:meta.session},ctx),{primary:waiting,tip:meta.session}));
+    if(!isDone && item.status==='open') footer.child(btn('start',null,'开始',ctx=>act('start',{id},ctx),{disabled:loading,primary:true}));
+    footer.child(div().flex_1());
+    if(isDone) footer.child(btn('reopen','rotate-ccw','重新打开',ctx=>act('reopen',{id},ctx),{disabled:loading}));
+    else footer.child(btn('close','check','完成任务',change(()=>this.confirm=id),{primary:!waiting&&item.status!=='open',disabled:loading}));
+    return root.child(divider(t)).child(footer);
   }
 }

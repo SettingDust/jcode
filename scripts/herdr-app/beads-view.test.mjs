@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
+import {closed,taskTree,when,sectioned} from './beads-list.js';
+import {taskMeta} from './beads-meta.js';
 const source=readFileSync(new URL('./beads-view.js',import.meta.url),'utf8');
 function element() {
   return new Proxy({children:[],state:null,key:null,click:null,
@@ -12,11 +14,11 @@ function element() {
   },{get:(target,key,self)=>target[key]===undefined?()=>self:target[key]});
 }
 const InputState={new:({placeholder})=>({placeholder,text:'',events:{},
-  on(name,fn){this.events[name]=fn;},value(){return this.text;},set_value(text){this.text=text;}
+  focus(){},on(name,fn){this.events[name]=fn;},value(){return this.text;},set_value(text){this.text=text;}
 })};
-const BeadsView=Function('div','v_flex','h_flex','InputState','Input','ScrollHandle',
+const BeadsView=Function('div','v_flex','h_flex','InputState','Input','ScrollHandle','svg','icons','closed','taskTree','when','sectioned','taskMeta',
   source.replace(/^import .*$/gm,'').replace('export class','return class'))(
-  element,element,element,InputState,{new:state=>({state})},{new:()=>({scroll_to_item(){}})});
+  element,element,element,InputState,{new:state=>({state})},{new:()=>({scroll_to_item(){}})},element,{},closed,taskTree,when,sectioned,taskMeta);
 
 function setup() {
   const view=new BeadsView(), cx={notify(){}}, actions=[];
@@ -39,21 +41,21 @@ test('filter by label, switch lists and inspect closed result',()=>{
   const {type,get,click,nodes,model}=setup();
   model.detail={...model.items[2],comments:[{text:'交接给下一位',author:'A'}]};
   assert.ok(get('item-b'));assert.ok(!get('item-c'));
-  type('搜索',' cli ');assert.ok(get('item-a'));assert.ok(!get('item-b'));
-  type('搜索','');click('done');assert.ok(nodes().includes('已发布'));click('item-c');assert.ok(nodes().includes('交接给下一位'));
+  click('search');type('搜索',' cli ');assert.ok(get('item-a'));assert.ok(!get('item-b'));
+  type('搜索','');click('done');assert.ok(nodes().includes('已发布'));click('item-c');click('discuss');assert.ok(nodes().includes('交接给下一位'));
   assert.ok(nodes().includes('已发布'));assert.ok(!get('close'));
   click('back');assert.ok(get('item-c'));
 });
 
 test('create preserves failed draft even with identical title and clears on new id',()=>{
   const {model,actions,input,type,cx,click,get}=setup();
-  assert.equal(get('create').click,null);
+  click('new');assert.equal(get('create').click,null);
   type('新任务',' Alpha ');input('新任务').events.submit({},cx);
   assert.deepEqual(actions,[['create',{title:'Alpha'}]]);
   model.error='失败';assert.equal(input('新任务').value(),' Alpha ');
   click('create');model.error=null;model.loading=true;assert.equal(get('create').click,null);
   model.loading=false;model.items.push({...model.items[0],id:'d'});
-  assert.equal(input('新任务').value(),'');
+  assert.equal(input('新任务'),undefined);click('new');
   type('新任务','E');click('create');type('新任务','F');
   model.items.push({id:'e',title:'E',status:'open'});assert.equal(input('新任务').value(),'F');
 });
@@ -61,12 +63,12 @@ test('create preserves failed draft even with identical title and clears on new 
 test('show, start, close and restore result only for the original issue',()=>{
   const {click,input,type,model,get,nodes,actions}=setup();
   click('item-a');model.detail={id:'a',description:'详细说明'};
-  assert.ok(nodes().includes('详细说明'));click('start');assert.equal(get('close').click,null);
-  type('填写',' 通过 ');click('close');model.error='失败';
+  assert.ok(nodes().includes('详细说明'));click('start');click('close');assert.ok(get('confirm').click);
+  type('补充',' 通过 ');click('confirm');model.error='失败';
   assert.deepEqual(actions,[['show',{id:'a'}],['start',{id:'a'}],['close',{id:'a',reason:'通过'}]]);
   click('back');click('item-b');assert.ok(!nodes().includes('详细说明'));
-  assert.equal(input('填写').value(),'');assert.ok(!get('start'));
-  click('back');click('item-a');assert.equal(input('填写').value(),' 通过 ');
+  click('close');assert.equal(input('补充').value(),'');assert.ok(!get('start'));
+  click('back');click('item-a');click('close');assert.equal(input('补充').value(),' 通过 ');
   model.error=null;model.items[0].status='closed';model.items[0].close_reason='通过';
   assert.ok(!get('close'));assert.ok(nodes().includes('通过'));
 });
@@ -80,4 +82,31 @@ test('missing project still offers history, refresh and panel dismissal',()=>{
   assert.doesNotMatch(text,/bd init/);
   assert.ok(!get('item-a'));click('history');click('refresh');click('exit');
   assert.deepEqual(actions,[['history',{}],['refresh',{}],['closePanel',{}]]);
+});
+
+test('expanded parent contains one completed fold and drill-down returns to the list',()=>{
+  const {model,click,get,nodes}=setup();
+  model.items=[{id:'p',title:'Parent',status:'in_progress'},...model.items.map(i=>({...i,parent:'p'}))];
+  assert.ok(get('item-p'));assert.ok(!get('item-a'));click('expand-p');
+  assert.ok(nodes().includes('1 / 3'));assert.ok(get('child-p-a'));assert.ok(!get('child-p-c'));
+  click('completed-p');click('child-p-c');assert.ok(nodes().includes('工作成果'));
+  click('back');assert.ok(get('child-p-c'));click('expand-p');assert.ok(!get('child-p-a'));
+});
+test('manual completion accepts an empty note, supports cancel and reopen',()=>{
+  const {click,get,model,actions}=setup();click('item-b');click('close');click('cancel');
+  assert.equal(get('confirm'),undefined);click('close');click('confirm');
+  assert.deepEqual(actions.at(-1),['close',{id:'b',reason:''}]);
+  model.items[1].status='closed';click('reopen');assert.deepEqual(actions.at(-1),['reopen',{id:'b'}]);
+  model.items[1].status='open';assert.ok(!get('confirm'));
+});
+test('delivery facts, comments and session selection use the selected task',()=>{
+  const {click,type,input,model,nodes,actions}=setup();
+  const session='session_tiger_example';
+  Object.assign(model.items[2],{notes:`Jcode · ${session} · main · completed\nresult · 修复 · 验证通过`,close_reason:'修复 · 验证通过'});
+  click('done');click('item-c');const fields=nodes();
+  assert.ok(fields.includes('验证通过'));assert.ok(fields.includes('Agent 自动记录'));
+  assert.equal(fields.filter(s=>s==='未记录').length,2);
+  click('session');assert.deepEqual(actions.at(-1),['session',{session}]);click('discuss');
+  type('添加交接','备注');click('send');assert.deepEqual(actions.at(-1),['comment',{id:'c',text:'备注'}]);
+  assert.equal(input('添加交接').value(),'备注');model.detail={id:'c',comments:[{text:'备注'}]};assert.equal(input('添加交接').value(),'');
 });

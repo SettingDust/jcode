@@ -132,3 +132,43 @@ test('Context snapshot failure keeps the last readable data and exposes retry', 
   assert.equal(previous, null);
   assert.equal(refresh.panel.interrupted, true);
 });
+
+test('task session requires one exact live snapshot and a stable project', async () => {
+  const calls = [];
+  const sessions = {a:'session_ant_1', b:'session_ant_12'};
+  let root = '/repo', project = root, pending;
+  const live = ['a','b'];
+  const Panel = vm.runInNewContext(source + '\nPanel', {
+    View: class {}, agents: () => [...live.map(address => ({address,app:'jcode'})), {address:'c',app:'other'}],
+    snapshot: async address => ({context:{session:sessions[address]}}),
+    shared: () => ({b:project}), run: (action,{terminal}) => calls.push([action,terminal]),
+  });
+  const panel = new Panel();
+  panel.taskRoot = () => root;
+  const board = panel.board = {model:{root}};
+  const cx = {notify(){}, spawn(fn){pending = fn(cx);}};
+  function jump(session = 'session_ant_12') {
+    panel.taskAction(board,'session',{session},cx);
+    return pending;
+  }
+  await jump('session_ant');
+  assert.ok(board.model.sessionError);
+  await jump();
+  assert.equal(board.model.sessionError,null);
+  sessions.a = sessions.b;
+  await jump();
+  assert.ok(board.model.sessionError);
+  sessions.a = null;
+  project = '/elsewhere';
+  await jump();
+  project = root;
+  const changed = jump();
+  root = '/other';
+  await changed;
+  root = project;
+  const retired = jump();
+  live.pop();
+  await retired;
+  assert.ok(board.model.sessionError);
+  assert.deepEqual(calls,[['agent.focus','b']]);
+});

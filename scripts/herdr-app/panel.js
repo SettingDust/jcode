@@ -2,7 +2,7 @@ import { View, div } from 'gpui-kit';
 import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
 import { Beads, target } from './beads.js';
 import { BeadsView } from './beads-view.js';
-import { checking, props, run, theme, layout, readTextFile, home, spaces, panes, exec, shared } from 'herdr';
+import { agents, checking, props, run, theme, layout, readTextFile, home, spaces, panes, exec, shared } from 'herdr';
 import { current, readable, snapshot } from './data.js';
 
 import { context } from './context.js';
@@ -40,6 +40,29 @@ export default class Panel extends View {
       this.history = true;
       this.refresh(cx);
       cx.notify();
+      return;
+    }
+    if (action === 'session' && board.model.root) {
+      const {session} = args || {};
+      const request = this.sessionRequest = {};
+      const root = board.model.root;
+      const active = () => agents().filter(a => a.app === 'jcode' && /^[\w-]+$/.test(a.address));
+      board.model.sessionError = null;
+      cx.notify();
+      cx.spawn(async ctx => {
+        const matches = typeof session === 'string' && session.trim() ?
+          (await Promise.all(active().map(async ({address}) =>
+            (await snapshot(address))?.context?.session === session ? address : null))).filter(Boolean) : [];
+        if (request !== this.sessionRequest || board !== this.board || this.history ||
+            root !== board.model.root || root !== this.taskRoot()) return;
+        const [terminal] = matches;
+        const project = shared('jcode.projectPaths')?.[terminal];
+        if (matches.length === 1 && active().some(a => a.address === terminal) && (!project || project === root)) {
+          return run('agent.focus', {terminal});
+        }
+        board.model.sessionError = '无法在当前项目中定位唯一的活动会话。';
+        ctx.notify();
+      });
       return;
     }
     if (board.model.loading || !board.model.root) return;

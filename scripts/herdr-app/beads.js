@@ -40,9 +40,15 @@ export class Beads {
     throw Error(waiting);
   }
   async command(root,args) {
-    const result = await this.exec('bd', ['-C', root, ...args, '--json'], {timeout:30000});
+    const result = await this.exec('bd', ['-C', root, '--json', ...args], {timeout:30000});
     if (result.code !== 0) throw Error((result.stderr || result.stdout || 'bd 执行失败').trim().slice(0,280));
     return result.stdout;
+  }
+  async detail(root,id) {
+    const data = JSON.parse(await this.command(root,['show',id,'--include-comments']));
+    const item = Array.isArray(data) ? data[0] : data;
+    if (item?.id !== id) throw Error('未找到任务');
+    return item;
   }
   async run(action, args = {}) {
     const m = this.model;
@@ -56,7 +62,7 @@ export class Beads {
     let written = false;
     try {
       const id = args.id;
-      if (['show','start','close'].includes(action) &&
+      if (['show','start','close','reopen','comment'].includes(action) &&
           (!id || id.startsWith('-') || !m.items.some(i => i.id === id))) throw Error('请刷新任务列表');
       if (action !== 'refresh' && m.missing) throw Error('请先刷新项目');
       const root = await this.project();
@@ -64,30 +70,34 @@ export class Beads {
       if (action !== 'refresh' && root !== m.project) throw Error('项目已切换，请刷新任务列表。');
       if (action === 'show') {
         m.detail = null;
-        const data = JSON.parse(await this.command(root,['show',id,'--include-comments']));
-        const item = Array.isArray(data) ? data[0] : data;
-        if (item?.id !== id) throw Error('未找到任务');
-        m.detail = item;
+        m.detail = await this.detail(root,id);
         return;
       }
       if (action !== 'refresh') {
         if (action === 'create' && args.title?.trim())
           await this.command(root,['create','--type=task','--title='+args.title.trim()]);
         else if (action === 'start') await this.command(root,['update',id,'--claim']);
-        else if (action === 'close' && args.reason?.trim())
-          await this.command(root,['close',id,'--reason='+args.reason.trim()]);
-        else throw Error('请填写任务标题或完成结果');
+        else if (action === 'close') {
+          const reason = args.reason?.trim();
+          await this.command(root,reason ? ['close',id,'--reason='+reason] : ['close',id]);
+        } else if (action === 'reopen') await this.command(root,['reopen',id]);
+        else if (action === 'comment') {
+          const text = args.text?.trim();
+          if (!text) throw Error('请填写评论');
+          await this.command(root,['comments','add',id,'--',text]);
+        } else throw Error('请填写任务标题');
         written = true;
         m.detail = null;
       }
-      const list = JSON.parse(await this.command(root,['list','--all']));
+      const list = JSON.parse(await this.command(root,['list','--all','--limit=0','--long']));
       if (request !== this.reading) return;
       if (!Array.isArray(list)) throw Error('无法解析 bd 列表');
       if (m.project !== root) m.detail = null;
       m.project = root;
       m.items = list;
       m.missing = false;
-      if (m.detail && !list.some(i => i.id === m.detail.id && i.updated_at === m.detail.updated_at)) m.detail = null;
+      if (written && action !== 'create') m.detail = await this.detail(root,id);
+      else if (m.detail && !list.some(i => i.id === m.detail.id && i.updated_at === m.detail.updated_at)) m.detail = null;
     } catch (err) {
       if (request !== this.reading) return;
       const message = String(err.message || err);

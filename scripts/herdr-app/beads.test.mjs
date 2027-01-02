@@ -33,7 +33,7 @@ test('late background reads cannot replace a successful write',async()=>{
   await new Promise(resolve=>setImmediate(resolve));
   await board.run('create',{title:'--example & 测试'});
   release(ok([]));await read;
-  assert.deepEqual(commands[1],['-C','/repo','create','--type=task','--title=--example & 测试','--json']);
+  assert.deepEqual(commands[1],['-C','/repo','--json','create','--type=task','--title=--example & 测试']);
   assert.equal(board.model.items[0].id,'p-1');
 });
 
@@ -76,10 +76,35 @@ test('resolve main worktree on refresh and refuse outer database after nested in
   await board.run('refresh');
   const main=git(['-C','main','rev-parse','--show-toplevel']).stdout.trim();
   assert.equal(board.model.project,main);assert.equal(board.model.root,sub);
-  assert.deepEqual(calls,[['bd','-C',main,'list','--all','--json']]);
+  assert.deepEqual(calls,[['bd','-C',main,'--json','list','--all','--limit=0','--long']]);
   assert.equal(git(['init',sub]).code,0);
   await board.run('start',{id:'main-1'});
   assert.equal(board.model.waiting,true);assert.equal(calls.length,1);
+});
+
+test('validate mutations and read back comments',async()=>{
+  const calls=[], id='p-1', text='--author=literal';
+  const board=new Beads('/repo',(file,args)=>{
+    if(file==='git') return repo;
+    calls.push(args.slice(3));
+    return ok([{id,comments:[{text}]}]);
+  });
+  await board.run('refresh');
+  for(const action of ['reopen','comment']) await board.run(action,{id:'missing',text});
+  await board.run('comment',{id,text:'  '});
+  assert.match(board.model.error,/请填写评论/);
+  assert.equal(calls.length,1);
+  for(const [action,args,expected] of [
+    ['close',{reason:''},['close',id]],
+    ['close',{reason:' done '},['close',id,'--reason=done']],
+    ['reopen',{},['reopen',id]],
+    ['comment',{text},['comments','add',id,'--',text]],
+  ]) {
+    await board.run(action,{id,...args});
+    assert.deepEqual(calls.at(-3),expected);
+    assert.deepEqual(calls.at(-1),['show',id,'--include-comments']);
+    assert.equal(board.model.detail.comments[0].text,text);
+  }
 });
 
 test('hide CLI errors and reject network paths',async()=>{
