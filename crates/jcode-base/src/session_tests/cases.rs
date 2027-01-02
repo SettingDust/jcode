@@ -95,7 +95,7 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     let hint = 240;
     written.compaction = Some(
         StoredCompactionState {
-            hierarchy: None,
+            hierarchy: Some(r#"{"nodes":["快照"]}"#.into()),
             summary_text: "earlier turns".into(),
             openai_encrypted_content: None,
             covers_up_to_turn: hint,
@@ -115,17 +115,21 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     // that the compatibility loader gets the same answer.
     let (metadata, messages) = snapshot_reader::load::<Session>(&path, bytes).unwrap();
     assert_eq!(metadata.title.as_deref(), Some("before"));
+    assert_eq!(metadata.compaction, written.compaction);
     assert!(metadata.messages.is_empty());
     assert_eq!(messages.len(), 256);
     drop(messages);
 
     written.title = Some("after".into());
     written.set_canary("self-dev");
+    std::sync::Arc::make_mut(written.compaction.as_mut().unwrap()).hierarchy =
+        Some(r#"{"nodes":["更新","escaped \"quote\""]}"#.into());
     written.add_message(Role::Assistant, vec![text_block("journal tail")]);
     written.save()?;
     assert!(session_journal_path(id)?.is_file());
     let stub = Session::load_startup_stub(id)?;
     assert!(stub.is_canary && stub.messages.is_empty());
+    assert_eq!(stub.compaction, written.compaction);
     for load in [
         Session::load,
         Session::load_for_relay_handoff,
@@ -133,6 +137,7 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     ] {
         let got = load(id)?;
         assert_eq!(got.title, written.title);
+        assert_eq!(got.compaction, written.compaction);
         assert_eq!(got.messages.len(), written.messages.len());
         for (a, b) in got.messages.iter().zip(&written.messages) {
             assert_eq!(a.id, b.id);
@@ -146,6 +151,11 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
         if clear_compaction {
             written.compaction = None;
             written.save()?;
+            assert!(session_journal_path(id)?.is_file());
+            assert!(Session::load_startup_stub(id)?.compaction.is_none());
+            assert!(Session::load_for_remote_startup(id)?.compaction.is_none());
+            assert!(Session::load_for_relay_handoff(id)?.compaction.is_none());
+            assert!(Session::load(id)?.compaction.is_none());
         }
         let preview = RemoteStartupPreview::load(id, hint)?;
         let rows = preview.render().0;
@@ -2890,8 +2900,15 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
         tool_duration_ms: None,
         token_usage: None,
     };
+    let layered = |tag: &str| {
+        let mut state = big_compaction("fixed");
+        let inner = std::sync::Arc::make_mut(&mut state);
+        inner.summary_text = "earlier turns".into();
+        inner.hierarchy = Some(format!(r#"{{"nodes":["层级{tag}"]}}"#).into());
+        state
+    };
     session.append_stored_message(msg(0));
-    session.compaction = Some(big_compaction("A"));
+    session.compaction = Some(layered("A"));
     session.save()?; // first save: snapshot carries compaction
 
     let snapshot_path = storage_paths::session_path(session_id)?;
@@ -2910,21 +2927,29 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
 
     let full = Session::load(session_id)?;
     assert_eq!(full.messages.len(), 6);
-    assert_eq!(full.compaction, Some(big_compaction("A")));
+    assert_eq!(full.compaction, Some(layered("A")));
     let stub = Session::load_startup_stub(session_id)?;
-    assert_eq!(stub.compaction, Some(big_compaction("A")));
+    assert_eq!(stub.compaction, Some(layered("A")));
     let remote = Session::load_for_remote_startup(session_id)?;
-    assert_eq!(remote.compaction, Some(big_compaction("A")));
+    assert_eq!(remote.compaction, Some(layered("A")));
 
-    // A changed compaction is written and wins on reload.
-    session.compaction = Some(big_compaction("B"));
+    // Only the hierarchy changes. Elision must still detect the update.
+    session.compaction = Some(layered("B"));
     session.append_stored_message(msg(6));
     session.save()?;
     session.append_stored_message(msg(7));
     session.save()?;
     let reloaded = Session::load(session_id)?;
-    assert_eq!(reloaded.compaction, Some(big_compaction("B")));
+    assert_eq!(reloaded.compaction, Some(layered("B")));
     assert_eq!(reloaded.messages.len(), 8);
+    assert_eq!(
+        Session::load_startup_stub(session_id)?.compaction,
+        session.compaction
+    );
+    assert_eq!(
+        Session::load_for_remote_startup(session_id)?.compaction,
+        session.compaction
+    );
 
     // Clearing compaction is persisted too (not mistaken for "unchanged").
     let mut cleared = reloaded;
@@ -2932,6 +2957,12 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
     cleared.append_stored_message(msg(8));
     cleared.save()?;
     assert_eq!(Session::load(session_id)?.compaction, None);
+    assert!(Session::load_startup_stub(session_id)?.compaction.is_none());
+    assert!(
+        Session::load_for_remote_startup(session_id)?
+            .compaction
+            .is_none()
+    );
     Ok(())
 }
 

@@ -509,9 +509,19 @@ async fn startup_recovery_never_duplicates_a_worker_of_another_live_server() -> 
             persisted_headless_member(&orphan.id, swarm_id, "running", "owner died"),
         ],
     );
-    let mut other_server = std::process::Command::new("sleep").arg("60").spawn()?;
-    let mut dead = std::process::Command::new("true").spawn()?;
-    dead.wait()?;
+    // Hold an actual child open without depending on Unix shell utilities.
+    let child = || {
+        let mut cmd = std::process::Command::new(std::env::current_exe()?);
+        cmd.args(["--ignored", "recovery_owner_pipe_fixture"])
+            .env("JCODE_RECOVERY_PIPE_CHILD", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+    };
+    let mut other_server = child()?;
+    let mut dead = child()?;
+    drop(dead.stdin.take());
+    assert!(dead.wait()?.success());
     crate::storage::register_active_pid(&theirs.id, other_server.id());
     crate::storage::register_active_pid(&orphan.id, dead.id());
 
@@ -520,11 +530,20 @@ async fn startup_recovery_never_duplicates_a_worker_of_another_live_server() -> 
 
     let restored = server.sessions.read().await.contains_key(&theirs.id);
     let recovered = server.sessions.read().await.contains_key(&orphan.id);
-    other_server.kill()?;
-    other_server.wait()?;
+    assert!(other_server.try_wait()?.is_none());
+    drop(other_server.stdin.take());
+    assert!(other_server.wait()?.success());
     assert!(!restored, "the session would run in two servers at once");
     assert!(recovered, "a dead owner must not block recovery");
     Ok(())
+}
+
+#[test]
+#[ignore = "subprocess held live by the recovery test"]
+fn recovery_owner_pipe_fixture() {
+    if jcode_env::var_os("JCODE_RECOVERY_PIPE_CHILD").is_some() {
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
 }
 
 #[tokio::test]

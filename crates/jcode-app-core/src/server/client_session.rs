@@ -370,6 +370,16 @@ async fn ensure_client_swarm_member(
     // the temporary pre-resume session name can otherwise leak onto the real
     // resumed session and corrupt swarm metadata.
     let member_name = fallback_name.or_else(|| friendly_name.clone());
+    // Verify restored Herdr ownership outside the members lock.
+    let restored_owner = if swarm_members.read().await.contains_key(client_session_id) {
+        None
+    } else {
+        let id = client_session_id.to_owned();
+        tokio::task::spawn_blocking(move || crate::terminal_launch::worker_viewer(&id).map(|v| v.0))
+            .await
+            .ok()
+            .flatten()
+    };
     let mut inserted = false;
     {
         let mut members = swarm_members.write().await;
@@ -401,7 +411,7 @@ async fn ensure_client_swarm_member(
                     detail: None,
                     task_label: None,
                     friendly_name: member_name.clone(),
-                    report_back_to_session_id: None,
+                    report_back_to_session_id: restored_owner,
                     latest_completion_report: None,
                     role: "agent".to_string(),
                     joined_at: now,

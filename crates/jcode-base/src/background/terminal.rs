@@ -185,6 +185,13 @@ impl Shell {
         lock(&root()?.join(format!("{}.opening", self.token)))
             .context("Terminal viewer open already in progress")
     }
+    pub fn keep_viewer(&self) -> Result<()> {
+        crate::storage::write_text_secret(&root()?.join(format!("{}.keep", self.task)), "keep")?;
+        Ok(())
+    }
+    pub fn viewer_requested(&self) -> Result<bool> {
+        Ok(root()?.join(format!("{}.keep", self.task)).try_exists()?)
+    }
     fn writer(&self) -> Result<std::fs::File> {
         lock(&root()?.join(format!("{}.lock", self.token)))
             .context("Terminal in use or under manual control")
