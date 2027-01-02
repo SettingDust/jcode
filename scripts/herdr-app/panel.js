@@ -83,7 +83,7 @@ export default class Panel extends View {
       if (visible && !this.history) {
         const root = this.taskRoot();
         if (this.board?.model.root !== root) {
-          this.board = new Beads(root, exec);
+          this.board = new Beads(root, exec, key => readTextFile(home()+'/.jcode/beads-live/'+key+'.json'));
           this.tasks = new BeadsView();
           cx.notify();
         }

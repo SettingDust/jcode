@@ -115,3 +115,71 @@ test('hide CLI errors and reject network paths',async()=>{
     assert.doesNotMatch(board.model.error,/database|offline|bd init/);
   }
 });
+
+const row={id:'live-1',title:'snapshot',status:'open'};
+const liveData=(fields={})=>JSON.stringify({version:1,root:'/repo',generated_ms:Date.now(),items:[row],...fields});
+
+test('snapshot uses verified Windows root and UTF-8 bytes, caching only background reads',async()=>{
+  const root='e:/项目/😀', keys=[], calls=[];
+  const key=Buffer.from(root).reduce((h,b)=>Math.imul(h^b,16777619)>>>0,2166136261).toString(16).padStart(8,'0');
+  const board=new Beads('E:/项目/😀/sub',file=>{
+    calls.push(file);return {code:0,stdout:'E:\\项目\\😀\\\nE:/common.git\n'};
+  },k=>{keys.push(k);return liveData({root});});
+  const start=Date.now();
+  await board.run('refresh');
+  assert.deepEqual(board.model.items,[row]);
+  assert.ok(board.next>=start+3000 && board.next<=Date.now()+3000);
+  await board.run('refresh',{background:true});
+  assert.notEqual(keys[0],key);assert.deepEqual(keys.slice(1),[key,key]);assert.deepEqual(calls,['git','git']);
+  board.verifiedUntil=0;
+  await board.run('refresh',{background:true});
+  await board.run('refresh');
+  assert.deepEqual(calls,Array(6).fill('git'));
+});
+
+test('invalid, foreign, unreadable and stale snapshots fall back to verified CLI',async()=>{
+  for(const value of [null,'{',...[{version:2},{root:'/Repo'},{generated_ms:Date.now()-15001},
+    {generated_ms:Date.now()+60000},{generated_ms:'123'},{items:{}},{items:[null]},{items:[row,row]}].map(liveData)]){
+    const calls=[];
+    const board=new Beads('/repo',file=>{calls.push(file);return file==='git'?repo:ok([{id:'cli'}]);},()=>{
+      if(value===null) throw Error('missing');return value;
+    });
+    await board.run('refresh');
+    assert.deepEqual(calls,['git','git','bd']);assert.deepEqual(board.model.items,[{id:'cli'}]);
+  }
+});
+
+test('cached mapping never authorizes CLI fallback or writes after project disappears',async()=>{
+  for(const action of ['refresh','close']){
+    let valid=true, reads=0, cli=0;
+    const board=new Beads('/repo',file=>{
+      if(file==='bd') cli++;
+      return valid?repo:{code:1};
+    },()=>{reads++;return valid?liveData():'{}';});
+    await board.run('refresh');valid=false;
+    await board.run(action,{background:true,id:row.id});
+    assert.equal(cli,0);assert.equal(reads,action==='refresh'?2:1);assert.equal(board.model.missing,true);
+  }
+});
+
+test('comments use CLI and older snapshots cannot undo write readback across panel switches',async()=>{
+  const data=liveData({root:'/write'}), calls=[];
+  const create=()=>new Beads('/write',(file,args)=>{
+    calls.push(file==='git'?file:args[3]);
+    return file==='git'?{code:0,stdout:'/write\n/write/.git\n'}:ok([{...row,title:'updated',comments:[{text:'hello'}]}]);
+  },()=>data);
+  const board=create();await board.run('refresh');
+  await board.run('comment',{id:row.id,text:'hello'});
+  assert.deepEqual(calls,['git','git','comments','list','show']);
+  assert.equal(board.model.detail.comments[0].text,'hello');
+  const reopened=create();await reopened.run('refresh');
+  assert.equal(reopened.model.items[0].title,'updated');
+});
+
+test('exact project snapshot needs no subprocess even on first open',async()=>{
+  let calls=0;
+  const board=new Beads('E:/Projects/jcode/',()=>{calls++;},k=>{
+    assert.equal(k,'a069aa7d');return liveData({root:'e:/projects/jcode'});
+  });
+  await board.run('refresh');assert.equal(calls,0);assert.deepEqual(board.model.items,[row]);
+});

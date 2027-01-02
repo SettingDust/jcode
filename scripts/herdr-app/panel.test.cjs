@@ -172,3 +172,20 @@ test('task session requires one exact live snapshot and a stable project', async
   assert.ok(board.model.sessionError);
   assert.deepEqual(calls,[['agent.focus','b']]);
 });
+
+test('visible task panel reads the keyed snapshot under the user home',async()=>{
+  let pending, path;
+  const Panel=vm.runInNewContext(source+'\nPanel',{
+    View:class {}, BeadsView:class {}, exec(){}, current:()=>null,
+    layout:()=>({id:'panel',children:[{id:'panel-body',active:'timeline'}]}),
+    home:()=>'/home/user',readTextFile:async file=>{path=file;},
+    Beads:class {
+      constructor(root,exec,read){this.model={root,missing:true};this.next=0;this.read=read;}
+      run(){return this.read('1234abcd');}
+    }
+  });
+  const panel=new Panel();panel.kind='Timeline';panel.taskRoot=()=>'/repo';
+  const cx={notify(){},spawn(fn){pending=fn(cx);}};
+  panel.refresh(cx);await pending;
+  assert.equal(path,'/home/user/.jcode/beads-live/1234abcd.json');
+});
