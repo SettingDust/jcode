@@ -7,6 +7,8 @@ import {taskMeta} from './beads-meta.js';
 const source=readFileSync(new URL('./beads-view.js',import.meta.url),'utf8');
 function element() {
   return new Proxy({children:[],state:null,key:null,click:null,
+    h(value){this.height=value;return this;},
+    w(value){this.width=value;return this;},
     child(node){this.children.push(node);return this;},
     id(key){this.key=key;return this;},
     when(on,fn){if(on) fn(this);return this;},
@@ -88,9 +90,25 @@ test('expanded parent contains one completed fold and drill-down returns to the 
   const {model,click,get,nodes}=setup();
   model.items=[{id:'p',title:'Parent',status:'in_progress'},...model.items.map(i=>({...i,parent:'p'}))];
   assert.ok(get('item-p'));assert.ok(!get('item-a'));click('expand-p');
+  assert.equal(get('item-p').height,61);
+  assert.equal(get('completed-p').height,27);
+  assert.equal(get('child-p-a').height,27);
   assert.ok(nodes().includes('1 / 3'));assert.ok(get('child-p-a'));assert.ok(!get('child-p-c'));
   click('completed-p');click('child-p-c');assert.ok(nodes().includes('工作成果'));
   click('back');assert.ok(get('child-p-c'));click('expand-p');assert.ok(!get('child-p-a'));
+});
+test('list sizes follow real metadata and group folding keeps counts',()=>{
+  const {model,get,click,nodes}=setup();
+  model.items[1].assignee='Team';
+  assert.equal(get('active').width,68);
+  assert.equal(get('done').height,48);
+  assert.equal(get('item-a').height,38);
+  assert.equal(get('item-b').height,54);
+  assert.ok(nodes().includes('Team'));
+  click('group-进行中');assert.ok(!get('item-b'));
+  assert.ok(nodes().includes('2'));
+  click('group-进行中');assert.ok(get('item-b'));
+  click('done');assert.equal(get('item-c').height,54);
 });
 test('manual completion accepts an empty note, supports cancel and reopen',()=>{
   const {click,get,model,actions}=setup();click('item-b');click('close');click('cancel');
@@ -109,4 +127,12 @@ test('delivery facts, comments and session selection use the selected task',()=>
   click('session');assert.deepEqual(actions.at(-1),['session',{session}]);click('discuss');
   type('添加交接','备注');click('send');assert.deepEqual(actions.at(-1),['comment',{id:'c',text:'备注'}]);
   assert.equal(input('添加交接').value(),'备注');model.detail={id:'c',comments:[{text:'备注'}]};assert.equal(input('添加交接').value(),'');
+});
+
+test('history keeps a separate expansion control beside the date',()=>{
+  const {model,click,get,actions}=setup();
+  model.items.push({id:'d',status:'closed',parent:'c',title:'Child'});
+  click('done');click('expand-c');click('completed-c');
+  assert.ok(get('child-c-d'));assert.equal(actions.length,0);
+  click('expand-c');click('item-c');assert.deepEqual(actions.at(-1),['show',{id:'c'}]);
 });

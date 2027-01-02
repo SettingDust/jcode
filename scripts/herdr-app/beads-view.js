@@ -99,10 +99,10 @@ export class BeadsView {
     };
     const change=fn=>ctx=>{fn();ctx.notify();};
     const btn=(...args)=>control(t,...args);
-    const root=v_flex().size_full().min_h(0).rounded(6).bg(t.background).px(9);
-    const bar=row().h(49).gap(3);
+    const root=v_flex().size_full().min_h(0).rounded(6).bg(t.background).px(item?9:8);
+    const bar=row().h(item?49:50).gap(item?3:9);
     if(item) bar.child(btn('back','chevron-left','',ctx=>open(this.stack.pop(),ctx),{tip:'返回'}));
-    else bar.child(div().px(6).child(icon('list-checks',t.accent,18)));
+    else bar.child(div().pl(8).child(icon('list-checks',t.accent,18)));
     bar.child(label(item?'任务详情':'任务',t.foreground,16).font_semibold().flex_1().truncate()
       .tooltip(model.project || model.root || '任务'));
     if(!item && !missing) {
@@ -117,7 +117,7 @@ export class BeadsView {
     }
     if(!missing) bar.child(btn('more','ellipsis','',change(()=>this.more=!this.more),{tip:'更多操作',active:this.more}));
     bar.child(btn('exit','x','',ctx=>act('closePanel',{},ctx),{tip:'关闭面板'}));
-    root.child(bar).child(divider(t));
+    root.child(bar).child(divider(t).mx(item?0:8));
     if(this.more || missing || error) root.child(row().py(4)
       .child(btn('refresh','refresh-cw','刷新',ctx=>{this.more=false;act(item?'show':'refresh',item?{id:item.id}:{},ctx);},{disabled:loading}))
       .when(!!item,e=>e.child(btn('discussion','messages-square','交接备注',change(()=>this.discuss=!this.discuss)))));
@@ -128,7 +128,7 @@ export class BeadsView {
     if(item) return this.details(root,item,env);
     if(!missing) this.list(root,env);
     else root.child(div().flex_1().p(7).when(!!model.waiting,e=>e.child(label('Jcode 收到第一条实质性目标后会自动启用任务管理。仍可查看会话记录。',t.muted))));
-    return root.child(divider(t)).child(interactive(row().h(45).px(7),t,'history',ctx=>act('history',{},ctx))
+    return root.child(divider(t).mx(8)).child(interactive(row().h(49).px(9).gap(11),t,'history',ctx=>act('history',{},ctx))
       .child(icon('history',t.dim)).child(label('会话记录',t.muted,13).flex_1()).child(icon('chevron-right',t.dim,14)));
   }
   list(root,env) {
@@ -139,14 +139,14 @@ export class BeadsView {
     const tab=(isDone,name,groups)=>{
       const on=this.done===isDone;
       const count=groups.reduce((total,[,items])=>total+items.length,0);
-      return interactive(row().h(42).px(7),t,isDone?'done':'active',change(()=>{
+      return interactive(row().h(48).gap(11).w(68),t,isDone?'done':'active',change(()=>{
         this.done=isDone;this.scroll.scroll_to_item(0);
       })).border_b(2).border_color(on?t.accent:t.background)
         .child(label(name,on?t.accent:t.muted,13).font_semibold()).child(label(count,on?t.accent:t.dim));
     };
-    root.child(row().child(tab(false,'工作中',active)).child(tab(true,'已完成',done)).child(div().flex_1())
+    root.child(row().pl(8).gap(0).child(tab(false,'工作中',active)).child(div().w(31).flex_none()).child(tab(true,'已完成',done)).child(div().flex_1())
       .child(btn('filter','list-filter','',change(()=>{this.priorityOnly=!this.priorityOnly;this.scroll.scroll_to_item(0);}),
-        {tip:this.priorityOnly?'显示全部优先级':'只看高优先级 P0 / P1',active:this.priorityOnly}))).child(divider(t));
+        {tip:this.priorityOnly?'显示全部优先级':'只看高优先级 P0 / P1',active:this.priorityOnly}))).child(divider(t).mx(8));
     if(this.priorityOnly) root.child(row().child(btn('reset-filter','x','仅 P0 / P1',change(()=>this.priorityOnly=false),{active:true})));
     if(this.searching) root.child(row().mt(7).rounded(5).bg(t.raised).p(3).child(field(t,this.search)));
     if(this.creating && !this.done) {
@@ -162,12 +162,14 @@ export class BeadsView {
     const list=v_flex().id('beads-list').flex_1().min_h(0).overflow_y_scrollbar().mode('hover').track_scroll(this.scroll);
     const groups=this.done?done:active;
     if(!groups.length && !loading && !model.error) list.child(label(q||this.priorityOnly?'没有匹配的任务':this.done?'暂无已完成任务':'暂无工作中的任务',t.muted).p(12));
+    let groupGap=8;
     for(const [name,items] of groups) {
       const key=q || this.priorityOnly?'filter-'+name:name;
       const folded=this.folds.has(key);
       const color=name==='需要处理'||name==='受阻'?t.blocked:name==='进行中'?t.working:t.dim;
-      list.child(interactive(row().h(38).px(5).mt(5),t,'group-'+name,change(()=>toggle(this.folds,key)))
+      list.child(interactive(row().h(38).px(6).gap(8).mt(groupGap),t,'group-'+name,change(()=>toggle(this.folds,key)))
         .child(icon(folded?'chevron-right':'chevron-down',t.dim,13)).child(label(name,color).font_semibold()).child(label(items.length,t.dim)));
+      groupGap=folded?8:14;
       if(!folded) for(const item of items) list.child(this.entry(item,env));
     }
     root.child(list);
@@ -176,30 +178,55 @@ export class BeadsView {
     const {t,open,change}=env, meta=this.meta.get(item.id), id=item.id;
     const kids=this.tree.children.get(id)||[], done=kids.filter(closed), expanded=kids.length && this.expanded.has(id);
     const group=this.tree.groups.get(id), needs=group==='需要处理';
-    const card=v_flex().flex_none().rounded(6).mb(3);
-    if(expanded) card.bg(t.raised);
-    const top=row().gap(0);
-    if(kids.length) top.child(interactive(row().w(23).h(36).justify_center(),t,'expand-'+id,change(()=>toggle(this.expanded,id)))
-      .child(icon(expanded?'chevron-down':'chevron-right',t.dim,13)).tooltip(expanded?'收起子任务':'展开子任务'));
-    else top.child(div().w(this.done?5:23).flex_none());
-    const main=interactive(row().min_w(0).flex_1().px(4).py(8).gap(9),t,'item-'+id,ctx=>{this.stack=[];open(id,ctx);});
-    const content=v_flex().flex_1().min_w(0).gap(3);
-    const first=row().child(clip(item.title,t.foreground,14).when(!!expanded,e=>e.font_semibold()));
-    if(kids.length) first.child(label(`${done.length} / ${kids.length}`,t.muted).flex_none());
-    if(this.done) first.child(label(when(item).text,t.dim,11).flex_none());
-    else if(item.priority!=null && item.priority<=1) first.child(icon('flag',item.priority===0?t.blocked:t.working,13));
-    content.child(first);
     const person=owner(item,meta);
     const progress=!expanded && kids.find(i=>i.status==='in_progress')?.title;
-    const sub=this.done?meta.summary:needs&&!meta.needsUser?'子任务等待确认':
-      [person,meta.blockedReason||progress].filter(Boolean).join('   ·   ');
-    if(sub && sub!==item.title) content.child(clip(sub,needs?t.blocked:t.dim,12));
-    main.child(statusIcon(t,needs?{status:'blocked'}:item)).child(content);
-    card.child(top.child(main));
+    const note=this.done?meta.summary:needs&&!meta.needsUser?'子任务等待确认':meta.blockedReason||progress;
+    const byline=!this.done && (!needs || !note) && person;
+    const subtitle=note && note!==item.title?note:'';
+    const twoLines=byline || subtitle;
+    const height=expanded?61:twoLines?54:38;
+    const card=v_flex().flex_none().rounded(6).mb(expanded?11:twoLines?(this.done?5:4):0);
+    if(expanded) card.bg(t.raised);
+    else card.id('beads-card-'+id).hover(e=>e.bg(t.raised));
+    const top=row().gap(0).items_start();
+    const inset=expanded?11:twoLines?7:8;
+    if(kids.length && !this.done) top.child(interactive(row().w(25).h(22+2*inset).justify_center(),t,'expand-'+id,change(()=>toggle(this.expanded,id)))
+      .child(icon(expanded?'chevron-down':'chevron-right',t.dim,13)).tooltip(expanded?'收起子任务':'展开子任务'));
+    else top.child(div().w(this.done?9:25).flex_none());
+    const main=v_flex().id('beads-item-'+id).cursor_pointer().min_w(0).flex_1().h(height).pt(inset).pr(this.done?0:16)
+      .on_click((_,ctx)=>{this.stack=[];open(id,ctx);});
+    const status=needs||item.status==='blocked'
+      ?row().size(16).justify_center().rounded(4).bg(t.blocked).child(label('!',t.background,12).font_semibold())
+      :this.done?icon('circle-check',t.done,15):statusIcon(t,item);
+    const offset=this.done?28:26;
+    const first=row().h(22).gap(0).child(row().w(17).justify_center().child(status))
+      .child(div().w(offset-17).flex_none()).child(clip(item.title,t.foreground,14).when(!!expanded||needs,e=>e.font_semibold()));
+    if(kids.length && !this.done) first.child(label(`${done.length} / ${kids.length}`,t.muted).pl(6).flex_none());
+    if(this.done) first.child(div().w(6));
+    else if(item.priority!=null && item.priority<=1) first.child(icon('flag',item.priority===0?t.blocked:t.working,13));
+    else if(needs) first.child(icon('chevron-right',t.dim,14));
+    main.child(first);
+    if(twoLines) {
+      const second=row().h(19).pl(offset);
+      if(byline) second.child(clip(person,t.muted,12).when(!!subtitle,e=>e.max_w(100)));
+      if(byline && subtitle) second.child(label('·',t.dim));
+      if(subtitle) second.child(clip(subtitle,needs?t.blocked:t.dim,12));
+      if(needs && item.updated_at) second.child(label(when(item).text,t.dim,11).flex_none());
+      main.child(second);
+    }
+    top.child(main);
+    if(this.done) {
+      const side=row().h(22+2*inset).pr(16);
+      if(kids.length) side.child(interactive(row().h(26).gap(2).px(4),t,'expand-'+id,change(()=>toggle(this.expanded,id)))
+        .child(label(done.length+'/'+kids.length,t.muted,11))
+        .child(icon(expanded?'chevron-down':'chevron-right',t.dim,12)).tooltip(expanded?'收起子任务':'展开子任务'));
+      top.child(side.child(label(when(item).text,t.dim,11).pl(6).flex_none()));
+    }
+    card.child(top);
     if(expanded) {
-      const box=v_flex().flex_none().px(12).pb(8).child(divider(t));
+      const box=v_flex().flex_none().px(16).pb(8).child(divider(t).mb(5));
       const show=this.completed.has(id);
-      if(done.length) box.child(interactive(row().h(30).px(12),t,'completed-'+id,change(()=>toggle(this.completed,id)))
+      if(done.length) box.child(interactive(row().h(27).px(12).gap(10),t,'completed-'+id,change(()=>toggle(this.completed,id)))
         .child(icon(show?'chevron-down':'chevron-right',t.dim,13)).child(label(`已完成 ${done.length} 项`,t.dim)));
       if(show) for(const child of done) box.child(this.childRow(child,env,30,id));
       for(const child of kids) if(!closed(child)) box.child(this.childRow(child,env,12,id));
@@ -209,7 +236,7 @@ export class BeadsView {
   }
   childRow(child,env,padding,parentId) {
     const {t,open}=env;
-    const el=interactive(row().h(28).pl(padding).pr(5).gap(10),t,'child-'+parentId+'-'+child.id,ctx=>{
+    const el=interactive(row().h(this.selected?28:27).pl(padding).pr(5).gap(10),t,'child-'+parentId+'-'+child.id,ctx=>{
       if(this.selected) this.stack.push(this.selected);
       open(child.id,ctx);
     });
