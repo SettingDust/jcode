@@ -51,7 +51,10 @@ function element() {
   return el;
 }
 const div = element, h_flex = div, v_flex = div, svg = div, Button = {new: div}, PathBuilder = {fill: div};
-const ScrollHandle = {new: div}, props = () => ({graphiteTools:rail}), theme = div, shared = () => null;
+const projects = {t1:'/parent', t2:'D:\\Worker'};
+const ScrollHandle = {new: div}, props = () => ({graphiteTools:rail}), theme = div;
+const git = {path:'/different',branch:'agent-git'};
+const shared = key => key === 'jcode.projectPaths' ? projects : key === 'jcode.projectBranch' ? git : null;
 const spaces = () => [{active:true, tabs:[{active:true,id:1,named:true,name:'Title'}]}];
 const panes = () => [{tab:1,pane:'a',cwd:'/other'}, {tab:1,pane:'b',focused:true,program:{name:'Jcode'},status:state,cwd:'/project',branch:'feature'}], current = () => true;
 const layout = () => ({}), settings = () => ({zoom:1}), window = () => ({buttons:true});
@@ -67,6 +70,7 @@ for (const [px, hidden, wide] of [[299,false,false],[300,false,true],[344,true,f
   const ids = view.render({}).values;
   for (const id of ['graphite-header','Title','/project','feature','graphite-status-working','graphite-split','graphite-zoom','graphite-more'])
     assert.equal(ids.includes(id), wide, id);
+  assert.ok(!ids.includes('工具面板'));
   for (const id of ['graphite-prev','graphite-next']) assert.ok(!ids.includes(id), id);
   for (const id of ['panel-tree','panel-files','jcode-workers','/other','graphite-sidebar']) assert.ok(!ids.includes(id),id);
   for (const id of ['tab-scroll','tab-new']) assert.equal(ids.includes(id), !wide, id);
@@ -82,6 +86,30 @@ for (state of ['working','idle','blocked','done',null]) {
   assert.equal(ids.includes('!'),state==='blocked');
   assert.ok(!ids.some(id=>['运行中','待确认','空闲','已完成'].includes(id)));
 }
+const parent = {app:'jcode',terminal:'t1',tab:1,focused:true};
+const worker = {app:'jcode',terminal:'t2',tab:1,cwd:'/shell',branch:'shell-git'};
+const space = {folder:'d:/worker/',branch:'space-git'};
+function checkPath(...expected) {
+  const values = graphiteTitle({}, {id:1,name:'Workers · Test'}, [parent,worker], space, div, 600).values;
+  assert.deepEqual(values.filter(v => typeof v === 'string' && (/^(?:\/|[a-z]:)/i.test(v) || v.endsWith('-git'))), expected);
+}
+checkPath('/parent');
+parent.focused=false;
+worker.focused=true;
+checkPath('D:/Worker','space-git');
+projects.t2='/new';
+checkPath('/new');
+git.path='/new';
+checkPath('/new','agent-git');
+delete projects.t2;
+checkPath('/shell','shell-git');
+projects.t2='/stale';
+delete worker.app;
+checkPath('/shell','shell-git');
+delete worker.cwd;
+checkPath('d:/worker/','space-git');
+delete space.folder;
+checkPath();
 rail=true;
 const icons = view.render({}).values;
 for(const id of tools) assert.ok(icons.includes('panel-'+id),id);

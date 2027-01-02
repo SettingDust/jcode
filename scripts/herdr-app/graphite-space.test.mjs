@@ -7,9 +7,12 @@ function fixture(machine){
   const ids=new Map(), labels=[], calls=[], events={};
   const cx={notify(){},stop_propagation(){}};
   function element(){
-    const handlers={};
+    const handlers={children:[]};
     const node=new Proxy({}, {get:(_,key)=>(a,b)=>{
       if(key==='id') ids.set(a,handlers);
+      if(key==='child' && typeof a==='object' && a) handlers.children.push(a.styles());
+      if(['h','p','px','py','pr','border','border_t','bg','hover'].includes(key)) handlers[key]=a;
+      if(key==='styles') return handlers;
       if(key==='when' && a) b(node);
       if(key==='child' && typeof a==='string') labels.push(a);
       if(key.startsWith('on_')) handlers[key]=b??a;
@@ -27,7 +30,7 @@ function fixture(machine){
     run:(...args)=>calls.push(args),openOverlay:o=>calls.push(o),closeOverlay:id=>calls.push(id),toggleSidebar:()=>calls.push('toggle')};
   const view=Function(...Object.keys(api),body+'\nreturn new Graphite()')(...Object.values(api));
   view.init({},cx);
-  const render=()=>{labels.length=0;ids.clear();view.spacePicker({});};
+  const render=()=>{labels.length=0;ids.clear();return view.spacePicker({raised:'raised',selected:'selected',hover:'hover'}).styles();};
   return {view,render,ids,labels,calls,events,input,cx};
 }
 test('project shows full root and sizes the popup to the sidebar',()=>{
@@ -41,6 +44,25 @@ test('project shows full root and sizes the popup to the sidebar',()=>{
     assert.deepEqual(calls[3].at,{x:6,y:60});
   }
   assert.match(source,/x:left,y:topHeight\+40/);
+});
+test('picker uses one frame and pads each interactive surface',()=>{
+  const {render,ids,events,cx}=fixture();
+  const root=render();
+  const [search,list,footer]=root.children;
+  assert.deepEqual([root.border,root.p,search.h,search.px,footer.h,footer.pr],[1,8,42,12,44,12]);
+  assert.deepEqual([search.border,search.bg,list.px,footer.border_t],[undefined,undefined,undefined,undefined]);
+  assert.notEqual(ids.get('space-a'),ids.get('space-b'));
+  for(const id of ['space-a','space-b','add-workspace']){
+    const row=ids.get(id);
+    assert.deepEqual([row.h,row.px,row.py],[36,12,8]);
+    assert.equal(typeof row.on_click,'function');
+    assert.equal(row.hover({bg:c=>c}),id==='add-workspace'?'hover':'selected');
+    assert.ok(row.children.every(child=>!child.hover));
+  }
+  assert.equal(ids.get('space-a').bg,'raised');
+  events.key({key:'down'},cx);render();
+  assert.equal(ids.get('space-b').bg,'raised');
+  assert.equal(ids.get('space-a').bg,undefined);
 });
 test('active first, arrow selection and submit',()=>{
   const {render,labels,events,cx,calls}=fixture();
@@ -94,4 +116,13 @@ test('compact rail shows the Agent avatar, retains device controls and expands',
   ids.get('graphite-expand').on_click();
   assert.equal(calls[0].props.menu,'machines');
   assert.deepEqual(calls.slice(1),[['app.settings'],'toggle']);
+});
+test('Space trigger pads both lines and the picker accepts Windows path separators',()=>{
+  const {view,ids,input,render}=fixture();
+  view.project({},344);
+  const trigger=ids.get('graphite-project');
+  assert.deepEqual([trigger.h,trigger.px,trigger.py],[52,12,7]);
+  assert.ok(trigger.children.every(child=>!child.hover));
+  input.set_value('ROOT\\pro');render();
+  assert.ok(ids.has('space-a'));assert.ok(!ids.has('space-b'));
 });

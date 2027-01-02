@@ -12,8 +12,7 @@ _HEADER = """    const graphiteHeader = () => {
         .child(graphiteTitle(t, shown[active], allPanes, space, button, width - toolsWidth))
         .when(toolsWidth > 0, el => el.child(h_flex().w(toolsWidth).flex_none().items_center().pl(8)
           .child(button('graphite-panel-toggle', svg('mods/workspace-chrome/panel-right.svg').size(16),
-            panel?.hidden ? '展开工具面板' : '收起工具面板', toggle))
-          .when(toolsWidth >= 100, box => box.child(div().text_color(t.muted).text_size(13).child('工具面板')))));
+            panel?.hidden ? '展开工具面板' : '收起工具面板', toggle))));
     };
 """
 

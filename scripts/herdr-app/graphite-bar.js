@@ -34,9 +34,15 @@ function graphiteTitle(t, tab, all, space, button, available) {
   const p = here.find(p => p.focused) ?? here.find(p => p.zoomed) ?? here[0];
   const owner = tab && workerTitle(tab, all);
   const title = p?.name || (owner ? owner+' · Workers' : tab ? label(tab, p) : space?.name) || '终端';
-  // A Space may point to a different directory than the current shell.
-  const cwd = p?.cwd?.replaceAll('\\', '/') || '';
-  const branch = p?.branch;
+  // A Worker owns its directory even when the title names its parent.
+  const project = p?.app === 'jcode' && p.terminal ? shared('jcode.projectPaths')?.[p.terminal] : null;
+  const path = value => typeof value === 'string' && value.trim() ? value.replaceAll('\\', '/') : '';
+  const shell = path(p?.cwd), folder = path(space?.folder);
+  const cwd = path(project) || shell || folder;
+  const key = dir => (/^[a-z]:\//i.test(dir) ? dir.toLowerCase() : dir).replace(/([^/])\/+$/, '$1');
+  const git = project && !space?.machine && shared('jcode.projectBranch');
+  const branch = cwd && ((key(cwd) === key(shell) && p?.branch) ||
+    (git?.path === project && git?.branch) || (key(cwd) === key(folder) && space?.branch));
   const state = p?.status;
   const status = {working:'运行中',blocked:'待确认',done:'已完成',idle:'空闲'}[state];
   const heading = h_flex().min_w(0).items_center().gap(7);
