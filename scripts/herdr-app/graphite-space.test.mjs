@@ -40,34 +40,38 @@ test('project shows full root and sizes the popup to the sidebar',()=>{
     assert.ok(labels.includes('/root/project'));
     for(const id of ['collapse','palette','space-new','project']) ids.get('graphite-'+id).on_click();
     assert.deepEqual(calls.slice(0,3),['toggle',['app.palette'],['space.new']]);
-    assert.equal(calls[3].width,width-12);
-    assert.deepEqual(calls[3].at,{x:6,y:60});
+    assert.equal(calls[3].width,width-16);
+    assert.deepEqual(calls[3].at,{x:0,y:0});
   }
   assert.match(source,/x:left,y:topHeight\+40/);
 });
 test('picker uses one frame and pads each interactive surface',()=>{
   const {render,ids,events,cx}=fixture();
   const root=render();
-  const [search,list,footer]=root.children;
-  assert.deepEqual([root.border,root.p,search.h,search.px,footer.h,footer.pr],[1,8,42,12,44,12]);
+  const [top,body]=root.children;
+  const [search,list,footer]=body.children;
+  assert.equal(top.h,59);
+  assert.equal(top.bg,undefined);
+  assert.ok(top.children.includes(ids.get('graphite-project')));
+  assert.deepEqual([root.border,body.px,search.h,search.px,footer.h,footer.pr],[1,8,42,12,44,12]);
   assert.deepEqual([search.border,search.bg,list.px,footer.border_t],[undefined,undefined,undefined,undefined]);
-  assert.notEqual(ids.get('space-a'),ids.get('space-b'));
-  for(const id of ['space-a','space-b','add-workspace']){
+  assert.ok(!ids.has('space-a'));
+  for(const id of ['space-b','add-workspace']){
     const row=ids.get(id);
     assert.deepEqual([row.h,row.px,row.py],[36,12,8]);
     assert.equal(typeof row.on_click,'function');
-    assert.equal(row.hover({bg:c=>c}),id==='add-workspace'?'hover':'selected');
+    assert.equal(row.hover({bg:c=>c}),'hover');
     assert.ok(row.children.every(child=>!child.hover));
   }
-  assert.equal(ids.get('space-a').bg,'raised');
+  assert.equal(ids.get('space-b').bg,undefined);
   events.key({key:'down'},cx);render();
-  assert.equal(ids.get('space-b').bg,'raised');
-  assert.equal(ids.get('space-a').bg,undefined);
+  assert.equal(ids.get('space-b').bg,'selected');
+  assert.ok(!ids.has('space-a'));
 });
-test('active first, arrow selection and submit',()=>{
+test('active space stays in the fixed header, arrows and submit select alternatives',()=>{
   const {render,labels,events,cx,calls}=fixture();
   render();
-  assert.ok(labels.includes('当前工作区') && labels.includes('最近使用'));
+  assert.ok(labels.filter(s=>s==='Alpha').length===1 && labels.includes('最近使用'));
   assert.ok(labels.indexOf('Alpha')<labels.indexOf('Beta'));
   events.key({key:'down'},cx);render();events.submit();
   assert.deepEqual(calls,[1,['space.select',{id:'b'}]]);
@@ -82,7 +86,7 @@ test('name and path search, empty state, clear and context menu',()=>{
   assert.ok(labels.includes('没有匹配的工作区'));
   assert.equal(calls.length,0);
   ids.get('reset-space').on_click();render();
-  ids.get('space-a').on_mouse_down();
+  ids.get('graphite-project').on_mouse_down();
   assert.deepEqual(calls[1].props,{menu:'space',space:'a'});
   ids.get('add-workspace').on_click();
   assert.deepEqual(calls.at(-1),['space.new']);
@@ -125,4 +129,11 @@ test('Space trigger pads both lines and the picker accepts Windows path separato
   assert.ok(trigger.children.every(child=>!child.hover));
   input.set_value('ROOT\\pro');render();
   assert.ok(ids.has('space-a'));assert.ok(!ids.has('space-b'));
+});
+
+test('expanded header can dismiss the popup or launch existing controls',()=>{
+  const {render,ids,calls}=fixture();
+  render();
+  for(const id of ['project','collapse','palette','space-new'])ids.get('graphite-'+id).on_click();
+  assert.deepEqual(calls,[1,1,'toggle',1,['app.palette'],1,['space.new']]);
 });

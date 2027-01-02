@@ -102,8 +102,9 @@ export default class Graphite extends SheetSide {
     if (this.popup === 'spaces') {
       this.spaceScroll=ScrollHandle.new();
       this.spaceIndex=0;
+      this.spaceKeyboard=false;
       this.lookup=InputState.new({placeholder:'搜索工作区名称或路径'});
-      this.lookup.on('change',(_,cx)=>{this.spaceIndex=0;this.spaceScroll.scroll_to_item(0);cx.notify();});
+      this.lookup.on('change',(_,cx)=>{this.spaceIndex=0;this.spaceKeyboard=false;this.spaceScroll.scroll_to_item(0);cx.notify();});
       this.lookup.on('submit',()=>{if (this.firstSpace) this.pickSpace(this.firstSpace);});
       this.lookup.focus();
     }
@@ -219,30 +220,39 @@ export default class Graphite extends SheetSide {
       cx.notify();
     });
   }
-  project(t,width) {
+  project(t,width,expanded=false) {
     const space=activeSpace();
     const name=space?.name || '工作区';
-    return h_flex().size_full().py(4).px(10).items_center().gap(6).bg(t.canvas)
+    const dismiss=()=>closeOverlay(props().overlay);
+    const action=fn=>()=>{if(expanded) dismiss();fn();};
+    const menu=()=>{
+      if(!space) return;
+      dismiss();
+      openOverlay({mod:'jcode-side',kind:'popup',width:216,height:260,props:{menu:'space',space:space.id}});
+    };
+    return h_flex().h(expanded?topHeight-1:topHeight).flex_none().px(expanded?9:10).items_center().gap(6)
+      .when(!expanded,e=>e.bg(t.canvas))
       .child(h_flex().id('graphite-collapse').size(24).flex_none().items_center().justify_center().rounded(4)
         .cursor_pointer().tooltip('折叠侧栏').hover(e=>e.bg(t.hover)).text_color(t.muted)
-        .on_mouse_down('left',stop).on_click(toggleSidebar).child(svg('mods/workspace-chrome/sidebar.svg').size(15)))
+        .on_mouse_down('left',stop).on_click(action(toggleSidebar)).child(svg('mods/workspace-chrome/sidebar.svg').size(15)))
       .child(div().w(1).h(16).flex_none().bg(t.border))
       .child(v_flex().id('graphite-project').min_w(0).flex_1().h(52).px(12).py(7).gap(2).rounded(5)
         .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(space?.folder || name)
-        .on_mouse_down('left',stop).on_click(()=>panel(space?.id,'spaces',width-12,500,{x:6,y:topHeight}))
+        .on_mouse_down('left',stop).on_click(expanded?dismiss:()=>panel(space?.id,'spaces',width-16,topHeight+500,{x:0,y:0}))
+        .when(expanded,e=>e.on_mouse_down('right',menu))
         .child(h_flex().min_w(0).h(20).items_center().gap(8).child(icon('folder',16).text_color(t.accent).flex_none())
-          .child(text(name,t.foreground,14).font_semibold().line_height('20px')).child(icon('chevron-down',12).text_color(t.muted).flex_none()))
+          .child(text(name,t.foreground,14).font_semibold().line_height('20px')).child(icon(expanded?'x':'chevron-down',12).text_color(t.muted).flex_none()))
         .child(text((space?.folder || '~').replaceAll('\\','/'),t.muted,12).line_height('16px').text_ellipsis_middle()))
-      .child(button(t,'graphite-palette','search',`搜索会话或路径 (${hint('app.palette') || 'Ctrl P'})`,()=>run('app.palette')))
-      .child(button(t,'graphite-space-new','plus','新建工作区',()=>run('space.new')));
+      .child(button(t,'graphite-palette','search',`搜索会话或路径 (${hint('app.palette') || 'Ctrl P'})`,action(()=>run('app.palette'))))
+      .child(button(t,'graphite-space-new','plus','新建工作区',action(()=>run('space.new'))));
   }
   pickSpace(id) {closeOverlay(props().overlay);run('space.select',{id});}
   spacePicker(t) {
     const normalize=s=>s.replaceAll('\\','/').toLowerCase();
     const query=normalize(this.lookup.value().trim());
-    const all=spaces(), current=all.find(s=>s.active), recent=all.filter(s=>!s.active);
+    const all=spaces(), recent=all.filter(s=>!s.active);
     const rows=query ? all.filter(s=>normalize(`${s.name} ${s.folder || ''}`).includes(query))
-      : current ? [current,...recent] : recent;
+      : recent;
     this.spaceIndex=Math.min(this.spaceIndex,Math.max(0,rows.length-1));
     this.firstSpace=rows[this.spaceIndex]?.id;
     const add=()=>{closeOverlay(props().overlay);run('space.new');};
@@ -250,6 +260,7 @@ export default class Graphite extends SheetSide {
     const move=(ev,cx)=>{
       if(ev.key==='escape') closeOverlay(props().overlay);
       else if(rows.length && (ev.key==='up' || ev.key==='down')) {
+        this.spaceKeyboard=true;
         this.spaceIndex=(this.spaceIndex+(ev.key==='up'?-1:1)+rows.length)%rows.length;
         this.spaceScroll.scroll_to_item(this.spaceIndex);
         cx.notify();
@@ -258,7 +269,9 @@ export default class Graphite extends SheetSide {
     };
     const heading=(label,count='')=>h_flex().h(36).items_center().px(12)
       .child(text(label,t.muted,11).font_semibold().flex_1()).child(text(count,t.muted,11));
-    return v_flex().size_full().rounded(8).border(1).border_color(t.border).bg(t.popover).p(8).on_key_down(move)
+    return v_flex().size_full().rounded(8).border(1).border_color(t.border).bg(t.popover).on_key_down(move)
+      .child(this.project(t,null,true))
+      .child(v_flex().flex_1().min_h(0).px(8).pb(8)
       .child(h_flex().h(42).flex_none().gap(10).items_center().px(12)
         .child(icon('search',15).text_color(query?t.accent:t.muted))
         .child(div().flex_1().min_w(0).child(Input.new(this.lookup)))
@@ -266,26 +279,26 @@ export default class Graphite extends SheetSide {
       .child(v_flex().id('graphite-spaces').min_h(0).flex_1().overflow_y_scrollbar().mode('hover').track_scroll(this.spaceScroll)
         .children(rows.map((s,i)=>v_flex().flex_none()
           .when(!!query && i===0,e=>e.child(heading(`匹配工作区  ·  ${rows.length}`)))
-          .when(!query && s.active,e=>e.child(heading('当前工作区')))
           .when(!query && s===recent[0],e=>e.child(heading('最近使用',`共 ${all.length} 个`)))
           .child(h_flex().id(`space-${s.id}`).h(36).items_center().px(12).py(8).gap(10).rounded(5)
           .tooltip([s.machine,s.folder,s.branch].filter(Boolean).join(' · ') || s.name).cursor_pointer()
-          .when(i===this.spaceIndex,e=>e.bg(t.raised)).hover(e=>e.bg(t.selected))
+          .when(this.spaceKeyboard && i===this.spaceIndex,e=>e.bg(t.selected)).hover(e=>e.bg(t.hover))
           .on_click(()=>this.pickSpace(s.id)).on_mouse_down('right',()=>{
             closeOverlay(props().overlay);
             openOverlay({mod:'jcode-side',kind:'popup',width:216,height:260,props:{menu:'space',space:s.id}});
           }).child(icon('folder',15).text_color(s.active?t.accent:t.muted)).child(text(s.name,t.foreground,13).flex_1().line_height('20px'))
           .child(text([s.machine,s.folder?.replaceAll('\\','/')].filter(Boolean).join(' · '),t.muted,12).flex_1().line_height('20px').text_ellipsis_middle())
           .child(h_flex().w(16).flex_none().when(s.active,e=>e.child(icon('check',14).text_color(t.accent)))
-            .when(!s.active && i===this.spaceIndex,e=>e.child(text('↵',t.muted).line_height('20px')))))))
-        .when(!rows.length,e=>e.child(v_flex().flex_1().items_center().justify_center().gap(12)
+            .when(!s.active && this.spaceKeyboard && i===this.spaceIndex,e=>e.child(text('↵',t.muted).line_height('20px')))))))
+        .when(!rows.length && !!query,e=>e.child(v_flex().flex_1().items_center().justify_center().gap(12)
           .child(icon('folder',30).text_color(t.accent)).child(text('没有匹配的工作区',t.foreground,14).font_semibold())
           .child(text('试试其他名称，或输入部分目录路径',t.muted))
-          .when(!!query,v=>v.child(text('清空搜索',t.accent).id('reset-space').rounded(4).bg(t.raised).px(18).py(7).cursor_pointer().on_click(clear))))))
+          .when(!!query,v=>v.child(text('清空搜索',t.accent).id('reset-space').rounded(4).bg(t.raised).px(18).py(7).cursor_pointer().on_click(clear)))))
+        .when(!rows.length && !query,e=>e.child(text('暂无其他工作区',t.muted).p(12))))
       .child(h_flex().h(44).flex_none().pr(12).items_center()
         .child(h_flex().id('add-workspace').h(36).px(12).py(8).gap(10).items_center().rounded(5).cursor_pointer()
           .hover(e=>e.bg(t.hover)).on_click(add).child(icon('plus',15).text_color(t.accent)).child(text('添加工作区',t.accent,13).font_semibold().line_height('20px')))
-        .child(div().flex_1()).when(!!rows.length,e=>e.child(text('↑↓  选择      ↵  切换',t.muted))));
+        .child(div().flex_1()).when(!!rows.length,e=>e.child(text('↑↓  选择      ↵  切换',t.muted)))));
   }
   newItems(t,space) {
     const execute=action=>{
