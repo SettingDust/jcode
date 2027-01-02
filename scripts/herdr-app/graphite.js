@@ -11,13 +11,15 @@ import {readable, snapshot} from './data.js';
 import {mainAgents, matches, moveTarget, navigation, priority, projectLabel, projectTint, pathKey} from './graphite-model.js';
 
 const topHeight = 60;
+// Inset the picker frame, keeping all header content at its original coordinates.
+const pickerInset = 6;
 const activeSpace = () => spaces().find(s => s.active);
 const stop = (_, cx) => cx.stop_propagation();
 const text = (s, color, size=12) => div().min_w(0).truncate().text_size(size).text_color(color).child(s);
 const hint = action => formatShortcut(keys().find(k => k.section === 'global' && k.action === action)?.keys, window()?.platform === 'macos');
 const badge = (n, t) => h_flex().flex_none().items_center().justify_center().h(18).px(6).rounded(4)
   .bg(t.raised).text_size(10.5).text_color(t.muted).child(String(n));
-const panel = (id, name, width, height, at) => openOverlay({mod:'jcode-side', kind:'popup', width, height, at,
+const panel = (id, name, width, height, at) => openOverlay({mod:'jcode-side', kind:name==='spaces'?'window':'popup', width, height, at,
   frame:'none', props:{graphite:name, space:id}});
 const button = (t,id,glyph,label,fn) => h_flex().id(id).size(24).flex_none().rounded(4).items_center().justify_center()
   .text_color(t.muted).cursor_pointer().tooltip(label).hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -230,15 +232,18 @@ export default class Graphite extends SheetSide {
       dismiss();
       openOverlay({mod:'jcode-side',kind:'popup',width:216,height:260,props:{menu:'space',space:space.id}});
     };
-    return h_flex().h(expanded?topHeight-1:topHeight).flex_none().px(expanded?9:10).items_center().gap(6)
+    const inset=expanded?pickerInset:0;
+    return h_flex().w_full().h(topHeight-2*inset).flex_none().px(10-inset).items_center().gap(6)
       .when(!expanded,e=>e.bg(t.canvas))
       .child(h_flex().id('graphite-collapse').size(24).flex_none().items_center().justify_center().rounded(4)
         .cursor_pointer().tooltip('折叠侧栏').hover(e=>e.bg(t.hover)).text_color(t.muted)
         .on_mouse_down('left',stop).on_click(action(toggleSidebar)).child(svg('mods/workspace-chrome/sidebar.svg').size(15)))
       .child(div().w(1).h(16).flex_none().bg(t.border))
-      .child(v_flex().id('graphite-project').min_w(0).flex_1().h(52).px(12).py(7).gap(2).rounded(5)
-        .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(space?.folder || name)
-        .on_mouse_down('left',stop).on_click(expanded?dismiss:()=>panel(space?.id,'spaces',width-16,topHeight+500,{x:0,y:0}))
+      .child(v_flex().id('graphite-project').min_w(0).flex_1().h(expanded?48:52).px(expanded?11:12).py(expanded?4:7).gap(2)
+        .when(!expanded,e=>e.rounded(5))
+        .when(expanded,e=>e.rounded_t(8).border_t(1).border_l(1).border_r(1).border_color(t.border).bg(t.popover))
+        .cursor_pointer().when(!expanded,e=>e.hover(s=>s.bg(t.hover))).tooltip(expanded?'收起工作区':space?.folder || name)
+        .on_mouse_down('left',stop).on_click(expanded?dismiss:()=>panel(space?.id,'spaces',width-2*pickerInset,topHeight+500-2*pickerInset,{x:pickerInset,y:pickerInset}))
         .when(expanded,e=>e.on_mouse_down('right',menu))
         .child(h_flex().min_w(0).h(20).items_center().gap(8).child(icon('folder',16).text_color(t.accent).flex_none())
           .child(text(name,t.foreground,14).font_semibold().line_height('20px')).child(icon(expanded?'x':'chevron-down',12).text_color(t.muted).flex_none()))
@@ -269,9 +274,10 @@ export default class Graphite extends SheetSide {
     };
     const heading=(label,count='')=>h_flex().h(36).items_center().px(12)
       .child(text(label,t.muted,11).font_semibold().flex_1()).child(text(count,t.muted,11));
-    return v_flex().size_full().rounded(8).border(1).border_color(t.border).bg(t.popover).on_key_down(move)
+    // A native popup adds an 8px inset. Use an anchored window to keep header content fixed.
+    return v_flex().size_full().on_mouse_down('left',stop).on_mouse_down_out(()=>closeOverlay(props().overlay)).on_key_down(move)
       .child(this.project(t,null,true))
-      .child(v_flex().flex_1().min_h(0).px(8).pb(8)
+      .child(v_flex().flex_1().min_h(0).rounded(8).border(1).border_color(t.border).bg(t.popover).px(8).pb(8)
       .child(h_flex().h(42).flex_none().gap(10).items_center().px(12)
         .child(icon('search',15).text_color(query?t.accent:t.muted))
         .child(div().flex_1().min_w(0).child(Input.new(this.lookup)))
@@ -298,7 +304,8 @@ export default class Graphite extends SheetSide {
       .child(h_flex().h(44).flex_none().pr(12).items_center()
         .child(h_flex().id('add-workspace').h(36).px(12).py(8).gap(10).items_center().rounded(5).cursor_pointer()
           .hover(e=>e.bg(t.hover)).on_click(add).child(icon('plus',15).text_color(t.accent)).child(text('添加工作区',t.accent,13).font_semibold().line_height('20px')))
-        .child(div().flex_1()).when(!!rows.length,e=>e.child(text('↑↓  选择      ↵  切换',t.muted)))));
+        .child(div().flex_1()).when(!!rows.length,e=>e.child(text('↑↓  选择      ↵  切换',t.muted)))))
+      .child(div().absolute().left(42).right(65).top(topHeight-2*pickerInset).h(1).bg(t.popover));
   }
   newItems(t,space) {
     const execute=action=>{

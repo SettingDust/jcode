@@ -12,6 +12,7 @@ function fixture(machine){
       if(key==='id') ids.set(a,handlers);
       if(key==='child' && typeof a==='object' && a) handlers.children.push(a.styles());
       if(['h','p','px','py','pr','border','border_t','bg','hover'].includes(key)) handlers[key]=a;
+      if(key==='w_full') handlers.fullWidth=true;
       if(key==='styles') return handlers;
       if(key==='when' && a) b(node);
       if(key==='child' && typeof a==='string') labels.push(a);
@@ -36,12 +37,13 @@ function fixture(machine){
 test('project shows full root and sizes the popup to the sidebar',()=>{
   for(const width of [300,344,510]){
     const {view,ids,labels,calls}=fixture();
-    view.project({},width);
+    assert.equal(view.project({},width).styles().fullWidth,true);
     assert.ok(labels.includes('/root/project'));
     for(const id of ['collapse','palette','space-new','project']) ids.get('graphite-'+id).on_click();
     assert.deepEqual(calls.slice(0,3),['toggle',['app.palette'],['space.new']]);
-    assert.equal(calls[3].width,width-16);
-    assert.deepEqual(calls[3].at,{x:0,y:0});
+    assert.equal(calls[3].kind,'window');
+    assert.equal(calls[3].width,width-12);
+    assert.deepEqual(calls[3].at,{x:6,y:6});
   }
   assert.match(source,/x:left,y:topHeight\+40/);
 });
@@ -50,10 +52,17 @@ test('picker uses one frame and pads each interactive surface',()=>{
   const root=render();
   const [top,body]=root.children;
   const [search,list,footer]=body.children;
-  assert.equal(top.h,59);
+  assert.equal(typeof root.on_mouse_down_out,'function');
+  assert.equal(6+top.h/2,30);
+  assert.equal(6+top.px,10);
+  assert.equal(ids.get('graphite-project').h,48);
+  assert.equal(top.fullWidth,true);
   assert.equal(top.bg,undefined);
   assert.ok(top.children.includes(ids.get('graphite-project')));
-  assert.deepEqual([root.border,body.px,search.h,search.px,footer.h,footer.pr],[1,8,42,12,44,12]);
+  assert.equal(root.border,undefined);
+  assert.equal(ids.get('graphite-collapse').bg,undefined);
+  assert.equal(ids.get('graphite-project').px+1,12);
+  assert.deepEqual([body.border,body.px,search.h,search.px,footer.h,footer.pr],[1,8,42,12,44,12]);
   assert.deepEqual([search.border,search.bg,list.px,footer.border_t],[undefined,undefined,undefined,undefined]);
   assert.ok(!ids.has('space-a'));
   for(const id of ['space-b','add-workspace']){
