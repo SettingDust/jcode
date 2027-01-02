@@ -36,7 +36,7 @@ function element() {
   return view;
 }
 
-function harness(zoom = 1, activePanel = null) {
+function harness(zoom = 1, activePanel = null, tools = null) {
   const panel = { id: 'panel', hidden: !activePanel, size: { px: 368 }, children: [{id: 'panel-body', active: activePanel}] };
   const state = new Map();
   const windows = new Map();
@@ -58,7 +58,7 @@ function harness(zoom = 1, activePanel = null) {
       settings: () => ({ zoom }),
       window: { viewport_size: () => ({ width: 1440, height: 900 }) },
       props: () => options ? { ...options.props, overlay: options.id } : {},
-      layout: () => ({ children: [panel] }),
+      layout: () => ({ children: tools ? [panel, tools] : [panel] }),
       current: () => agent, agents: () => peers,
       snapshot: async id => id === agent?.address ? data : peers.find(a => a.address === id)?.data,
       notify: ({title}) => calls.push(['notice',title]),
@@ -585,3 +585,28 @@ test('default stack follows sidebar without replaying a recent toggle', async ()
   await host.tick();
   assert.equal([...app.windows.values()][0].at.x, original.at.x);
 });
+
+for (const zoom of [1, 2]) {
+  test(`Graphite reserves the rail and restores dragged positions at ${zoom}x`, async () => {
+    const tools = { id: 'graphite-tools', size: { px: 50 } };
+    const app = harness(zoom, 'timeline', tools);
+    app.panel.size.px = 356;
+    const { host } = await app.start();
+    const frame = () => [...app.windows.values()][0].at;
+    const right = () => frame().x / zoom + 224;
+    const width = 1440 / zoom;
+    assert.equal(right(), width - 356 - 50 - 23);
+    app.panel.hidden = true;
+    await host.tick();
+    assert.equal(right(), width - 50 - 23);
+    const moved = await app.mount([...app.windows.values()][0]);
+    moved.drag({ x: (width - 224 - 76) * zoom, y: 120 * zoom, width: 224 * zoom, height: 200 * zoom });
+    for (const size of [0, 356, 420, 356, 0]) {
+      app.panel.hidden = !size;
+      app.panel.size.px = size;
+      await host.tick();
+      assert.equal(right(), width - (size ? size + 50 + 10 : 70));
+      assert.equal(frame().y / zoom, 120);
+    }
+  });
+}

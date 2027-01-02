@@ -67,7 +67,7 @@ test('show, start, close and restore result only for the original issue',()=>{
   click('item-a');model.detail={id:'a',description:'详细说明'};
   assert.ok(nodes().includes('详细说明'));click('start');click('close');assert.ok(get('confirm').click);
   type('补充',' 通过 ');click('confirm');model.error='失败';
-  assert.deepEqual(actions,[['show',{id:'a'}],['start',{id:'a'}],['close',{id:'a',reason:'通过'}]]);
+  assert.deepEqual(actions,[['start',{id:'a'}],['close',{id:'a',reason:'通过'}]]);
   click('back');click('item-b');assert.ok(!nodes().includes('详细说明'));
   click('close');assert.equal(input('补充').value(),'');assert.ok(!get('start'));
   click('back');click('item-a');click('close');assert.equal(input('补充').value(),' 通过 ');
@@ -134,5 +134,23 @@ test('history keeps a separate expansion control beside the date',()=>{
   model.items.push({id:'d',status:'closed',parent:'c',title:'Child'});
   click('done');click('expand-c');click('completed-c');
   assert.ok(get('child-c-d'));assert.equal(actions.length,0);
-  click('expand-c');click('item-c');assert.deepEqual(actions.at(-1),['show',{id:'c'}]);
+  click('expand-c');click('item-c');assert.equal(actions.length,0);click('discuss');assert.deepEqual(actions.at(-1),['show',{id:'c'}]);
+});
+
+test('cold load keeps the full task chrome without exposing stale tasks',()=>{
+  const {model,get,nodes}=setup();model.missing=true;model.loading=true;
+  for(const name of ['search','new','more','exit','active','done','filter','history'])assert.ok(get(name),name);
+  assert.ok(!get('refresh'));assert.ok(!get('item-a'));assert.ok(nodes().includes('正在加载…'));
+});
+test('details use list data, opening comments once through the menu fetches missing data',()=>{
+  const {model,click,nodes,actions}=setup();model.items[0].description='已有说明';model.items[0].comment_count=1;
+  click('item-a');assert.ok(nodes().includes('已有说明'));assert.deepEqual(actions,[]);
+  click('more');click('discussion');assert.deepEqual(actions,[['show',{id:'a'}]]);
+  model.detail={id:'a',comments:[{text:'已读取'}]};click('discuss');click('discuss');assert.ok(nodes().includes('已读取'));assert.equal(actions.length,1);
+});
+
+test('attention rows use relative update times and keep the reason',()=>{
+  const {model,nodes}=setup();
+  Object.assign(model.items[0],{notes:'Jcode · session_tiger_example · main · needs_user\n确认路径',updated_at:new Date(Date.now()-12*60000).toISOString()});
+  assert.ok(nodes().includes('12 分钟前'));assert.ok(nodes().includes('确认路径'));
 });

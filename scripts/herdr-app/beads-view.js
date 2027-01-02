@@ -23,6 +23,12 @@ function owner(item,meta) {
   const name=meta.name;
   return name ? [icons[name],name[0].toUpperCase()+name.slice(1)].filter(Boolean).join(' ') : item.assignee || '';
 }
+function waitLabel(item) {
+  const minutes=Math.floor((Date.now()-Date.parse(item.updated_at))/60000);
+  if(!Number.isFinite(minutes) || minutes<0 || minutes>=1440) return when(item).text;
+  if(!minutes) return '刚刚';
+  return minutes<60?`${minutes} 分钟前`:`${Math.floor(minutes/60)} 小时前`;
+}
 function toggle(set,key) { if(!set.delete(key)) set.add(key); }
 function control(t,id,glyph,text,click,options={}) {
   const {primary,active,disabled,tip}=options;
@@ -94,59 +100,71 @@ export class BeadsView {
       if(loading) return;
       this.confirm=null;this.more=false;this.discuss=false;this.notes=false;
       this.selected=id;model.sessionError=null;
-      if(id) act('show',{id},ctx);
+      // The long list already contains task details. Fetch comments on demand.
       ctx.notify();
     };
     const change=fn=>ctx=>{fn();ctx.notify();};
     const btn=(...args)=>control(t,...args);
+    const toggleDiscussion=ctx=>{
+      this.discuss=!this.discuss;
+      if(this.discuss && !item.comments && item.comment_count!==0 && detail?.id!==item.id)
+        act('show',{id:item.id},ctx);
+      ctx.notify();
+    };
     const root=v_flex().size_full().min_h(0).rounded(6).bg(t.background).px(item?9:8);
     const bar=row().h(item?49:50).gap(item?3:9);
     if(item) bar.child(btn('back','chevron-left','',ctx=>open(this.stack.pop(),ctx),{tip:'返回'}));
     else bar.child(div().pl(8).child(icon('list-checks',t.accent,18)));
     bar.child(label(item?'任务详情':'任务',t.foreground,16).font_semibold().flex_1().truncate()
       .tooltip(model.project || model.root || '任务'));
-    if(!item && !missing) {
+    if(!item) {
       bar.child(btn('search','search','',change(()=>{
         this.searching=!this.searching;
         if(this.searching) this.search.focus();else this.search.set_value('');
-      }),{active:this.searching,tip:'搜索任务'}));
+      }),{active:this.searching,disabled:missing,tip:'搜索任务'}));
       bar.child(btn('new','plus','',change(()=>{
         this.creating=!this.creating;this.done=false;
         if(this.creating) this.title.focus();
-      }),{tip:'新建任务',active:this.creating}));
+      }),{tip:'新建任务',disabled:missing,active:this.creating}));
     }
-    if(!missing) bar.child(btn('more','ellipsis','',change(()=>this.more=!this.more),{tip:'更多操作',active:this.more}));
+    bar.child(btn('more','ellipsis','',change(()=>this.more=!this.more),{tip:'更多操作',active:this.more}));
     bar.child(btn('exit','x','',ctx=>act('closePanel',{},ctx),{tip:'关闭面板'}));
     root.child(bar).child(divider(t).mx(item?0:8));
-    if(this.more || missing || error) root.child(row().py(4)
+    if(this.more || error || (missing && !loading && model.waiting)) root.child(row().py(4)
       .child(btn('refresh','refresh-cw','刷新',ctx=>{this.more=false;act(item?'show':'refresh',item?{id:item.id}:{},ctx);},{disabled:loading}))
-      .when(!!item,e=>e.child(btn('discussion','messages-square','交接备注',change(()=>this.discuss=!this.discuss)))));
-    if(loading) root.child(row().px(7).py(5).child(icon('spinner',t.dim,12)).child(label('正在加载…',t.muted)));
+      .when(!!item,e=>e.child(btn('discussion','messages-square','交接备注',toggleDiscussion))));
+    if(loading && item) root.child(row().px(7).py(5).child(icon('spinner',t.dim,12)).child(label('正在加载…',t.muted)));
     if(error || model.sessionError) root.child(label(error || model.sessionError,t.blocked).p(7).flex_none());
     this.create=null;
-    const env={t,model,open,btn,act,change,loading};
+    const env={t,model,open,btn,act,change,loading,toggleDiscussion};
     if(item) return this.details(root,item,env);
-    if(!missing) this.list(root,env);
-    else root.child(div().flex_1().p(7).when(!!model.waiting,e=>e.child(label('Jcode 收到第一条实质性目标后会自动启用任务管理。仍可查看会话记录。',t.muted))));
+    this.list(root,env);
     return root.child(divider(t).mx(8)).child(interactive(row().h(49).px(9).gap(11),t,'history',ctx=>act('history',{},ctx))
       .child(icon('history',t.dim)).child(label('会话记录',t.muted,13).flex_1()).child(icon('chevron-right',t.dim,14)));
   }
   list(root,env) {
     const {model,t,btn,act,change,loading}=env;
     const q=this.search.value().trim().toLowerCase();
-    const active=sectioned(this.tree,false,q,this.priorityOnly,this.meta);
-    const done=sectioned(this.tree,true,q,this.priorityOnly,this.meta);
+    const active=model.missing?[]:sectioned(this.tree,false,q,this.priorityOnly,this.meta);
+    const done=model.missing?[]:sectioned(this.tree,true,q,this.priorityOnly,this.meta);
     const tab=(isDone,name,groups)=>{
       const on=this.done===isDone;
       const count=groups.reduce((total,[,items])=>total+items.length,0);
       return interactive(row().h(48).gap(11).w(68),t,isDone?'done':'active',change(()=>{
         this.done=isDone;this.scroll.scroll_to_item(0);
-      })).border_b(2).border_color(on?t.accent:t.background)
-        .child(label(name,on?t.accent:t.muted,13).font_semibold()).child(label(count,on?t.accent:t.dim));
+      })).rounded(0).border_b(2).border_color(on?t.accent:t.background)
+        .child(label(name,on?t.accent:t.muted,13).font_semibold()).child(label(model.missing?'–':count,t.dim));
     };
     root.child(row().pl(8).gap(0).child(tab(false,'工作中',active)).child(div().w(31).flex_none()).child(tab(true,'已完成',done)).child(div().flex_1())
       .child(btn('filter','list-filter','',change(()=>{this.priorityOnly=!this.priorityOnly;this.scroll.scroll_to_item(0);}),
         {tip:this.priorityOnly?'显示全部优先级':'只看高优先级 P0 / P1',active:this.priorityOnly}))).child(divider(t).mx(8));
+    if(model.missing) {
+      const area=v_flex().flex_1().p(8);
+      if(model.waiting) area.child(label('Jcode 收到第一条实质性目标后会自动启用任务管理。仍可查看会话记录。',t.muted));
+      else if(!model.error) area.child(row().h(38).child(icon('spinner',t.dim,12)).child(label('正在加载…',t.muted)));
+      root.child(area);
+      return;
+    }
     if(this.priorityOnly) root.child(row().child(btn('reset-filter','x','仅 P0 / P1',change(()=>this.priorityOnly=false),{active:true})));
     if(this.searching) root.child(row().mt(7).rounded(5).bg(t.raised).p(3).child(field(t,this.search)));
     if(this.creating && !this.done) {
@@ -203,15 +221,16 @@ export class BeadsView {
       .child(div().w(offset-17).flex_none()).child(clip(item.title,t.foreground,14).when(!!expanded||needs,e=>e.font_semibold()));
     if(kids.length && !this.done) first.child(label(`${done.length} / ${kids.length}`,t.muted).pl(6).flex_none());
     if(this.done) first.child(div().w(6));
-    else if(item.priority!=null && item.priority<=1) first.child(icon('flag',item.priority===0?t.blocked:t.working,13));
     else if(needs) first.child(icon('chevron-right',t.dim,14));
+    else if(item.priority!=null && item.priority<=1) first.child(icon('flag',item.priority===0?t.blocked:t.working,13));
     main.child(first);
     if(twoLines) {
       const second=row().h(19).pl(offset);
-      if(byline) second.child(clip(person,t.muted,12).when(!!subtitle,e=>e.max_w(100)));
+      if(byline) second.child(label(person,t.muted,12).truncate().tooltip(person)
+        .when(!!subtitle,e=>e.flex_none().max_w(100)));
       if(byline && subtitle) second.child(label('·',t.dim));
       if(subtitle) second.child(clip(subtitle,needs?t.blocked:t.dim,12));
-      if(needs && item.updated_at) second.child(label(when(item).text,t.dim,11).flex_none());
+      if(needs && item.updated_at) second.child(label(waitLabel(item),t.dim,11).flex_none());
       main.child(second);
     }
     top.child(main);
@@ -286,16 +305,16 @@ export class BeadsView {
       for(const child of kids) list.child(this.childRow(child,env,2,id));
       body.child(list);
     }
-    const disclosure=(key,glyph,text,fn)=>interactive(row().h(36).px(4),t,key,change(fn))
+    const disclosure=(key,glyph,text,fn)=>interactive(row().h(36).px(4),t,key,fn)
       .child(icon(glyph,t.dim)).child(label(text,t.foreground,13).flex_1())
       .child(icon(this[key]?'chevron-down':'chevron-right',t.dim,13));
     body.child(divider(t));
     if(meta.notes) {
-      body.child(disclosure('notes','file-text','工作记录',()=>this.notes=!this.notes));
+      body.child(disclosure('notes','file-text','工作记录',change(()=>this.notes=!this.notes)));
       if(this.notes) body.child(para(meta.notes));
     }
     const comments=item.comments || [];
-    body.child(disclosure('discuss','messages-square','交接与讨论  ·  '+(item.comment_count??comments.length),()=>this.discuss=!this.discuss));
+    body.child(disclosure('discuss','messages-square','交接与讨论  ·  '+(item.comment_count??comments.length),env.toggleDiscussion));
     if(this.discuss) {
       for(const c of comments) body.child(label([c.author,c.created_at?.slice(0,10)].filter(Boolean).join(' · '),t.dim).flex_none()).child(para(c.text,t.foreground));
       if(!this.comments.has(id)) this.comments.set(id,input('添加交接备注'));

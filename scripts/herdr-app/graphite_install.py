@@ -34,6 +34,9 @@ def transform_layout(tree, node):
     if panel:
         sheet.update(background=CANVAS, corners=None, gap=4, divider=None)
         required('main')['background'] = CANVAS
+        # Migrate the stock panel only. Preserve user-resized layouts.
+        if panel.get('size') in (None, {'px':368}):
+            panel['size'] = {'px':356}
         panel.update(background='background', corners=content_corners(), padding=0)
     elif sheet.get('corners'):
         sheet['corners'].update(content_corners())

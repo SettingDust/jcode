@@ -85,6 +85,13 @@ class GraphiteTests(unittest.TestCase):
         self.assertEqual(panel['size'],{'px':375})
         self.assertFalse(panel['hidden'])
 
+    def test_default_panel_matches_task_board(self):
+        tree = json.loads(self.original)
+        panel = {'id':'panel','size':{'px':368}}
+        install.node(tree,'sheet')['children'] = [panel]
+        graphite_install.transform_layout(tree,install.node)
+        self.assertEqual(panel['size'],{'px':356})
+
     def test_graphite_frame(self):
         tree = json.loads(self.original)
         corners = {'radii':[11]*4, 'outside':'chrome'}

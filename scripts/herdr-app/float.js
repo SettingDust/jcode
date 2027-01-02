@@ -6,6 +6,14 @@ import { current, snapshot } from './data.js';
 const glyph = name => svg(`mods/workspace-chrome/${name}.svg`).size(15).flex_none();
 const stop = (_, cx) => cx.stop_propagation();
 const findPanel = (n, name) => n.id === name ? n : n.children?.map(c => findPanel(c, name)).find(Boolean);
+function rightInset() {
+  const root = layout();
+  const visibleWidth = (id, fallback) => {
+    const node = findPanel(root, id);
+    return node && !node.hidden ? node.size?.px ?? fallback : 0;
+  };
+  return visibleWidth('panel', 368) + visibleWidth('graphite-tools', 50);
+}
 const toggleKey = 'jcode.workers';
 
 const cardWidth = 224;
@@ -127,10 +135,9 @@ export default class Workers extends View {
     const zoom = settings().zoom || 1;
     const width = this.viewport.width/zoom;
     const height = this.viewport.height/zoom;
+    const sidebar = rightInset();
     for (const key of wanted) {
       const pinned = key !== 'stack';
-      const panel = findPanel(layout(),'panel');
-      const sidebar = panel && !panel.hidden ? panel.size?.px ?? 368 : 0;
       const x = Math.max(0,width-sidebar-23-cardWidth-(pinned ? cardWidth+8 : 0));
       const pinnedOffset = pins.slice(0,pins.indexOf(key)).reduce((y,k) => y + ({agents:140,changes:162,commits:184,context:82}[k] ?? 0),0);
       const y = pinned ? Math.max(40,(height-570)/2)+pinnedOffset : Math.max(40,(height-490)/2);
@@ -308,10 +315,10 @@ export default class Workers extends View {
         if (!down || !e.bounds || Math.hypot(e.position.x-down.x,e.position.y-down.y)<3) return;
         const zoom = settings().zoom || 1;
         const view = globalThis.window.viewport_size();
-        const panel = findPanel(layout(),'panel');
+        const inset = rightInset();
         const right = view.width/zoom-10;
         const edges = [10,right];
-        if (panel && !panel.hidden) edges.push(right-(panel.size?.px ?? 368)-10);
+        if (inset) edges.push(right-inset-10);
         const b = e.bounds;
         const dx = snapDistance(b.x/zoom,b.width/zoom,edges);
         const dy = snapDistance(b.y/zoom,b.height/zoom,[10,view.height/zoom-10]);
