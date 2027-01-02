@@ -39,6 +39,7 @@ function fixture(kind = 'Timeline') {
     },
   });
   const panel = new Panel();
+  panel.history = true;
   const cx = { spawn(fn) { task = fn(cx); }, timer: { every() {} }, notify() {} };
   function render() {
     seen = retry = null;

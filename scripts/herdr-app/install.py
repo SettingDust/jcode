@@ -233,7 +233,8 @@ def update_panel():
         raise SystemExit('Install the Jcode layout first.')
     install_data(folder)
     shutil.copyfile(src / 'context.js', folder / 'context.js')
-    shutil.copyfile(src / 'timeline.js', folder / 'timeline.js')
+    for name in ('beads.js', 'beads-view.js', 'timeline.js'):
+        shutil.copyfile(src / name, folder / name)
     for icon in (src / 'timeline-icons').glob('*.svg'):
         shutil.copyfile(icon, folder / icon.name)
     shutil.copyfile(src / 'panel.js', folder / 'main.js')

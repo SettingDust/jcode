@@ -1,6 +1,8 @@
 import { View, div } from 'gpui-kit';
 import { h_flex, v_flex, ScrollHandle } from 'gpui-base';
-import { checking, props, run, theme, layout, readTextFile, home } from 'herdr';
+import { Beads, target } from './beads.js';
+import { BeadsView } from './beads-view.js';
+import { checking, props, run, theme, layout, readTextFile, home, spaces, panes, exec, shared } from 'herdr';
 import { current, readable, snapshot } from './data.js';
 
 import { context } from './context.js';
@@ -27,13 +29,46 @@ export default class Panel extends View {
     this.timelineTarget = null;
     leaveTimeline(this.selection);
   }
+  taskRoot() {
+    const agent = current();
+    return target(spaces(), panes(), agent && shared('jcode.projectPaths')?.[agent.address]);
+  }
+  taskAction(board, action, args, cx) {
+    if (board !== this.board || board.model.root !== this.taskRoot()) return;
+    if (action === 'closePanel') return run('layout.hide',{id:'panel'});
+    if (action === 'history') {
+      this.history = true;
+      this.refresh(cx);
+      cx.notify();
+      return;
+    }
+    if (board.model.loading || !board.model.root) return;
+    cx.spawn(async ctx => {
+      const result = board.run(action,args);
+      ctx.notify();
+      await result;
+      if (board === this.board) ctx.notify();
+    });
+  }
   refresh(cx) {
     const id = current()?.address;
     if (this.kind==='Timeline') {
       const find=(n,key)=>n?.id===key?n:n?.children?.map(c=>find(c,key)).find(Boolean);
       const panel=find(layout(),'panel');
       this.timelineWidth=panel?.size?.px;
-      const active = id && panel && !panel.hidden && find(panel,'panel-body')?.active==='timeline';
+      const visible = panel && !panel.hidden && find(panel,'panel-body')?.active==='timeline';
+      if (visible && !this.history) {
+        const root = this.taskRoot();
+        if (this.board?.model.root !== root) {
+          this.board = new Beads(root, exec);
+          this.tasks = new BeadsView();
+          cx.notify();
+        }
+        if (!this.board.reading && Date.now() >= this.board.next)
+          this.taskAction(this.board,'refresh',{background:!this.board.model.missing},cx);
+        return;
+      }
+      const active = id && visible && this.history;
       if (this.address !== (active ? id : null)) {
         this.retireTimeline();
         this.address = active ? id : null;
@@ -123,7 +158,25 @@ export default class Panel extends View {
     });
   }
   render(cx) {
-    const t = theme(), agent = current();
+    const t = theme();
+    if (this.kind !== 'Timeline') return this.sessionView(cx,t);
+    if (this.history) return v_flex().size_full().bg(t.background)
+      .child(div().id('beads-return').px(14).py(7).flex_none().text_color(t.accent).cursor_pointer()
+        .child('‹ 任务').on_click((_,ctx)=>{
+          this.history=false;
+          this.loading=null;
+          this.retireTimeline();
+          this.address=null;
+          this.refresh(ctx);
+          ctx.notify();
+        }))
+      .child(div().flex_1().min_h(0).child(this.sessionView(cx,t)));
+    const board=this.board;
+    if (!board || board.model.root!==this.taskRoot()) return caption(t,'正在切换项目…');
+    return this.tasks.render(t,cx,board.model,(action,args,ctx)=>this.taskAction(board,action,args,ctx));
+  }
+  sessionView(cx,t) {
+    const agent = current();
     const data = agent && agent.address === this.id && (this.kind === 'Context' || this.timelineTarget) ? this.data : null;
     const close = () => run('layout.hide', {id:'panel'});
     const title = data?.title || readable(agent?.title ?? '');

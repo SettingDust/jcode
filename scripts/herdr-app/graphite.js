@@ -170,6 +170,7 @@ export default class Graphite extends SheetSide {
         const res=await exec(window()?.platform==='windows'?'python':'python3',['-I','-S','-c',projectQuery,...ids],{timeout:5000});
         if(res.code===0) {
           this.projects=JSON.parse(res.stdout);
+          setShared('jcode.projectPaths',this.projects);
           ctx.notify();
         }
       } catch { /* Missing Python or session index: use the native pane cwd. */ }

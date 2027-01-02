@@ -3,7 +3,7 @@ function graphiteRail(t, root, space, cx) {
   const panel = findNode(root, 'panel'), body = findNode(root, 'panel-body');
   const active = shownPanel(panel, body);
   const tools = [
-    ['timeline','时间线','workspace-chrome/clock'],
+    ['timeline','任务','workspace-chrome/circle-check'],
     ['files','文件','files/file'],
     ['changes','Git 变更','changes/changes'],
     ['tree','会话树','workspace-chrome/git-branch'],
